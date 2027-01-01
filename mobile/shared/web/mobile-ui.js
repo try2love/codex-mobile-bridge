@@ -596,6 +596,15 @@
   const send = window.prompt.bind(window, 'codexbridge-voice:__BRIDGE_CLIPBOARD_TOKEN__');
   const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   const active = new Map();
+  // Only a continuation of an existing native request can wait for focus.
+  // Cancelling replaces its unsent chunk. Never repeat a new user gesture.
+  const deferred = new Map();
+  function submit(id, value) {
+    const result = send(value);
+    if (result === 'waitForFocus') deferred.set(id,value);
+    else deferred.delete(id);
+    return result === 'queued' || result === 'waitForFocus';
+  }
   let gesture = '';
   document.addEventListener('click', event => {
     gesture = event.isTrusted ? event.target?.closest?.('[data-voice-gesture]')?.dataset.voiceGesture : '';
@@ -624,21 +633,27 @@
           const value = 'pack:' + id + ':' + JSON.stringify(payload);
           if (value.length > 525000) return false;
           waiting = false;
-          return send(value) === 'queued';
+          return submit(id,value);
         },
-        cancel() { if (active.delete(id)) send(JSON.stringify({ op: 'cancel', id })); }
+        cancel() { if (active.delete(id)) submit(id,JSON.stringify({ op: 'cancel', id })); }
       };
+    },
+    resume() {
+      for (const [id,value] of deferred) {
+        if (!submit(id,value)) device.receive(id,'error');
+      }
     },
     receive(id, kind, data = '') {
       const emit = active.get(id);
       if (!emit || typeof data !== 'string' || data.length > 65536) return;
-      if (kind !== 'next') active.delete(id);
+      if (kind !== 'next') { active.delete(id); deferred.delete(id); }
       emit(kind, data);
     }
   });
   Object.defineProperty(window, 'BridgeVoiceDevice', {value: device});
   window.addEventListener('pagehide', () => {
     for (const id of active.keys()) send(JSON.stringify({ op: 'cancel', id }));
+    deferred.clear();
     active.clear();
   });
   document.dispatchEvent(new Event('bridge-voice-ready'));

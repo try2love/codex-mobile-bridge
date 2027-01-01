@@ -49,6 +49,44 @@ test('only the currently displayed and loaded chat requests notification cleanup
 });
 
 
+test('voice transfer resubmits only a focus-deferred chunk or its cancellation',()=>{
+ const ui=fs.readFileSync(path.join(__dirname,'../shared/web/mobile-ui.js'),'utf8');
+ const calls=[], events={}, accepted=[];
+ let focused=true;
+ const window={addEventListener:(name,handler)=>{events[name]=handler;},prompt(_,value){
+  calls.push(value);
+  if(!focused)return 'waitForFocus';
+  accepted.push(value);return 'queued';
+ }};
+ window.top=window;
+ const document={addEventListener:window.addEventListener,dispatchEvent(){}};
+ vm.runInNewContext(ui.slice(ui.indexOf('(function bindVoice()'),ui.indexOf("document.dispatchEvent(new Event('bridge-voice-ready'))"))+'})();',
+   {window,document,crypto:require('node:crypto').webcrypto,setTimeout});
+ const device=window.BridgeVoiceDevice;
+ const start=()=>{
+  events.click({isTrusted:true,target:{closest:()=>({dataset:{voiceGesture:'acquire'}})}});
+  const job=device.start('acquire',{},()=>{});
+  if(!job)return null;
+  device.receive(JSON.parse(calls.at(-1)).id,'next','{}');
+  return job;
+ };
+ const job=start();focused=false;
+ assert.equal(job.reply({offset:42}),true);
+ assert.equal(job.reply({offset:77}),false);
+ device.resume();focused=true;device.resume();device.resume();
+ assert.equal(accepted.length,2);assert.match(accepted[1],/^pack:.*"offset":42/);
+ job.cancel();
+ const next=start();focused=false;
+ next.reply({offset:88});next.cancel();
+ assert.equal(start(),null);
+ focused=true;device.resume();
+ assert.equal(JSON.parse(accepted.at(-1)).op,'cancel');
+ assert.equal(accepted.filter(x=>x.startsWith('pack:')).length,1);
+ const other=start();focused=false;other.reply({offset:99});events.pagehide();
+ const before=calls.length;focused=true;device.resume();
+ assert.equal(calls.length,before);
+});
+
 function downloadPage(route,frame=false){
  const ui=fs.readFileSync(path.join(__dirname,'../shared/web/mobile-ui.js'),'utf8');
  const start=ui.indexOf("if (window === window.top) document.addEventListener('click'");

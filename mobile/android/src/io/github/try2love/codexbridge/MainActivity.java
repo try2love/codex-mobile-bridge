@@ -651,8 +651,14 @@ public final class MainActivity extends Activity implements SharedPreferences.On
  }
  private AlertDialog appUpdatePrompt;
  @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);
-  if(focused&&voiceLibrary!=null)voiceLibrary.resume();
+  if(focused)resumeVoiceLibrary();
   if(focused&&prefs!=null)maybeAppUpdate();}
+ private void resumeVoiceLibrary(){
+  if(voiceLibrary==null||web==null||!resumed||!pageReady||!web.hasWindowFocus()||
+     navigationFailed||connectionError!=null||!GatewayURL.isChatPage(web.getUrl(),pageOrigin))return;
+  web.evaluateJavascript("window.BridgeVoiceDevice?.resume?.()",null);
+  voiceLibrary.resume();
+ }
  void maybeAppUpdate(){
   if(!resumed||isFinishing()||isDestroyed()||!hasWindowFocus()||appUpdatePrompt!=null||!AppUpdateNotifications.pending(this))return;
   // Never place an update dialog over a chat, its draft, or a permission card.
@@ -1274,10 +1280,16 @@ public final class MainActivity extends Activity implements SharedPreferences.On
     }
     if(prompt.startsWith("codexbridge-read-aloud:")||prompt.startsWith("codexbridge-voice:")){
      boolean library=prompt.equals("codexbridge-voice:"+clipboardToken);
-     if((!library&&!prompt.equals("codexbridge-read-aloud:"+clipboardToken))||view!=web||!resumed||!pageReady||
-        !view.hasWindowFocus()||navigationFailed||connectionError!=null||
+     if((!library&&!prompt.equals("codexbridge-read-aloud:"+clipboardToken))||view!=web||!pageReady||
+        navigationFailed||connectionError!=null||
         !GatewayURL.isChatPage(url,pageOrigin)||!GatewayURL.isChatPage(view.getUrl(),pageOrigin)){
       result.cancel();return true;
+     }
+     if(!resumed||!view.hasWindowFocus()){
+      // A chunk requested before the window lost focus may have just arrived.
+      // Do not accept it here. The same document must submit it again on resume.
+      if(library&&voiceLibrary!=null)result.confirm("waitForFocus");else result.cancel();
+      return true;
      }
      if(library){
       if(voiceLibrary==null){
@@ -1815,7 +1827,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(code==VoiceLibrary.PICK){if(voiceLibrary!=null)voiceLibrary.picked(result,data);return;}
   if(code==28){java.util.function.Consumer<String> callback=cloudScanner;cloudScanner=null;if(result==RESULT_OK&&data!=null&&callback!=null)callback.accept(data.getStringExtra("code"));return;}if(code==33){if(result==RESULT_OK&&data!=null){String id=data.getStringExtra("computer");long connected=data.getLongExtra("connectedAt",0);if(id!=null&&DshMobileStore.ids(this).contains(id)&&connected>0)prefs.edit().putLong("recent-connected:dsh:"+id,connected).apply();}if(web==null)home();return;}if(code==OfflinePages.VERIFY_DEVICE){offlinePages.verificationResult(result);return;}if(code==32){saveDownload(result,data);return;}if(code==20&&result==RESULT_OK&&data!=null)choose(data.getStringExtra("code"));if(code==31)selectedFiles(result,data);}
  @Override protected void onSaveInstanceState(Bundle state){state.putString("choosingUpdateFile",choosingUpdateFile);if(pendingSaveResult!=null)state.putBundle("pendingSaveResult",pendingSaveResult);if(settingsPage!=null&&settingsPage.isShowing()&&!settingsPage.isClosing()){state.putBoolean("settingsOpen",true);state.putInt("settingsScroll",settingsPage.scrollPosition());}super.onSaveInstanceState(state);}
- @Override protected void onResume(){super.onResume();resumed=true;if(voiceLibrary!=null)voiceLibrary.resume();offlineBridge.foreground(true);offlinePages.resume();watchChannels();if(pendingEntryRecovery!=null)pendingEntryRecovery.run();if(ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();ComputerNotifications.onChange=()->runOnUiThread(this::renderComputerNotifications);checkComputers();MonitorService.setVisible(true);if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));if(web!=null)web.onResume();registerPushToken();resumeUpdateInstall();root.post(this::maybeAppUpdate);if(settingsPage!=null&&settingsPage.isShowing())settingsPage.refresh();}
+ @Override protected void onResume(){super.onResume();resumed=true;resumeVoiceLibrary();offlineBridge.foreground(true);offlinePages.resume();watchChannels();if(pendingEntryRecovery!=null)pendingEntryRecovery.run();if(ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();ComputerNotifications.onChange=()->runOnUiThread(this::renderComputerNotifications);checkComputers();MonitorService.setVisible(true);if(!MonitorService.startBackground(this))message(L("后台通知启动失败，请重新打开 App 后再试。"));if(web!=null)web.onResume();registerPushToken();resumeUpdateInstall();root.post(this::maybeAppUpdate);if(settingsPage!=null&&settingsPage.isShowing())settingsPage.refresh();}
  // Keep the live WebView and its drafts/tabs when rotating or resizing the window.
  @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);dismissGatewayMenu();if("system".equals(SettingsUi.theme(this))&&ui.dark!=new SettingsUi(SettingsUi.themed(this)).dark)applyTheme();screen.requestApplyInsets();downloadCard.post(downloadCard::place);if(web!=null){web.requestLayout();web.invalidate();}if(settingsPage!=null&&"system".equals(SettingsUi.theme(this)))reopenSettings(settingsPage);}
  @Override protected void onPause(){stopReading();stopWatchingChannels();dismissGatewayMenu();if(routeDiscovery!=null){routeDiscovery.cancel();routeDiscovery=null;}routeAttempted=false;ComputerNotifications.onChange=null;resumed=false;offlinePages.pause();offlineBridge.foreground(false);stopComputerChecks();resetExitGesture();MonitorService.setVisible(false);AppUpdateNotifications.notifyPending(this);if(web!=null)web.onPause();CookieManager.getInstance().flush();super.onPause();}
