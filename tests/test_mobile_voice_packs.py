@@ -84,6 +84,23 @@ class MobilePacks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     packs._prepare(rows, io.BytesIO(), lambda _: None)
 
+    def test_explicit_retry_only_replaces_a_cached_failure_at_the_start(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(packs, '_JOBS', {}), \
+                patch.object(packs, 'catalog', return_value={'reader': [source('test', b'abc')]}), \
+                patch.object(packs.threading.Thread, 'start') as start:
+            body = dict(base='reader', offset=0)
+            packs.read(root, body)
+            job = packs._JOBS[Path(root), 'reader']
+            job.state = 'failed'
+            for invalid in (dict(body, retry=1), dict(body, retry=True, offset=packs.CHUNK)):
+                with self.assertRaises(ValueError):
+                    packs.read(root, invalid)
+            self.assertEqual(packs.read(root, body)['state'], 'failed')
+            self.assertEqual(packs.read(root, dict(body, retry=True))['state'], 'preparing')
+            self.assertEqual(packs.read(root, dict(body, retry=True))['state'], 'preparing')
+            self.assertEqual(start.call_count, 2)
+            self.assertIsNot(job, packs._JOBS[Path(root), 'reader'])
+
     def test_cache_coalesces_streams_expires_and_does_not_serve_partial_data(self):
         body = dict(base='reader', offset=0)
         contents = b'1' * packs.CHUNK + b'234'

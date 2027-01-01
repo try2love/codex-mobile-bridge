@@ -168,12 +168,18 @@ class _Job:
 def read(directory, body):
     base = body.get('base')
     offset = body.get('offset')
-    if (set(body) != {'base', 'offset'} or not isinstance(base, str) or base not in catalog()
+    retry = body.get('retry') is True and offset == 0
+    fields = {'base', 'offset', 'retry'} if retry else {'base', 'offset'}
+    if (set(body) != fields or not isinstance(base, str) or base not in catalog()
             or type(offset) is not int or offset < 0 or offset % CHUNK):
         raise ValueError('语音包请求无效')
     key = (Path(directory), base)
     with _LOCK:
         job = _JOBS.get(key)
+        # A user retry may replace a cached failure, never another phone's download.
+        if retry and job and job.state == 'failed':
+            del _JOBS[key]
+            job = None
         if job is None:
             if offset:
                 raise ValueError('语音包传输已过期')
