@@ -125,7 +125,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   function lock(value) {
     busy = value;
     done.disabled = busy || !data || !installed(data,voice) || !scope.value;
-    controls.hidden = !data;
+    controls.hidden = !data || !transfer.hidden;
     inherit.disabled = busy;
     tabs.inert = busy;
     list.inert = busy;
@@ -140,6 +140,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   function audition(id) {
     if (!data || busy || !installed(data,id)) return;
     halt();
+    hideTransfer();
     voice = id;
     check();
     const epoch = sampleEpoch;
@@ -236,20 +237,100 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     });
     list.append(button('取消',()=>submit(null)),accept);
   }
-  function run(op,args,target) {
+  // Keep progress and recovery visible when the selected row scrolls away.
+  const transfer = node('div','voice-transfer');
+  const title = node('strong');
+  const stage = node('div','voice-stage');
+  stage.setAttribute('role','status');
+  const bar = node('progress');
+  const amount = node('span','voice-amount');
+  const action = button('取消下载',null);
+  const summary = node('div','voice-transfer-head');
+  summary.append(title,action);
+  transfer.append(summary,stage,bar,amount);
+  transfer.hidden = true;
+  footer.prepend(transfer);
+  function hideTransfer() {
+    transfer.hidden = true;
+    action.onclick = null;
+    delete action.dataset.voiceGesture;
+    controls.hidden = !data;
+  }
+  function downloading(name, again) {
+    title.textContent = name;
+    info.textContent = '';
+    transfer.hidden = false;
+    controls.hidden = true;
+    const phases = {
+      confirm:'等待本机确认…',gateway:'网关正在下载基础包',device:'网关正在传送基础包到手机',
+      direct:'网关下载未完成，已切换到手机直连',reference:'网关正在获取参考音色',
+      verify:'手机正在校验并安装基础包',install:'手机正在安装音色',
+      retrying:'连接中断，正在自动重试…',busy:'网关正忙，请稍后继续',
+      paused:'与网关的传输中断',clipFailed:'网关未能获取参考音色'
+    };
+    function stop() {
+      job?.cancel();
+      job = null;
+      hideTransfer();
+      lock(false);
+    }
+    function progress(phase,id,received,total,resume) {
+      const reference = id === 'reference';
+      if (reference && phase === 'verify') phase = 'install';
+      if (reference && phase === 'paused') phase = 'clipFailed';
+      if (resume) {
+        action.textContent = t(received ? '继续下载' : '重试');
+        action.onclick = () => { progress('retrying',id,received,total); resume(); };
+      } else {
+        action.textContent = t('取消下载');
+        action.onclick = stop;
+      }
+      action.hidden = ['confirm','direct','verify','install'].includes(phase);
+      const text = t(phases[phase]);
+      if (stage.textContent !== text) stage.textContent = text;
+      bar.hidden = !!resume && !total;
+      bar.setAttribute('aria-label',text);
+      amount.textContent = '';
+      if (total && Number.isSafeInteger(received)) {
+        bar.max = total;
+        bar.value = received;
+        amount.textContent = (received ? bytes(received) : '0')+' / '+bytes(total)+' · '+Math.floor(100*received/total)+'%';
+      } else bar.removeAttribute('value');
+    }
+    function failure(message, reload) {
+      stage.textContent = t(message);
+      bar.hidden = true;
+      amount.textContent = '';
+      action.hidden = false;
+      action.textContent = t(reload ? '重新读取' : '重试');
+      if (!reload) action.dataset.voiceGesture = 'acquire';
+      action.onclick = () => {
+        hideTransfer();
+        if (reload) void readProject();
+        else again();
+      };
+      lock(false);
+    }
+    progress('confirm');
+    return {progress,failure};
+  }
+  function run(op,args,target,name) {
     if (!alive() || busy || !canManage) return;
     halt();
+    hideTransfer();
     lock(true);
-    notice('等待本机确认…');
+    const download = op === 'acquire' ? downloading(name || baseLabel(args.base),
+      ()=>run(op,{...args,retryPack:true},target,name)) : null;
+    if (!download) notice('等待本机确认…');
     job = openVoiceFile(op,args,{
-      current:alive,details,
-      progress(phase,ratio){info.textContent=voiceFileProgress(phase,ratio);},
+      current:alive,details,library,progress:download?.progress,
       finish(kind,raw){
         job = null;
         let result;
         try { result = JSON.parse(raw); } catch {}
         const state = result?.state;
         if (state === 'available') {
+          hideTransfer();
           if (op === 'erase' && (args.item === voice.split(':').at(-1) || !installed(result,voice))) voice = '';
           const added = result.user ? 'pack:user:'+result.user :
             result.installed === 'chaowen' ? 'pack:chaowen' : result.installed === 'kokoro' ? 'pack:kokoro:0' : '';
@@ -257,14 +338,25 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
           void refresh(target || added,result.existing);
           return;
         }
-        show(tab);
         const errors = {cancelled:'',exported:'音色已导出',wave:'请选择 2 到 10 秒的清晰 WAV 录音',
           words:'请检查录音原文',name:'请检查音色名称',busy:'已有下载任务，请稍后重试',full:'音色库已满',
-          duplicate:'已有同名音色，请换个名称',expired:'请重新读取链接',mismatch:'音色包与当前引擎不兼容'};
-        notice(errors[state] ?? (op === 'acquire' ? '下载失败，请检查连接后重试' : '无法处理此音色文件'));
+          duplicate:'已有同名音色，请换个名称',expired:'本机传输已中断，请重试',mismatch:'音色包与当前引擎不兼容'};
+        if (download && state !== 'cancelled') {
+          const reload = args.source && ['catalog','missing'].includes(state);
+          const reason = {catalog:'请重新读取链接',auth:'请重新登录网关后下载',limited:'下载站暂时限制访问，请稍后重试',
+            interrupted:'本机传输已中断，请重试',missing:'找不到参考音色，请重新读取链接'};
+          download.failure(reason[state] || errors[state] || '安装未完成，请检查网络和手机可用空间',reload);
+          return;
+        }
+        if (download) { hideTransfer(); lock(false); return; }
+        show(tab);
+        notice(errors[state] ?? '无法处理此音色文件');
       }
     });
-    if (!job) { lock(false); notice('请在手机应用中重试'); }
+    if (!job) {
+      if (download) download.failure('手机未能开始下载，请重试。仍不可用时请刷新页面');
+      else { lock(false); notice('本机操作未启动，请重试或刷新页面'); }
+    }
   }
   function mine() {
     list.append(button('从文件导入',()=>run('import',{}),'import'),
@@ -284,6 +376,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   }
   function show(next) {
     halt();
+    hideTransfer();
     tab = next;
     info.textContent = '';
     for (const button of tabs.children) button.setAttribute('aria-pressed',String(button.dataset.tab === tab));
@@ -325,6 +418,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
 
   async function readProject() {
     halt();
+    hideTransfer();
     lock(true);
     notice('正在读取音色…');
     const query = request = new AbortController();
@@ -339,7 +433,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
         return;
       }
       catalog = result;
-      group = catalog.items[0].group;
+      if (!catalog.items.some(item=>item.group === group)) group = catalog.items[0].group;
       show('discover');
     } catch { notice('无法读取链接，请稍后重试'); }
     finally { clearTimeout(timer); lock(false); }
@@ -379,7 +473,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
       for (const item of catalog.items.filter(item=>item.group === group).sort((a,b)=>Number(b.primary)-Number(a.primary))) {
         const source = {ticket:catalog.ticket,id:item.id,sample:false};
         row(item.name,bytes(item.bytes),button('听原声',()=>sample(source,item)),
-          button('下载',()=>run('acquire',{base:'reference',source}),'acquire'));
+          button('下载',()=>run('acquire',{base:'reference',source},null,[item.group,item.name].filter(Boolean).join(' · ')),'acquire'));
       }
       list.append(button('返回音色推荐',()=>{catalog=null;show(tab);}));
       return;
@@ -395,6 +489,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   // Replay a single original reference on demand, before downloading a model.
   async function sample(source,item) {
     halt();
+    hideTransfer();
     const epoch = sampleEpoch, query = request = new AbortController();
     const valid = () => alive() && epoch === sampleEpoch && !query.signal.aborted;
     notice('正在加载原声…');

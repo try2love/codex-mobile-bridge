@@ -97,7 +97,9 @@ final class VoiceLibrary {
     }
 
     void resume() {
-        if (resume != null && current.getAsBoolean()) {
+        // The next step uses a foreground-only WebView prompt. A notification
+        // shade can obscure the window without pausing the Activity.
+        if (resume != null && current.getAsBoolean() && owner.hasWindowFocus()) {
             Runnable task = resume;
             resume = null;
             task.run();

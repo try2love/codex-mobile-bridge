@@ -650,7 +650,9 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(AppUpdateNotifications.AVAILABLE.equals(key))maybeAppUpdate();
  }
  private AlertDialog appUpdatePrompt;
- @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(focused&&prefs!=null)maybeAppUpdate();}
+ @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);
+  if(focused&&voiceLibrary!=null)voiceLibrary.resume();
+  if(focused&&prefs!=null)maybeAppUpdate();}
  void maybeAppUpdate(){
   if(!resumed||isFinishing()||isDestroyed()||!hasWindowFocus()||appUpdatePrompt!=null||!AppUpdateNotifications.pending(this))return;
   // Never place an update dialog over a chat, its draft, or a permission card.

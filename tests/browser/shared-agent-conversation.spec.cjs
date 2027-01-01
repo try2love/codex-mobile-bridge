@@ -1222,6 +1222,104 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.map(item=>item.text))).toEqual(['已完成检查。']);
 });
 
+test('voice download waits for focus, retries only the missing part and reuses the installed reader',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    const state=window.downloadFixture={focused:true,attempts:[],parts:[],starts:0,cancels:0,preparing:true};
+    Object.defineProperty(document,'hasFocus',{value:()=>state.focused});
+    const user='a'.repeat(32), base={id:'zipvoice',ready:false,bytes:786432};
+    const data={state:'available',bases:[base],speakers:[],users:[]};
+    BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    window.BridgeVoiceDevice={voiceFiles:true,start(op,args,receive){
+      const next=(base,offset=0)=>queueMicrotask(()=>receive('next',JSON.stringify({state:'transfer',base,offset})));
+      const result=()=>queueMicrotask(()=>receive('result',JSON.stringify(data)));
+      if(op==='library')result();
+      else{state.starts++;next('zipvoice');}
+      return {cancel(){state.cancels++;},reply({offset}){
+        if(!state.focused)return false;
+        state.parts.push(offset);
+        if(base.ready){data.users.push({id:user,name:'Test',base:'zipvoice'});data.user=user;result();}
+        else if(!offset)next(undefined,393216);
+        else{base.ready=true;next('reference');}
+        return true;
+      }};
+    }};
+    const original=window.api;
+    window.api=async(path,body,...args)=>{
+      if(path==='/api/mobile/voice-source'&&body.url)
+        return {state:'listed',ticket:'t',items:[{id:9,group:'Demo',name:'Test',bytes:12}]};
+      if(!path.startsWith('/api/mobile/voice-'))return original(path,body,...args);
+      if(state.preparing)return {state:'preparing',downloaded:250,size:1000};
+      state.attempts.push(body.offset);
+      if(body.ticket)return {state:'ready',size:12,offset:0,data:'a'.repeat(16)};
+      if(!body.offset)state.focused=false;
+      else if(!state.restored)return {state:'failed'};
+      return {state:'ready',size:base.bytes,offset:body.offset,data:'a'.repeat(524288)};
+    };
+    window.BridgeDeviceReading={play(text,lang,rate,finish){queueMicrotask(()=>finish('end'));return ()=>{};}};
+    BridgeReaderVoices.open();
+  });
+  const sheet=page.locator('.reader-library'), transfer=sheet.locator('.voice-transfer');
+  await sheet.getByRole('button',{name:'发现'}).click();
+  await sheet.getByLabel('粘贴 GitHub 仓库链接').fill('https://github.com/test/voices');
+  await sheet.getByRole('button',{name:'读取'}).click();
+  await sheet.getByRole('button',{name:'下载'}).click();
+  await expect(transfer).toContainText('Demo · Test');
+  await expect(transfer).toContainText('网关正在下载基础包');
+  await expect(transfer).toContainText('25%');
+  await page.evaluate(()=>{downloadFixture.preparing=false;});
+  await expect(transfer).toContainText('50%');
+  expect(await page.evaluate(()=>downloadFixture.parts)).toEqual([]);
+  await page.evaluate(()=>{downloadFixture.focused=true;window.dispatchEvent(new Event('focus'));});
+  const resume=transfer.getByRole('button',{name:'继续下载'});
+  await expect(resume).toBeVisible();
+  await page.evaluate(()=>{downloadFixture.restored=true;});
+  await resume.click();
+  await expect(sheet.locator('.voice-choice[aria-pressed=true]')).toContainText('Test');
+  expect(await page.evaluate(()=>downloadFixture)).toMatchObject({
+    starts:1,cancels:0,attempts:[0,393216,393216,393216,393216,0],parts:[0,393216,0]
+  });
+  await expect(transfer).toBeHidden();
+});
+
+test('voice download retries a rejected start in place, shows phone progress and cancels on focus return',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    const state=window.downloadFixture={attempts:0,cancels:0,focused:true};
+    Object.defineProperty(document,'hasFocus',{value:()=>state.focused});
+    window.BridgeVoiceDevice={voiceFiles:true,start(op,args,receive){
+      if(op==='library'){
+        const data={state:'available',users:[],speakers:[],bases:[{id:'chaowen',ready:false,bytes:200}]};
+        queueMicrotask(()=>receive('result',JSON.stringify({...data,installing:'chaowen',downloaded:80})));
+      }else if(++state.attempts===1)return null;
+      else queueMicrotask(()=>receive('next',JSON.stringify({state:'transfer',base:'chaowen',offset:0})));
+      return {reply(payload){state.direct=payload.direct;return true;},cancel(){state.cancels++;}};
+    }};
+    const original=window.api;
+    window.api=async(path,body,...args)=>{
+      if(path!=='/api/mobile/voice-pack')return original(path,body,...args);
+      state.request=body;
+      return {state:'failed'};
+    };
+    BridgeReaderVoices.open();
+  });
+  const sheet=page.locator('.reader-library'), transfer=sheet.locator('.voice-transfer');
+  await sheet.getByRole('button',{name:'发现'}).click();
+  await sheet.getByRole('button',{name:'下载'}).click();
+  await expect(transfer).toContainText('手机未能开始下载');
+  await transfer.getByRole('button',{name:'重试'}).click();
+  await expect(transfer).toContainText('手机直连');
+  await expect(transfer).toContainText('40%');
+  await page.evaluate(()=>{downloadFixture.focused=false;document.querySelector('dialog.reader-library').close();});
+  await expect(sheet).toHaveCount(0);
+  expect(await page.evaluate(()=>downloadFixture)).toMatchObject({
+    attempts:2,cancels:0,direct:true,request:{base:'chaowen',offset:0,retry:true}
+  });
+  await page.evaluate(()=>{downloadFixture.focused=true;window.dispatchEvent(new Event('focus'));});
+  await expect.poll(()=>page.evaluate(()=>downloadFixture.cancels)).toBe(1);
+});
+
 test('voice library imports one ZIP selection and previews the same profile after installing its reader',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{

@@ -85,6 +85,14 @@ dialog.reader-library[open] {
 .voice-status:not(:empty) { margin-block: 2px 8px; }
 .voice-controls { gap: 6px; justify-content: flex-end; }
 .voice-controls button { margin-right: auto; }
+.reader-library .voice-controls[hidden], .reader-library .voice-transfer [hidden],
+.voice-transfer:not([hidden]) ~ button { display: none; }
+.voice-transfer-head { display: flex; align-items: center; gap: 10px; }
+.voice-transfer-head strong { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.voice-transfer-head .plain { flex: none; min-height: 44px; padding-inline: 6px; }
+.voice-stage, .voice-amount { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.voice-amount { font-variant-numeric: tabular-nums; }
+.voice-transfer progress { display: block; width: 100%; height: 8px; margin: 9px 0 5px; accent-color: var(--accent); }
 @media (max-width: 480px) {
   dialog.reader-library[open] {
     width: 100%;
