@@ -2,6 +2,7 @@
 //! inbox-<random token>. Neither paths nor download URLs come from web content.
 mod catalog;
 mod collection;
+mod download;
 #[cfg(cmb_tts)]
 mod engine;
 mod profile;
@@ -43,8 +44,9 @@ static INSTALLING: Mutex<Option<String>> = Mutex::new(None);
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Request {
     Library {},
+    Progress {},
     Acquire { base: String, token: Option<String> },
-    Begin { base: String, token: String },
+    Begin { base: String, token: String, background: Option<String> },
     Inspect { token: String },
     Step { token: String, payload: String },
     Discard { token: String },
@@ -84,6 +86,7 @@ fn library(root: &Path) -> Value {
     })).collect();
     let active = INSTALLING.lock().ok().and_then(|g|g.clone());
     json!({"state":"available","bases":bases,"users":profiles(root),"installing":active,
+           "transfer":download::progress(),
            "speakers":if BASES["kokoro"].ready(&root.join("kokoro")) { &SPEAKERS[..] } else { &[] },
            "downloaded":DOWNLOADED.load(Ordering::Relaxed)})
 }
@@ -113,9 +116,16 @@ fn execute(command: Request, directory: &Path) -> Result<Value> {
     };
     match command {
         Request::Library {} => Ok(library(&root)),
-        Request::Begin { base, token } => transfer::begin(directory, token, base),
+        Request::Progress {} => Ok(download::progress()),
+        Request::Begin {base, token, background} => match background {
+            Some(options) => download::run(directory, token, base, &options),
+            None => transfer::begin(directory, token, base, false),
+        },
         Request::Step { token, payload } => transfer::step(directory, token, &payload),
-        Request::Discard { token } => transfer::discard(&token),
+        Request::Discard { token } => {
+            download::cancel(&token);
+            transfer::discard(&token)
+        }
         Request::Inspect { token } => transfer::inspect(directory, token.clone(), &input(&token)?),
         Request::Import { token, name, transcript } => {
             let file = input(&token)?;
@@ -196,6 +206,7 @@ fn execute(command: Request, directory: &Path) -> Result<Value> {
 pub(super) fn call(command: Request, directory: &Path) -> Value {
     if !cfg!(cmb_tts) { return json!({"state":"unavailable"}); }
     if matches!(command,Request::Library {}) { return library(&directory.join("readers")); }
+    if matches!(command,Request::Progress {}) { return download::progress(); }
     let result = std::thread::scope(|scope| -> Result<Value> {
         std::thread::Builder::new().stack_size(8*1024*1024)
             .spawn_scoped(scope, || execute(command, directory))?.join()
@@ -204,7 +215,8 @@ pub(super) fn call(command: Request, directory: &Path) -> Value {
     result.unwrap_or_else(|e| {
         let state = e.to_string();
         match state.as_str() {
-            "wave"|"words"|"full"|"name"|"busy"|"duplicate"|"model"|"mismatch"|"expired" => json!({"state":state}),
+            "wave"|"words"|"full"|"name"|"busy"|"duplicate"|"model"|"mismatch"|"expired"|
+            "auth"|"catalog"|"missing"|"limited"|"interrupted"|"cancelled" => json!({"state":state}),
             _ => json!({"state":"error"}),
         }
     })

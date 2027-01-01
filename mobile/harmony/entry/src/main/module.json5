@@ -22,6 +22,9 @@
         "name": "ohos.permission.INTERNET"
       },
       {
+        "name": "ohos.permission.KEEP_BACKGROUND_RUNNING"
+      },
+      {
         "name": "ohos.permission.ACCESS_BIOMETRIC"
       },
       {
@@ -32,6 +35,7 @@
     "abilities": [
       {
         "name": "EntryAbility",
+        "backgroundModes": ["dataTransfer"],
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:EntryAbility_desc",
         "icon": "$media:layered_image",

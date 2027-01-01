@@ -1,4 +1,5 @@
-import { common } from '@kit.AbilityKit';
+import { common, bundleManager, wantAgent } from '@kit.AbilityKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { audio } from '@kit.AudioKit';
 import { textToSpeech } from '@kit.CoreSpeechKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
@@ -6,6 +7,7 @@ import { util } from '@kit.ArkTS';
 import cloud from 'libbridge_cloud.so';
 
 export interface LibraryRequest {
+  background?: string;
   system?: boolean;
   op: string;
   id: string;
@@ -14,6 +16,7 @@ export interface LibraryRequest {
 }
 
 interface LibraryTask {
+  background?: string;
   op: string;
   token?: string;
   payload?: string;
@@ -188,7 +191,10 @@ export class VoiceLibrary {
     if (!await confirm(question) || !active()) { return '{"state":"cancelled"}'; }
     if (op === 'erase' || op === 'acquire') {
       const task: LibraryTask = op === 'erase' ? { op: op, item: request.item } :
-        { op: 'begin', base: request.base, token: session };
+        { op: 'begin', base: request.base, token: session, background: request.background };
+      if (op === 'acquire' && request.background) {
+        return this.download(context, task, active);
+      }
       return cloud.runVoice(JSON.stringify(task), root);
     }
     const exporting = op === 'export';
@@ -240,6 +246,28 @@ export class VoiceLibrary {
       const inspect: LibraryTask = { op: 'inspect', token: session };
       return await cloud.runVoice(JSON.stringify(inspect), root);
     } finally { try { await fileIo.unlink(path); } catch {} }
+  }
+
+  private async download(context: common.UIAbilityContext, task: LibraryTask, active: () => boolean): Promise<string> {
+    let running = false;
+    try {
+      try {
+        const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+        const intent = await wantAgent.getWantAgent({
+          wants: [{ bundleName: info.name, abilityName: 'EntryAbility' }],
+          operationType: wantAgent.OperationType.START_ABILITY, requestCode: 48,
+          wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+        });
+        if (active()) {
+          await backgroundTaskManager.startBackgroundRunning(context, ['dataTransfer'], intent);
+          running = true;
+        }
+      } catch {} // Foreground transfer is still available if the system denies the extension.
+      if (this.session !== task.token) { return '{"state":"cancelled"}'; }
+      return await cloud.runVoice(JSON.stringify(task), context.filesDir + '/voice-v1');
+    } finally {
+      if (running) { await backgroundTaskManager.stopBackgroundRunning(context).catch(() => {}); }
+    }
   }
 }
 

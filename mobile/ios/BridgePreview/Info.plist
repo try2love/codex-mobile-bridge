@@ -23,7 +23,10 @@
 	<key>UIBackgroundModes</key>
 	<array><string>fetch</string></array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array><string>$(PRODUCT_BUNDLE_IDENTIFIER).inbox</string></array>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).inbox</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).voice.*</string>
+	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UILaunchScreen</key>

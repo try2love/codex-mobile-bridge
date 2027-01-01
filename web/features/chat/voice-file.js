@@ -1,5 +1,88 @@
 'use strict';
 
+// A download belongs to one authenticated view, not to its picker. File
+// pickers and exports remain modal. Keep only the last progress, never audio.
+const ReaderDownload = (() => {
+  let task;
+  const current = owner => owner && owner === window.BridgeChatSyncCache?.owner;
+  function clear() {
+    const previous = task;
+    task = null;
+    clearTimeout(previous?.timer);
+    previous?.job?.cancel();
+  }
+  function get(owner) {
+    if (task && !current(task.owner)) clear();
+    return task?.owner === owner ? task : null;
+  }
+  function start(owner, selection, library) {
+    if (!current(owner) || get(owner)) return;
+    const item = task = {owner,selection,last:['confirm'],cancel() { if (item === task) clear(); }};
+    const live = () => get(owner) === item && !item.result;
+    function progress(...values) {
+      if (!live()) return;
+      item.last = values;
+      item.listener?.progress(...values);
+    }
+    function finish(kind, value) {
+      if (!live()) return;
+      clearTimeout(item.timer);
+      item.job = null;
+      item.result = [kind,value];
+      item.listener?.finish(...item.result);
+    }
+    const options = {...selection.args};
+    const route = window.BridgeVoiceDevice?.backgroundVoice && window.BridgeVoiceRoute?.();
+    if (route) {
+      const {source,retryPack} = options;
+      options.background = JSON.stringify({...route,csrf,retry:!!retryPack,
+        source:source && {ticket:source.ticket,id:source.id}});
+    }
+    item.job = openVoiceFile('acquire',options,{current:live,library,progress,finish});
+    if (!item.job) { clear(); return; }
+    if (route) {
+      item.poll = async () => {
+        if (!live() || !item.listener || item.polling || document.hidden ||
+            window.BridgeChatForeground === false || document.hasFocus?.() === false) return;
+        clearTimeout(item.timer);
+        item.polling = true;
+        try {
+          const transfer = (await library()).transfer;
+          if (transfer?.phase) progress(transfer.phase,transfer.base,transfer.received,transfer.total);
+        } catch {} finally {
+          item.polling = false;
+          if (live() && item.listener) item.timer = setTimeout(item.poll,800);
+        }
+      };
+    }
+    return item;
+  }
+  function watch(item,listener,signal) {
+    item.listener = listener;
+    signal.addEventListener('abort',()=>{
+      if (item.listener === listener) {
+        clearTimeout(item.timer);
+        item.listener = null;
+      }
+    },{once:true});
+    if (item.result) return listener.finish(...item.result);
+    listener.progress(...item.last);
+    if (item.poll) {
+      for (const name of ['focus','bridge-chat-foreground','pageshow'])
+        window.addEventListener(name,item.poll,{signal});
+      document.addEventListener('visibilitychange',item.poll,{signal});
+      void item.poll();
+    }
+  }
+  function background() {
+    if (task && (document.hidden || window.BridgeChatForeground === false)) task.quiet = true;
+  }
+  document.addEventListener('visibilitychange',background);
+  window.addEventListener('bridge-chat-foreground',background);
+  window.addEventListener('pagehide',clear);
+  return {get,start,watch};
+})();
+
 // A native confirmation opens exactly one transfer. Never put a personal
 // file, recording, transcript or arbitrary URL in a request to the gateway.
 function openVoiceFile(op, options, {current, progress, details, finish, library}) {

@@ -612,6 +612,7 @@
   }, true);
   const device = Object.freeze({
     voiceFiles: true,
+    backgroundVoice: true,
     start(op, options, receive) {
       if (!['library','acquire','import','export','erase'].includes(op)) return null;
       const id = token();
@@ -621,7 +622,10 @@
       }
       if (active.size >= 4) return null;
       let waiting = false;
+      // A WebView may drop a read-only reply while being suspended.
+      const timer = op === 'library' ? setTimeout(()=>device.receive(id,'error'),5000) : 0;
       active.set(id, (kind, data) => {
+        clearTimeout(timer);
         waiting = kind === 'next' && (op === 'acquire' || op === 'import');
         receive(kind, data);
       });

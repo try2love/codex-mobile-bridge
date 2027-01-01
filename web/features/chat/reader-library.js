@@ -115,7 +115,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   const events = new AbortController();
   dialog.addEventListener('close',()=>{
     halt();
-    job?.cancel();
+    if (job && job !== ReaderDownload.get(owner)) job.cancel();
     events.abort();
     dialog.remove();
   },{once:true});
@@ -251,12 +251,14 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   transfer.hidden = true;
   footer.prepend(transfer);
   function hideTransfer() {
+    cancel.textContent = t('取消');
     transfer.hidden = true;
     action.onclick = null;
     delete action.dataset.voiceGesture;
     controls.hidden = !data;
   }
   function downloading(name, again) {
+    cancel.textContent = t('收起');
     title.textContent = name;
     info.textContent = '';
     transfer.hidden = false;
@@ -319,44 +321,59 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     halt();
     hideTransfer();
     lock(true);
-    const download = op === 'acquire' ? downloading(name || baseLabel(args.base),
-      ()=>run(op,{...args,retryPack:true},target,name)) : null;
-    if (!download) notice('等待本机确认…');
-    job = openVoiceFile(op,args,{
-      current:alive,details,library,progress:download?.progress,
-      finish(kind,raw){
-        job = null;
-        let result;
-        try { result = JSON.parse(raw); } catch {}
-        const state = result?.state;
-        if (state === 'available') {
-          hideTransfer();
-          if (op === 'erase' && (args.item === voice.split(':').at(-1) || !installed(result,voice))) voice = '';
-          const added = result.user ? 'pack:user:'+result.user :
-            result.installed === 'chaowen' ? 'pack:chaowen' : result.installed === 'kokoro' ? 'pack:kokoro:0' : '';
-          if (op !== 'erase') tab = 'local';
-          void refresh(target || added,result.existing);
-          return;
-        }
-        const errors = {cancelled:'',exported:'音色已导出',wave:'请选择 2 到 10 秒的清晰 WAV 录音',
-          words:'请检查录音原文',name:'请检查音色名称',busy:'已有下载任务，请稍后重试',full:'音色库已满',
-          duplicate:'已有同名音色，请换个名称',expired:'本机传输已中断，请重试',mismatch:'音色包与当前引擎不兼容'};
-        if (download && state !== 'cancelled') {
-          const reload = args.source && ['catalog','missing'].includes(state);
-          const reason = {catalog:'请重新读取链接',auth:'请重新登录网关后下载',limited:'下载站暂时限制访问，请稍后重试',
-            interrupted:'本机传输已中断，请重试',missing:'找不到参考音色，请重新读取链接'};
-          download.failure(reason[state] || errors[state] || '安装未完成，请检查网络和手机可用空间',reload);
-          return;
-        }
-        if (download) { hideTransfer(); lock(false); return; }
-        show(tab);
-        notice(errors[state] ?? '无法处理此音色文件');
-      }
-    });
-    if (!job) {
-      if (download) download.failure('手机未能开始下载，请重试。仍不可用时请刷新页面');
-      else { lock(false); notice('本机操作未启动，请重试或刷新页面'); }
+    if (op === 'acquire') {
+      const item = ReaderDownload.start(owner,{args,target,name,url},library);
+      if (item) return follow(item,false);
+      downloading(name || baseLabel(args.base),()=>run(op,{...args,retryPack:true},target,name))
+        .failure('手机未能开始下载，请重试。仍不可用时请刷新页面');
+      return;
     }
+    notice('等待本机确认…');
+    job = openVoiceFile(op,args,{current:alive,details,library,finish:outcome(op,args)});
+    if (!job) { lock(false); notice('本机操作未启动，请重试或刷新页面'); }
+  }
+  function follow(item,restored) {
+    job = item;
+    const {args,target,name,url:link} = item.selection;
+    url = link;
+    lock(true);
+    const panel = downloading(name || baseLabel(args.base),
+      ()=>run('acquire',{...args,retryPack:true},target,name));
+    ReaderDownload.watch(item,{progress:panel.progress,
+      finish:outcome('acquire',args,target,panel,restored)},events.signal);
+  }
+  function outcome(op,args,target,download,restored) {
+    return (kind,raw)=>{
+      if (!alive()) return;
+      const quiet = restored || job?.quiet || document.hidden || window.BridgeChatForeground === false;
+      if (download) job?.cancel();
+      job = null;
+      let result;
+      try { result = JSON.parse(raw); } catch {}
+      const state = result?.state;
+      if (state === 'available') {
+        hideTransfer();
+        if (op === 'erase' && (args.item === voice.split(':').at(-1) || !installed(result,voice))) voice = '';
+        const added = result.user ? 'pack:user:'+result.user :
+          result.installed === 'chaowen' ? 'pack:chaowen' : result.installed === 'kokoro' ? 'pack:kokoro:0' : '';
+        if (op !== 'erase') tab = 'local';
+        void refresh(target || added,result.existing,quiet);
+        return;
+      }
+      const errors = {cancelled:'',exported:'音色已导出',wave:'请选择 2 到 10 秒的清晰 WAV 录音',
+        words:'请检查录音原文',name:'请检查音色名称',busy:'已有下载任务，请稍后重试',full:'音色库已满',
+        duplicate:'已有同名音色，请换个名称',expired:'本机传输已中断，请重试',mismatch:'音色包与当前引擎不兼容'};
+      if (download && state !== 'cancelled') {
+        const reload = args.source && ['catalog','missing'].includes(state);
+        const reason = {catalog:'请重新读取链接',auth:'请重新登录网关后下载',limited:'下载站暂时限制访问，请稍后重试',
+          interrupted:'本机传输已中断，请重试',missing:'找不到参考音色，请重新读取链接'};
+        download.failure(reason[state] || errors[state] || '安装未完成，请检查网络和手机可用空间',reload);
+        return;
+      }
+      if (download) { hideTransfer(); lock(false); return; }
+      show(tab);
+      notice(errors[state] ?? '无法处理此音色文件');
+    };
   }
   function mine() {
     list.append(button('从文件导入',()=>run('import',{}),'import'),
@@ -387,7 +404,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     list.scrollTop = 0;
     check();
   }
-  async function refresh(added,existing) {
+  async function refresh(added,existing,quiet) {
     lock(true);
     try {
       const result = await library(true);
@@ -395,8 +412,14 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
       if (result?.state !== 'available') throw Error();
       data = result;
       show(tab);
+      const running = canManage && ReaderDownload.get(owner);
+      if (running) return follow(running,true);
       if (added && installed(data,added)) {
-        audition(added);
+        if (quiet) {
+          voice = added;
+          check();
+          notice('已安装，点按音色即可试听');
+        } else audition(added);
         list.querySelector('.voice-choice[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
       }
       else if (added) notice('下载对应基础包后即可试听');

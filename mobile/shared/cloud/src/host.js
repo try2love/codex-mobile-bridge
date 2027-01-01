@@ -112,6 +112,9 @@
   window.BridgeCloudImageSource.release=releaseImage;
   const request=window.fetch.bind(window);
   let selected='';
+  // No path, origin or cookies cross the voice bridge. Only the original
+  // app-owned workbench can resolve this short-lived view grant.
+  window.BridgeVoiceRoute=()=>grant?{grant,channel:selected}:null;
   const send=(input,options,channel=selected)=>{
     const outgoing=new Request(input,options), url=new URL(outgoing.url);
     if(!gateway(url))return request(outgoing);

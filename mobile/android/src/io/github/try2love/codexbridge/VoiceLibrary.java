@@ -156,6 +156,8 @@ final class VoiceLibrary {
         boolean export = "export".equals(op);
         if (begin || inspect || export) transfer = UUID.randomUUID().toString().replace("-", "");
         String session = op.equals("library") ? null : transfer;
+        boolean background = begin && item.has("background");
+        if (background) VoiceDownloadService.begin(app,session);
         new Thread(() -> {
             String result;
             File input = null;
@@ -165,6 +167,7 @@ final class VoiceLibrary {
                 if ("step".equals(op)) command.put("payload",item.getString("payload"));
                 if (export || "erase".equals(op)) command.put("item", item.getString("item"));
                 if (begin) command.put("base", item.getString("base"));
+                if (background) command.put("background",item.getString("background"));
                 if (uri != null) {
                     android.content.pm.ProviderInfo provider =
                         app.getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
@@ -194,6 +197,7 @@ final class VoiceLibrary {
             } catch (Exception | LinkageError failure) {
                 result = "{\"state\":\"error\"}";
             } finally {
+                if (background) VoiceDownloadService.end(app,session);
                 if (input != null) input.delete();
             }
             String response = result;

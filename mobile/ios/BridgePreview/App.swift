@@ -205,6 +205,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     private var lastNotificationRoute: (response: UNNotificationResponse, fromScene: Bool)?
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        VoiceDownload.register()
         controller.inboxTransfer.received = { [weak self] address, done in
             guard let self else { done(); return }
             self.controller.finishInboxTransfer(address, done)
@@ -5362,6 +5363,8 @@ enum MobileStrings {
         "从本机删除这个音色或基础包？": "Delete this voice or base pack from this device?",
         "选择语音包或有权使用的音色文件。文件只在本机处理。": "Choose a pack or voice file you have permission to use. Files stay on this device.",
         "将音色导出为 ZIP 文件？": "Export this voice as a ZIP file?",
+        "正在下载朗读音色": "Downloading reading voice",
+        "正在准备音色包": "Preparing voice pack",
         "云服务": "Cloud service",
         "云电脑": "Cloud computer",
         "复制云连接诊断": "Copy cloud connection diagnostics",

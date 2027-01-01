@@ -337,6 +337,13 @@ fn routes() -> &'static Mutex<Registry> {
     ACTIVE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+#[cfg(feature = "speech-packs")]
+pub(crate) async fn voice_view(grant: &str) -> Option<(String, CancellationToken)> {
+    let registry = routes().lock().await;
+    let route = registry.values().find(|view| view.drafts.is_some() && view.capability == grant)?;
+    Some((format!("http://{}", route.address), route.stop.clone()))
+}
+
 pub(super) async fn action(
     input: &Value, store: &mut Profiles, save: &(impl Fn(&Profiles) -> Result<()> + Sync),
 ) -> Result<Value> {

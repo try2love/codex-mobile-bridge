@@ -1282,7 +1282,7 @@ test('voice download waits for focus, retries only the missing part and reuses t
   await expect(transfer).toBeHidden();
 });
 
-test('voice download retries a rejected start in place, shows phone progress and cancels on focus return',async({page})=>{
+test('voice download retries in place and keeps direct progress when the picker closes',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{
     BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
@@ -1317,7 +1317,53 @@ test('voice download retries a rejected start in place, shows phone progress and
     attempts:2,cancels:0,direct:true,request:{base:'chaowen',offset:0,retry:true}
   });
   await page.evaluate(()=>{downloadFixture.focused=true;window.dispatchEvent(new Event('focus'));});
-  await expect.poll(()=>page.evaluate(()=>downloadFixture.cancels)).toBe(1);
+  await page.evaluate(()=>BridgeReaderVoices.open());
+  await expect(transfer).toContainText('40%');
+  expect(await page.evaluate(()=>downloadFixture)).toMatchObject({attempts:2,cancels:0});
+});
+
+test('native voice download restores progress, never restarts or auto-plays on return, and supports cancel',async({page})=>{
+  await openAgent(page,'antigravity',{completed:true});
+  await page.evaluate(()=>{
+    BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    const state=window.bgVoice={runs:0,cancels:0,spoken:0,received:100};
+    const base={id:'chaowen',ready:false,bytes:800};
+    const library={state:'available',users:[],speakers:[],bases:[base]};
+    window.BridgeVoiceRoute=()=>({grant:'a'.repeat(32),channel:''});
+    window.BridgeDeviceReading={play(){state.spoken++;return ()=>{};}};
+    window.BridgeVoiceDevice={voiceFiles:true,backgroundVoice:true,start(op,args,receive){
+      if (op==='library') {
+        const transfer={phase:'device',base:'chaowen',received:state.received,total:800};
+        queueMicrotask(()=>receive('result',JSON.stringify({...library,transfer})));
+      } else {
+        if (!JSON.parse(args.background).grant) throw Error();
+        state.runs++;
+        state.finish=()=>{base.ready=true;receive('result','{"state":"available","installed":"chaowen"}');};
+      }
+      return {cancel(){state.cancels++;}};
+    }};
+    BridgeReaderVoices.open();
+  });
+  const sheet=page.locator('.reader-library'),transfer=sheet.locator('.voice-transfer');
+  const start=async()=>{
+    await sheet.getByRole('button',{name:'发现'}).click();
+    await sheet.getByRole('button',{name:'下载'}).click();
+    await expect(transfer).toContainText('12%');
+  };
+  await start();
+  await transfer.getByRole('button',{name:'取消下载'}).click();
+  await expect(transfer).toBeHidden();
+  await start();
+  await sheet.getByRole('button',{name:'收起'}).click();
+  await expect(sheet).toHaveCount(0);
+  await page.evaluate(()=>{bgVoice.received=600;BridgeReaderVoices.open();});
+  await expect(transfer).toContainText('75%');
+  await sheet.getByRole('button',{name:'收起'}).click();
+  await expect(sheet).toHaveCount(0);
+  await page.evaluate(()=>{bgVoice.finish();BridgeReaderVoices.open();});
+  await expect(transfer).toBeHidden();
+  await expect(sheet.locator('.voice-status')).toContainText('已安装');
+  expect(await page.evaluate(()=>[bgVoice.runs,bgVoice.cancels,bgVoice.spoken])).toEqual([2,1,0]);
 });
 
 test('voice library imports one ZIP selection and previews the same profile after installing its reader',async({page})=>{

@@ -7,6 +7,7 @@ final class MobileStrings {
   values.put("从本机删除这个音色或基础包？","Delete this voice or base pack from this device?");
   values.put("选择语音包或有权使用的音色文件。文件只在本机处理。","Choose a pack or voice file you have permission to use. Files stay on this device.");
   values.put("将音色导出为 ZIP 文件？","Export this voice as a ZIP file?");
+  values.put("正在下载朗读音色","Downloading reading voice");
   values.put("使用密码登录","Sign in with password");values.put("需验证登录","Sign-in required");values.put("连接未完成","Connection incomplete");
   values.put("云服务","Cloud service");values.put("官方云服务","Official cloud");values.put("自建云服务","Self-hosted cloud");
   values.put("国内直连最佳","Best for direct access in China");

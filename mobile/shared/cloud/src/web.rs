@@ -168,6 +168,12 @@ fn notifications() -> &'static Mutex<BTreeMap<(String, String), NotificationView
 fn current() -> &'static Mutex<Option<View>> {
     VIEW.get_or_init(|| Mutex::new(None))
 }
+#[cfg(feature = "speech-packs")]
+pub(crate) async fn voice_view(grant: &str) -> Option<(String, CancellationToken)> {
+    let current = current().lock().await;
+    let view = current.as_ref().filter(|v| v.entry.authority == grant && !v.lease.revoked.is_cancelled())?;
+    Some((view.entry.url.split_once("/#")?.0.to_owned(), view.shutdown.clone()))
+}
 pub(crate) async fn close() {
     if let Some(view) = current().lock().await.take() {
         close_view(view).await;

@@ -913,6 +913,7 @@ const en={
 "下载对应基础包后即可试听":"Download the matching base pack to preview",
 "所选音色不可用，已改用系统朗读":"Voice unavailable. Using the system voice.",
 "此音色已在本机":"Voice already installed",
+"已安装，点按音色即可试听":"Installed. Tap the voice to preview it.",
 "暂时无法读取本机音色":"Unable to load local voices",
 "已安装":"Installed",
 "发现":"Discover",

@@ -11,7 +11,7 @@ use std::{
     fs::{self, File}, io::Write, path::{Path, PathBuf}, sync::Mutex, time::{Duration, Instant},
 };
 
-const BLOCK: usize = 384 * 1024;
+pub(super) const BLOCK: usize = 384 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(600);
 struct Inbox {
     active: Option<Pending>,
@@ -27,7 +27,7 @@ fn expire() {
         std::thread::sleep(delay);
         let mut inbox = INBOX.lock().unwrap();
         delay = inbox.active.as_ref().map_or(Duration::ZERO,
-            |job| TIMEOUT.saturating_sub(job.touched.elapsed()));
+            |job| TIMEOUT.saturating_sub(job.idle()));
         if delay.is_zero() {
             inbox.active = None;
             inbox.watching = false;
@@ -39,7 +39,8 @@ fn expire() {
 struct Pending {
     token: String,
     root: PathBuf,
-    touched: Instant,
+    // Only a pending WebView reply can be abandoned. A native worker owns a drop guard.
+    touched: Option<Instant>,
     task: Task,
 }
 
@@ -59,18 +60,21 @@ enum Reply {
 }
 
 impl Pending {
+    fn idle(&self) -> Duration {
+        self.touched.map_or(Duration::ZERO, |time| time.elapsed())
+    }
     fn file(&self) -> PathBuf {
         self.root.join(format!("inbox-{}", self.token))
     }
 
     fn keep(mut self, response: Value) -> Result<Value> {
         let mut inbox = INBOX.lock().unwrap();
-        ensure!(inbox.active.as_ref().is_none_or(|p| p.touched.elapsed() > TIMEOUT), "busy");
-        if !inbox.watching {
+        ensure!(inbox.active.as_ref().is_none_or(|p| p.idle() > TIMEOUT), "busy");
+        if self.touched.is_some() && !inbox.watching {
             std::thread::Builder::new().name("voice-inbox".into()).spawn(expire)?;
             inbox.watching = true;
         }
-        self.touched = Instant::now();
+        self.touched = self.touched.map(|_| Instant::now());
         inbox.active = Some(self);
         Ok(response)
     }
@@ -86,7 +90,7 @@ pub(super) fn identify(size: usize) -> Option<String> {
     BASES.iter().find(|(_, base)| base.matches_size(size)).map(|(id, _)| id.clone())
 }
 
-pub(super) fn begin(root: &Path, token: String, base: String) -> Result<Value> {
+pub(super) fn begin(root: &Path, token: String, base: String, native: bool) -> Result<Value> {
     let reference = base == "reference";
     ensure!(valid_id(&token) && (BASES.contains_key(&base) || reference));
     fs::create_dir_all(root)?;
@@ -97,7 +101,7 @@ pub(super) fn begin(root: &Path, token: String, base: String) -> Result<Value> {
         "zipvoice".to_owned()
     } else { base };
     let response = json!({"state":"transfer","base":base,"offset":0});
-    let job = Pending {token, root:root.into(), touched:Instant::now(),
+    let job = Pending {token, root:root.into(), touched:(!native).then(Instant::now),
         task:Task::Download {base,offset:0,size:0,reference}};
     job.keep(response)
 }
@@ -110,7 +114,7 @@ pub(super) fn inspect(root: &Path, token: String, file: &Path) -> Result<Value> 
     if let Some(collection) = Collection::inspect(file)? {
         let response = json!({"state":"details","options":collection.labels()});
         fs::remove_file(file)?;
-        return Pending {token, root:root.into(), touched:Instant::now(),
+        return Pending {token, root:root.into(), touched:Some(Instant::now()),
             task:Task::Collection(Box::new(collection))}.keep(response);
     }
     ensure!(size <= profile::MAX, "mismatch");
@@ -123,7 +127,7 @@ pub(super) fn inspect(root: &Path, token: String, file: &Path) -> Result<Value> 
         return result;
     }
     let response = json!({"state":"details","wave":wave});
-    Pending {token, root:root.into(), touched:Instant::now(), task:Task::Details {wave,input}}.keep(response)
+    Pending {token, root:root.into(), touched:Some(Instant::now()), task:Task::Details {wave,input}}.keep(response)
 }
 
 pub(super) fn discard(token: &str) -> Result<Value> {
@@ -142,14 +146,23 @@ fn installed(mut job: Pending, value: Value) -> Result<Value> {
 }
 
 pub(super) fn step(root: &Path, token: String, payload: &str) -> Result<Value> {
+    let reply = serde_json::from_str(payload);
+    apply(root, token, reply)
+}
+
+pub(super) fn chunk(root: &Path, token: &str, offset: usize, size: usize, data: String) -> Result<Value> {
+    apply(root, token.into(), Ok(Reply::Chunk {offset, size, data}))
+}
+
+fn apply(root: &Path, token: String, reply: serde_json::Result<Reply>) -> Result<Value> {
     let mut job = {
         let mut inbox = INBOX.lock().unwrap();
         ensure!(inbox.active.as_ref().is_some_and(|p| p.token == token && p.root == root), "expired");
         inbox.active.take().unwrap()
     };
-    ensure!(job.touched.elapsed() <= TIMEOUT, "expired");
+    ensure!(job.idle() <= TIMEOUT, "expired");
     let file = job.file();
-    match (&mut job.task, serde_json::from_str(payload)?) {
+    match (&mut job.task, reply?) {
         (Task::Collection(collection), Reply::Selection {choice}) => {
             let (data,name,transcript) = collection.select(choice)?;
             File::create_new(file)?.write_all(&data)?;

@@ -1,4 +1,5 @@
 import UIKit
+import BackgroundTasks
 import AVFoundation
 import UniformTypeIdentifiers
 
@@ -121,6 +122,7 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
         case "acquire":
             command["op"] = "begin"
             command["base"] = args["base"] as? String
+            command["background"] = args["background"] as? String
             question = "将音色下载到本机？优先通过网关获取，必要时手机会直接下载基础包。"
         case "import":
             command["op"] = "inspect"
@@ -158,10 +160,12 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
 
     private func execute(_ id: String, _ url: URL?, _ reply: [String:String]? = nil) {
         guard let job = pending, job.id == id else { return }
+        let download = job.command["background"] != nil && reply == nil ? VoiceDownload() : nil
         Task { [weak self] in
             let value = await Task.detached(priority: .utility) {
                 OfflineVoice.library(reply ?? job.command, file: url)
             }.value
+            download?.end(success: value.contains(#""state":"available""#))
             guard let self, self.pending?.id == id, self.pending?.command["token"] == job.command["token"] else {
                 if let token = job.command["token"] { Self.discard(token) }
                 return
@@ -210,6 +214,85 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
             else { self.finish(id, #"{"state":"cancelled"}"#) }
         }
         afterDismissal(controller, id, done)
+    }
+}
+
+// Continue an already confirmed download, never start a second transfer from
+// a system callback. The short background grant covers older OS versions.
+@MainActor
+final class VoiceDownload {
+    private static let identifier = (Bundle.main.bundleIdentifier ?? "CodexBridge") + ".voice.install"
+    private static weak var active: VoiceDownload?
+    private var background = UIBackgroundTaskIdentifier.invalid
+    private var task: BGTask?
+    private var reporting: Task<Void,Never>?
+
+    static func register() {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { job in
+                guard let active, let transfer = job as? BGContinuedProcessingTask else {
+                    job.setTaskCompleted(success: false)
+                    return
+                }
+                active.track(transfer)
+            }
+        }
+        #endif
+    }
+
+    init() {
+        Self.active = self
+        background = UIApplication.shared.beginBackgroundTask(withName: "Voice download") { [weak self] in
+            self?.releaseGrant()
+        }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let request = BGContinuedProcessingTaskRequest(identifier: Self.identifier,
+                title: MobileStrings.text("正在下载朗读音色"), subtitle: MobileStrings.text("正在准备音色包"))
+            request.strategy = .fail
+            try? BGTaskScheduler.shared.submit(request)
+        }
+        #endif
+    }
+
+    #if compiler(>=6.2)
+    @available(iOS 26.0, *)
+    private func track(_ transfer: BGContinuedProcessingTask) {
+        task = transfer
+        transfer.expirationHandler = { [weak self] in
+            DispatchQueue.main.async { self?.end(success: false) }
+        }
+        transfer.progress.totalUnitCount = 100
+        reporting = Task {
+            while !Task.isCancelled {
+                let raw = await Task.detached(priority: .utility) {
+                    OfflineVoice.library(["op":"progress"])
+                }.value
+                guard !Task.isCancelled else { return }
+                if let data = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                   let bytes = data["received"] as? Int64, let total = data["total"] as? Int64, total > 0 {
+                    let current = min(99, bytes * 100 / total)
+                    transfer.progress.completedUnitCount = max(transfer.progress.completedUnitCount,current)
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+        releaseGrant()
+    }
+    #endif
+
+    private func releaseGrant() {
+        if background != .invalid { UIApplication.shared.endBackgroundTask(background); background = .invalid }
+    }
+
+    func end(success: Bool) {
+        if Self.active === self { Self.active = nil }
+        reporting?.cancel()
+        task?.expirationHandler = nil
+        task?.setTaskCompleted(success: success)
+        task = nil
+        releaseGrant()
     }
 }
 
