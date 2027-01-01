@@ -1209,7 +1209,6 @@ class ComposerPrediction {
     if (!text || this.input.placeholder !== text || event?.isComposing || !scope ||
         scope.key !== this.key || scope.token !== this.token || scope.status !== 'ready') return false;
     if (!inserted) event?.preventDefault();
-    this.remember(scope, {dismissed: true});
     this.clear();
     this.input.value = text;
     this.input.setSelectionRange(text.length, text.length);
@@ -1420,7 +1419,6 @@ class ComposerPrediction {
     const adopt = ComposerUI.textButton('采用建议', () => {
       close();
       if (!current() || this.input.disabled || this.input.readOnly) return;
-      this.remember(scope, {dismissed: true});
       this.clear();
       this.input.value = text;
       this.input.dispatchEvent(new Event('input', {bubbles: true}));

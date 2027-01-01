@@ -106,6 +106,14 @@ test('soft keyboard Space fills a draft once without submitting', async () => {
   assert.equal(f.input.placeholder, '继续聊天');
   assert.equal(changes, 1);
   assert.equal(f.emit('beforeinput', space), false);
+  f.input.value += '下一步';
+  f.emit('input');
+  f.input.value = '';
+  f.emit('input');
+  assert.equal(f.input.placeholder, '继续测试');
+  assert.equal(f.pendingTimers(), 0);
+  assert.equal(f.emit('beforeinput', space), true);
+  assert.equal(f.input.value, '继续测试');
 });
 
 test('hardware Space and iOS input fallback accept, modified keys and paste do not', async () => {

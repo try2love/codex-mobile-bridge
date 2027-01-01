@@ -195,6 +195,11 @@ for (const manual of [false, true]) {
     expect(await chatCalls()).toEqual([]);
     await input.press('Tab');
     await expect(input).not.toBeFocused();
+    await input.fill('帮我运行测试，看看结果');
+    await input.fill('');
+    await expect(input).toHaveAttribute('placeholder', '帮我运行测试');
+    expect(await chatCalls()).toEqual([]);
+    await input.press('Escape');
     await page.reload();
     await setupToolbar(page);
     await page.evaluate(() => { listIdentity = 'viewer'; draftGateway = 'gateway'; });
