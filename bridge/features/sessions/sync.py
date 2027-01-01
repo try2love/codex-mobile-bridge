@@ -757,7 +757,9 @@ def watch(timeline, *, ifVersion=None, adaptive=False):
 
 def read(timeline, mode, **options):
     if mode == 'process':
-        return {**process(timeline, **options), 'bodySync': 1}
+        result = process(timeline, **options)
+        _remember_cursors(timeline, result)
+        return {**result, 'bodySync': 1}
     if mode == 'body':
         return body(timeline, **options)
     if mode == 'watch':
@@ -771,15 +773,34 @@ def read(timeline, mode, **options):
                 and not options.get('omitTurn') and not result.get('notModified')
                 and (options.get('known') or {}).get(tip[0], tip[1]) == tip[1]):
             _process_tip(timeline, result, tip)
+    _remember_cursors(timeline, result)
+    if 'processTip' in result:
+        _remember_cursors(timeline, result['processTip']['page'])
     return result
+
+
+def _remember_cursors(timeline, page):
+    # Keys include their turn in the hash. Keep just the association for
+    # recently served rows, never their bodies or an assertion of deletion.
+    turns = timeline.cursor_turns
+    for row in page.get('index', ()):
+        turns[row['key']] = row['turnId']
+        turns.move_to_end(row['key'])
+    while len(turns) > 512:
+        turns.popitem(last=False)
 
 
 def needs_older(timeline, mode, options):
     """Check whether the loaded source can serve the requested interval."""
+    def missing(key):
+        # The cursor changed inside a turn already loaded in full. Expanding
+        # the prefix cannot recover it. Let the normal cursor check respond.
+        return timeline.cursor_turns.get(key) not in timeline.intact_turns
+
     if mode == 'body':
         position = timeline.positions.get(options['key'])
         if position is None:
-            return True
+            return missing(options['key'])
         # A file summary keeps the same key when only the end of its turn is
         # loaded. Earlier edits can change both the file order and the hunks.
         row = timeline.rows[position]
@@ -787,12 +808,16 @@ def needs_older(timeline, mode, options):
                 and row['turnId'] == timeline.rows[0]['turnId'] and row['version'] != options.get('version'))
     if mode == 'process':
         group = timeline.process_groups.get(options['key'])
-        return not group or (bool(timeline.meta.get('syncPartialHead')) and
-                             group[0]['turnId'] == timeline.rows[0]['turnId'])
+        if not group:
+            return missing(options['key'])
+        return bool(timeline.meta.get('syncPartialHead')) and group[0]['turnId'] == timeline.rows[0]['turnId']
     if mode == 'range':
-        return options['start'] not in timeline.conversation_positions or options['end'] not in timeline.conversation_positions
+        absent = [key for key in (options['start'], options['end']) if key not in timeline.conversation_positions]
+        return bool(absent) and all(missing(key) for key in absent)
     source = timeline.conversation_rows
     before = options.get('before')
+    if before and before not in timeline.conversation_positions:
+        return missing(before)
     stop = timeline.conversation_positions.get(before, 0) if before else len(source)
     limit = 20 if mode == 'recent' else options.get('limit', 20)
     if mode == 'recent' and options.get('turnLimit'):

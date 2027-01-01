@@ -511,12 +511,34 @@ class RolloutMessageTimeTests(unittest.TestCase):
             self.assertEqual(self.store._indexed_message_times('other', self.path, self.path.stat()), {})
             self.assertEqual(sizes, [512, 512])
 
+    def test_one_append_during_index_read_retries_the_bounded_snapshot(self):
+        self.write(self.records())
+        self.make_index([{'id': 'native-reply', 'type': 'agentMessage', 'text': 'reply'}])
+        read = self.store._indexed_message_times
+        def append_once(*args, **kwargs):
+            result = read(*args, **kwargs)
+            if scan.call_count == 1:
+                with self.path.open('ab') as stream:
+                    stream.write(b'\n')
+                with closing(sqlite3.connect(self.home / 'thread_history_1.sqlite')) as conn, conn:
+                    conn.execute('UPDATE thread_history_projection_state SET next_rollout_byte_offset=?',
+                                 (self.path.stat().st_size,))
+                    conn.execute('INSERT INTO thread_items VALUES(?,?,?,?)',
+                                 ('thread', 'turn', 1, json.dumps({'type': 'agentMessage', 'id': 'new', 'text': 'ok'})))
+            return result
+        with patch.object(self.store, 'get', return_value=self.meta), patch.object(
+                self.store, '_indexed_message_times', side_effect=append_once) as scan, patch.object(
+                self.store, '_history', side_effect=AssertionError('full turn read')):
+            saved = self.store.history('thread', item_limit=1)
+        self.assertEqual(saved['turns'][0]['items'][0]['id'], 'new')
+        self.assertEqual(scan.call_count, 2)
+
     def test_index_rejects_rollout_mutation_during_time_scan(self):
         self.write(self.records())
         self.make_index([{'id': 'native-reply', 'type': 'agentMessage', 'text': 'reply'}])
         read = self.store._indexed_message_times
-        def changed(*args):
-            result = read(*args)
+        def changed(*args, **kwargs):
+            result = read(*args, **kwargs)
             with self.path.open('ab') as stream:
                 stream.write(b'\n')
             return result

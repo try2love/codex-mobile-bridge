@@ -98,6 +98,8 @@ class Timeline:
         # Bounded lookup hints for steps that were actually sent. Never retain
         # an old body or authorize a read from these hints.
         self.step_locations = OrderedDict()
+        self.cursor_turns = OrderedDict()
+        self.intact_turns = set()
         self.text_hashes = {}
         self.file_patches = {}
         self.file_contexts = {}
@@ -349,6 +351,8 @@ class Timeline:
                 row['version'] = process_version(self.process_groups[row['key']])
         self.conversation_positions = {row['key']: i for i, row in enumerate(self.conversation_rows)}
         self.meta = {k: v for k, v in view.items() if k != 'turns'}
+        self.intact_turns = {turn['id'] for turn in view['turns']
+                             if turn.get('itemsComplete', True) and not self.window_more}
         self.meta['latestUserTurnId'] = next((t['id'] for t in reversed(view['turns'])
                                               if any(m['role'] == 'user'
                                                      and (not m.get('requestId') or m['requestId'] not in activation_ids)

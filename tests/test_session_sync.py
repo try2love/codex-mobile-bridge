@@ -1279,6 +1279,46 @@ class CodexProviderSyncTests(unittest.TestCase):
     setUp = test_bridge.IntegrationTests.setUp
     tearDown = test_bridge.IntegrationTests.tearDown
 
+    def test_removed_steps_do_not_scan_unrelated_turns_or_block_the_live_head(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-3:]
+        with session.condition:
+            session.set_history({'id': session.id, 'turns': turns})
+        session.sync_history_revision = self.bridge.store.history_revision(session.id)
+        def read(mode, **options):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **options)
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(
+                self.bridge.store, 'history', side_effect=AssertionError('older turns cannot contain this key')):
+            group = read('recent')['turns'][-1]['processes'][0]['key']
+            step = read('process', key=group)['index'][0]['key']
+            revised = dict(turns[-1], items=turns[-1]['items'][::2])
+            with session.condition:
+                session.set_history({'id': session.id, 'turns': [revised], 'turnsPagination': {'hasLoadedOldest': False}})
+            for mode, args in [('process', dict(key=group, after='latest')), ('body', dict(key=step))]:
+                with self.assertRaises(sync.SyncCursorChanged):
+                    read(mode, **args)
+
+    def test_missing_cursor_still_backfills_incomplete_or_evicted_turns(self):
+        from bridge.app.service import LiveSession
+        session = LiveSession(test_bridge.THREAD)
+        turns = raw_example()[-3:]
+        saved = {'id': session.id, 'turns': turns}
+        with session.condition:
+            session.set_history(saved)
+        session.sync_history_revision = self.bridge.store.history_revision(session.id)
+        def read(mode, **options):
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode=mode, **options)
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(
+                self.bridge.store, 'history', return_value=saved) as history:
+            group = read('recent')['turns'][0]['processes'][0]['key']
+            partial = dict(turns[0], items=turns[0]['items'][-1:], _itemsComplete=False)
+            for window in ([partial, *turns[1:]], turns[1:]):
+                with session.condition:
+                    session.set_history({'id': session.id, 'turns': window, 'turnsPagination': {'hasLoadedOldest': False}})
+                self.assertEqual(len(read('process', key=group)['rows']), 1)
+            self.assertEqual(history.call_count, 2)
+
     def test_single_step_checks_current_source_without_widening_the_live_window(self):
         from bridge.app.service import LiveSession
         session = LiveSession(test_bridge.THREAD)
@@ -1668,6 +1708,25 @@ class CodexProviderSyncTests(unittest.TestCase):
                     session.state['requests'] = []
                     session.changed()
                 self.assertEqual(executor.submit(read).result(1), [])
+
+    def test_published_saved_head_does_not_queue_behind_older_reads_or_hide_an_append(self):
+        from bridge.app.service import LiveSession
+        from concurrent.futures import ThreadPoolExecutor
+        session = LiveSession(test_bridge.THREAD)
+        values = {'id': session.id, 'turns': raw_example()[-2:]}
+        latest = copy.deepcopy(values)
+        latest['turns'][-1]['items'][-1]['text'] = 'updated'
+        def read():
+            return self.bridge.timeline_read(session.id, 'sync', sync_mode='recent', adaptive=True)
+        with patch.object(self.bridge, 'session', return_value=session), patch.object(
+                self.bridge.store, 'history_revision', return_value=[1]) as revision, patch.object(
+                self.bridge.store, 'history', side_effect=[values, latest]), ThreadPoolExecutor(1) as pool:
+            first = read()
+            with session.sync_history_lock:
+                self.assertEqual(pool.submit(read).result(1)['version'], first['version'])
+                revision.return_value = [2]
+                fresh = pool.submit(read)
+            self.assertEqual(fresh.result(1)['rows'][-1]['text'], 'updated')
 
     def test_saved_codex_sync_has_large_pages_and_existing_owner_is_passive(self):
         read = lambda mode, **options: self.bridge.timeline_read(test_bridge.THREAD, 'sync', sync_mode=mode, **options)

@@ -1043,7 +1043,8 @@ class SessionStore:
                     matches.append(path)
         return matches[0] if len(matches) == 1 else None
 
-    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False, questions=False, file_changes=None):
+    def _index_tail(self, conn, rollout, thread_id, size, limit, segments=None, *, metadata=False,
+                    questions=False, file_changes=None, turn_ids=None):
         # Newer rollouts can be branches: their filename supplies the physical
         # index key, while every segment's header identifies the logical chat.
         columns = {row[1] for row in conn.execute('PRAGMA table_info(thread_items)')}
@@ -1063,15 +1064,17 @@ class SessionStore:
         filter_args = ()
         order = 'rollout_ordinal DESC'
         if file_changes is not None:
-            if not file_changes:
+            turn_ids = file_changes
+            message_filter = "AND item_type IN ('FileChange','fileChange') "
+        if turn_ids is not None:
+            if not turn_ids:
                 return []
-            filter_args = tuple(file_changes)
-            # Patch evidence is grouped by turn, never paged across turns.
+            filter_args = tuple(turn_ids)
+            # Patch and reply evidence is grouped by turn, never paged across turns.
             # Global ordering makes SQLite walk the entire thread for a few
             # completed turns even when the per-turn index is available.
             order = 'turn_id DESC, rollout_ordinal DESC'
-            message_filter = ("AND item_type IN ('FileChange','fileChange') AND turn_id IN ("
-                              + ','.join('?' for _ in filter_args) + ') ')
+            message_filter += 'AND turn_id IN (' + ','.join('?' for _ in filter_args) + ') '
         segment = thread_id
         header = self._segment_header(rollout)
         if header.get('history_base'):
@@ -1122,13 +1125,15 @@ class SessionStore:
                 header = self._segment_header(path)
         return None
 
-    def question_replies(self, thread_id):
+    def question_replies(self, thread_id, *, turn_ids=None):
         """Read only persisted reply candidates, independently of the live item window.
 
         Native history is the durable source. This bounded LRU is disposable and
         keyed by the exact physical segments, including edit/truncation identity.
         The caller still validates the reply wrapper and current native turn IDs.
         """
+        if turn_ids is not None:
+            turn_ids = tuple(dict.fromkeys(turn_ids))
         try:
             snapshot = self.transfer_snapshot(thread_id)
         except sqlite3.Error as exc:
@@ -1146,13 +1151,15 @@ class SessionStore:
                                         'AND rollout_ordinal<=? AND instr(item_json, ?) > 0',
                                         (thread_id, retained['end'], 'send_user_message_question_reply'))
                     turns = self._question_reply_rows(rows)
+                    if turn_ids is not None:
+                        turns = [turn for turn in turns if turn['turnId'] in turn_ids]
                     index.verify(self.home, conn, retained)
             except sqlite3.Error as exc:
                 raise StoreUnavailable('Native question reply index is unavailable') from exc
             return turns
         stamps = tuple(Path(segment[0]).stat().st_ctime_ns for segment in segments)
         index_stamps = self._question_index_stamp()
-        key = (thread_id, tuple(tuple(segment) for segment in segments), stamps, index_stamps)
+        key = (thread_id, tuple(tuple(segment) for segment in segments), stamps, index_stamps, turn_ids)
         # Windows ctime can be creation time. Never trust it after an edit.
         # Serialize only the shared LRU, never unrelated sessions' disk reads.
         cacheable = sys.platform != 'win32'
@@ -1163,9 +1170,11 @@ class SessionStore:
                     self.question_cache.move_to_end(key)
             if cached is not None:
                 return copy.deepcopy(cached)
-        turns = self._indexed_question_replies(thread_id, segments[-1])
+        turns = self._indexed_question_replies(thread_id, segments[-1], turn_ids)
         if turns is None:
             turns = self._rollout_question_replies(thread_id, segments)
+            if turn_ids is not None:
+                turns = [turn for turn in turns if turn['turnId'] in turn_ids]
         # A changed source cannot publish answers from an abandoned branch.
         try:
             current = self.transfer_snapshot(thread_id)
@@ -1207,7 +1216,7 @@ class SessionStore:
             turn['items'].append(item)
         return list(turns.values())
 
-    def _indexed_question_replies(self, thread_id, segment):
+    def _indexed_question_replies(self, thread_id, segment, turn_ids=None):
         database = self.home / 'thread_history_1.sqlite'
         try:
             with database.open('rb') as stream:
@@ -1217,7 +1226,8 @@ class SessionStore:
             with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=.2)) as conn:
                 conn.row_factory = sqlite3.Row
                 conn.execute('BEGIN')
-                rows = self._index_tail(conn, Path(segment[0]), thread_id, segment[3], None, questions=True)
+                rows = self._index_tail(conn, Path(segment[0]), thread_id, segment[3], None,
+                                        questions=True, turn_ids=turn_ids)
                 if rows is None:
                     return None
                 return self._question_reply_rows(rows)
@@ -1447,7 +1457,16 @@ class SessionStore:
             index = _retained_index_module()
             return index.history(self.home, meta, index.pin(self.home, thread_id), max(1, int(item_limit or 40)))
         if item_limit is not None:
-            indexed = self._indexed_history(thread_id, meta, max(1, int(item_limit)))
+            before = path.stat()
+            limit = max(1, int(item_limit))
+            indexed = self._indexed_history(thread_id, meta, limit)
+            if indexed is None:
+                # A live append can invalidate a verified index snapshot while
+                # we join clocks. Retry the bounded read once before falling
+                # back to complete turns. Never accept the abandoned snapshot.
+                after = path.stat()
+                if (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino) and after.st_size > before.st_size:
+                    indexed = self._indexed_history(thread_id, meta, limit)
             if indexed is not None:
                 return indexed
         return self._history(thread_id, meta, turn_limit)

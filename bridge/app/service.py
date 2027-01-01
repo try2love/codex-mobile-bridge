@@ -3895,7 +3895,8 @@ class Bridge:
         def read():
             try:
                 try:
-                    saved = self.store.question_replies(session.id)
+                    saved = (self.store.question_replies(session.id) if remote
+                             else self.store.question_replies(session.id, turn_ids=binding[1]))
                     answers = {turn['turnId']: async_question_answers(turn) for turn in saved}
                 except (OSError, ValueError, KeyError, RemoteUnavailable, StoreUnavailable):
                     answers = None
@@ -5892,6 +5893,7 @@ class Bridge:
         expanding = False
         while True:
             if refresh:
+                session_phase('history_read')
                 try:
                     if initial_history is not None:
                         saved, initial_history = initial_history, None
@@ -5901,6 +5903,7 @@ class Bridge:
                     if not session.connected:
                         raise
                     break
+                session_phase('history_project')
                 with session.condition:
                     session.sync_history_turn_limit = max(session.sync_history_turn_limit, saved_limit)
                     session.sync_history_item_limit = max(session.sync_history_item_limit, item_limit)
@@ -5959,6 +5962,8 @@ class Bridge:
                 live = session.connected and bool(session.state)
                 if live and (session.pending_requests() or session.sync_timeline.meta.get('requests')):
                     return session.sync_history_revision
+                saved = session.history_state
+                revision = session.sync_history_revision
             if live:
                 if not session.sync_history_lock.acquire(blocking=False):
                     return session.sync_history_revision
@@ -5966,7 +5971,25 @@ class Bridge:
                     return self._sync_history_source(session, mode, options)
                 finally:
                     session.sync_history_lock.release()
+            if (saved and revision is not None and not isinstance(self.store, RemoteStore)
+                    and session.sync_history_lock.locked() and not options.get('turnLimit')):
+                # An older page may still be reading. Only reuse a published
+                # head while its native revision and completeness still hold.
+                try:
+                    unchanged = self.store.history_revision(session.id) == revision
+                except (OSError, StoreUnavailable):
+                    unchanged = False
+                with session.condition:
+                    if (unchanged and saved is session.history_state and not session.connected
+                            and session.sync_history_revision == revision):
+                        timeline = session.sync_timeline
+                        if (timeline.sequence == session.sequence and timeline.rows and
+                                (timeline.meta.get('syncSourceComplete') or
+                                 not history_sync.needs_older(timeline, mode, options))):
+                            return revision
+        session_phase('history_wait')
         with session.sync_history_lock:
+            session_phase('history_source')
             return self._sync_history_source(session, mode, options)
 
     @history_sync.with_file_context
@@ -5977,6 +6000,7 @@ class Bridge:
         conversation = options.get('projection') == 'conversation' or mode == 'process' or bool(sync_mode)
         if sync_mode:
             sync_revision = self._sync_source(session, sync_mode, options)
+            session_phase('sync_project')
             if sync_mode == 'watch':
                 self._refresh_async(session)
         if mode == 'detail':

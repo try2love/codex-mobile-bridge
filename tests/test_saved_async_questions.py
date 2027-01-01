@@ -232,6 +232,14 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         with patch.object(self.bridge.store, '_rollout_question_replies', side_effect=AssertionError('Must use current index')):
             self.assertEqual(self.bridge.view(THREAD)['requests'][0]['params']['questions'], questions[1:])
 
+    def test_indexed_answers_are_scoped_to_current_turns_even_on_a_cache_hit(self):
+        self.question()
+        self.index(self.save())
+        read = self.bridge.store.question_replies
+        self.assertTrue(read(THREAD))
+        self.assertEqual(read(THREAD, turn_ids=('question',)), [])
+        self.assertEqual(read(THREAD, turn_ids=('reply',)), read(THREAD))
+
     def test_compacted_rollout_uses_read_only_retained_index(self):
         questions = self.question()
         path = self.save()
@@ -339,7 +347,7 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         self.assertTrue(session.timeline_view(True)['requests'])
         replies = self.bridge.store.question_replies(THREAD)
         started, release, done = threading.Event(), threading.Event(), threading.Event()
-        def read(thread_id):
+        def read(thread_id, *, turn_ids):
             started.set()
             release.wait(3)
             return replies
@@ -421,7 +429,7 @@ class SavedAsyncQuestionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.bridge.respond(THREAD, card['id'], {'answers': {q['id']: ['Yes'] for q in (first, second)}})
             self.assertEqual(len(self.fixture.requests), calls)
-            query.assert_called_once_with(THREAD)
+            query.assert_called_once_with(THREAD, turn_ids=('question', 'reply'))
             self.bridge.respond(THREAD, card['id'], {'answers': {second['id']: ['Yes']}})
             self.assertEqual(query.call_count, 2)
             self.assertEqual(self.fixture.requests[-1]['method'], 'thread-follower-steer-turn')
@@ -437,7 +445,7 @@ class SavedAsyncQuestionTests(unittest.TestCase):
         replies = self.bridge.store.question_replies(THREAD)
         replies[0]['turnId'] = 'question'
         started, release = threading.Event(), threading.Event()
-        def read(thread_id):
+        def read(thread_id, *, turn_ids):
             started.set()
             release.wait(3)
             return replies
