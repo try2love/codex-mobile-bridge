@@ -1500,7 +1500,10 @@ async function openChat(id,host="local",{fromList=false}={}){
     window.BridgeReadDiagnostics?.record('busy');return;
   }
   const openGeneration=++chatOpenGeneration,routeProvider=clientNavigation.provider;
-  if(currentId===id&&currentHost===host&&chatTimeline&&!chatTimeline.abort.signal.aborted){
+  // Leaving the local archive clears its native selection and page cursors.
+  // Open it again before exposing playback, attachments or earlier pages.
+  const reopenArchive=window.OfflineChatReader?.cold&&!$('app').classList.contains('chat-open');
+  if(!reopenArchive&&currentId===id&&currentHost===host&&chatTimeline&&!chatTimeline.abort.signal.aborted){
     chatTimeline.openGeneration=openGeneration;
     workbench.select(workbench.current?.chatId===workbench.current?.id?'chat':'child:'+id);
     $('app').classList.add('chat-open');

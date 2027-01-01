@@ -66,7 +66,11 @@ test('冷启动离线会话只在本机准备自选音色的首句，不播放�
     if(event.action==='session')return {id:archiveId,before:null,turns:[{id:'turn',content:{messages:{
       answer:{key:'answer',role:'assistant',order:1,text:'这是第一句。接下来还有第二句。',row:{turnStatus:'completed'}}
     }}}]};
-    if(event.action==='reading')commands.push([event.sessionId,event.command]);
+    if(event.action==='reading'){
+      commands.push([event.sessionId,event.command]);
+      if(event.command.op==='library')return {users:[{id:voice.split(':')[2],base:'zipvoice'}],
+        bases:[{id:'zipvoice',ready:true}],speakers:[]};
+    }
     return {status:'queued'};
   });
   await page.addInitScript(()=>{
@@ -80,6 +84,11 @@ test('冷启动离线会话只在本机准备自选音色的首句，不播放�
   await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
   await expect(page.locator('.message.assistant')).toContainText('接下来还有第二句');
   await expect.poll(()=>commands).toEqual([[archiveId,{op:'prime',id:expect.any(String),voice,text:'这是第一句。'}]]);
+  await page.locator('#back').click();
+  await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
+  await page.locator('.message.assistant .message-speak').click();
+  await expect.poll(()=>commands.find(([,c])=>c.op==='play')).toEqual(
+    [archiveId,expect.objectContaining({voice,text:'这是第一句。'})]);
   expect(network).toEqual([]);
 });
 
