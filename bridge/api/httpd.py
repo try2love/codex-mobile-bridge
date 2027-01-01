@@ -287,10 +287,11 @@ class GatewayServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def sync_response(self, mode, options, target, read, host, thread_id, *, provider='codex', entry='', location='local'):
+    def sync_response(self, mode, options, target, read, host, thread_id, *, provider='codex', entry='', location='local', source=None):
         if mode == 'recent':
             frame = options.pop('frame', None)
             token = options.pop('follow', None)
+            wait_ms = options.pop('waitMs', 0)
             scope = cursor = follow = reader = None
             resume = options.pop('resume', False)
             if token:
@@ -310,11 +311,27 @@ class Handler(BaseHTTPRequestHandler):
                     if cursor:
                         reader = session_events.reader(self.server, scope, target, host, read, options)
                         follow.reader = reader
-            page = self.notification_page(lambda: read(options), host, thread_id)
-            result = pack_recent(page, frame, options.get('known'), confirm_index=bool(token))
+            last_page = None
+
+            def read_page():
+                nonlocal last_page
+                last_page = self.notification_page(lambda: read(options), host, thread_id)
+                return last_page
+
+            compact = False
+            if wait_ms and options.get('ifVersion') and source:
+                value = self.sync_recent(read_page, source, wait_ms, options['ifVersion'])
+                if value is None:
+                    return None
+                compact = bool(value.get('notModified')) and not isinstance(value.get('index'), list)
+                result = pack_recent(value, frame, options.get('known'), confirm_index=bool(token))
+                page = last_page if last_page is not None else value
+            else:
+                page = read_page()
+                result = pack_recent(page, frame, options.get('known'), confirm_index=bool(token))
             if scope and self.server.recent_windows.remember(scope, page, result.get('frame')):
                 result = {**result, 'warm': True}
-            if cursor and result.get('sourceVersion') and not result.get('pending'):
+            if cursor and result.get('sourceVersion') and not result.get('pending') and not compact:
                 result = {**result, 'updateCursor': cursor}
                 if reader and follow.reader is reader:
                     reader.confirm(page, cursor, result.get('frame'), options.get('prefix', {}))
@@ -1242,7 +1259,8 @@ class Handler(BaseHTTPRequestHandler):
                                                lambda: manager.sync_watch_source(parts[2], sid), options)
                     read = lambda params: manager.history_sync(parts[2], sid, mode, params)
                     return self.sync_response(mode, options, manager, read, notification_host, sid,
-                                              provider=parts[2], entry=query.get('entry', [''])[0])
+                                              provider=parts[2], entry=query.get('entry', [''])[0],
+                                              source=lambda: manager.sync_watch_source(parts[2], sid))
                 body = self.read_json() if write else ({'section': query.get('section', ['all'])[0],
                                                          'refresh': query.get('refresh') == ['true']}
                                                         if parts[3] == 'catalog' else
@@ -2020,6 +2038,8 @@ class Handler(BaseHTTPRequestHandler):
                     if mode == 'watch':
                         return self.sync_watch(lambda: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **options),
                                                lambda: bridge.sync_watch_source(thread_id), options)
+                    # 只有桌面会话的 recent 支持长轮询等待；此路由忽略 waitMs 按普通读取处理。
+                    options.pop('waitMs', None)
                     read = lambda params: bridge.timeline_read(thread_id, 'sync', sync_mode=mode, **params)
                     location = query.get('host', ['local'])[0]
                     entry = location if location.startswith(('wsl:', 'codex:')) else ''
@@ -2385,6 +2405,53 @@ class Handler(BaseHTTPRequestHandler):
         # A revoked credential must not read a result from an in-flight wait.
         if self.authorized():
             return self.output(200, result)
+
+    def sync_recent(self, read, source, wait_ms, if_version):
+        """Long-poll the recent page: wake on a source change instead of pushing a frame then fetching."""
+        probe, wait, interval = source() or (lambda: None, lambda old, delay: time.sleep(delay), 2)
+        try:
+            before = probe()
+            deadline = time.monotonic() + wait_ms / 1000
+
+            def read_changed():
+                # 活跃会话的转写边写边读：游标失效会抛 ValueError，稍等重读；仍失败返回 None。
+                for attempt in range(3):
+                    try:
+                        return read()
+                    except ValueError:
+                        if attempt == 2:
+                            return None
+                        time.sleep(0.05)
+                return None
+
+            value = read_changed()
+            if value is None:
+                # 活跃会话的转写边写边读：游标失效会抛 ValueError。不把并发变化当 400 抛给客户端，
+                # 按「这次没变化」回紧凑响应，客户端马上再挂下一轮。
+                if not self.authorized():
+                    return None
+                return {'version': if_version, 'notModified': True, 'waitSupported': True, 'waited': True}
+
+            while value.get('version') == if_version and (remaining := deadline - time.monotonic()) > 0:
+                wait(before, min(remaining, interval))
+                after = probe()
+                if after is None or after != before:
+                    value = read_changed() or value
+                before = after
+        finally:
+            if hasattr(wait, 'close'):
+                wait.close()
+        # A revoked credential must not read a result from an in-flight wait.
+        if not self.authorized():
+            return None
+        if value.get('version') == if_version:
+            # 索引与回合都没变：只回会话元数据（标题、状态、审批请求、上下文用量），不重发 20KB 索引。
+            compact = {key: value[key] for key in (
+                'version', 'sourceVersion', 'session', 'meta', 'connected', 'notice', 'capabilities',
+                'maxRequestBytes', 'modelCatalogIdentity', 'draftAccountIdentity', 'notificationRead', 'readOnly')
+                if key in value}
+            return {**compact, 'notModified': True, 'waitSupported': True, 'waited': True}
+        return {**value, 'waitSupported': True, 'waited': True}
 
     def poll(self, bridge, thread_id, after):
         session = bridge.session(thread_id, background=True)

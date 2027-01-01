@@ -33,7 +33,7 @@ def parse_query(query):
     mode = query.get('mode', ['recent'])[0]
     fields = {
         'recent': {'limit', 'turnLimit', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'heldText', 'frame', 'follow',
-                   'resume', 'adaptive', 'tip'},
+                   'resume', 'adaptive', 'tip', 'waitMs'},
         'older': {'limit', 'before', 'ifVersion', 'known', 'omitTurn', 'indexOnly', 'adaptive'},
         'range': {'limit', 'start', 'end', 'ifVersion', 'known', 'omitTurn', 'indexOnly'},
         'process': {'key', 'limit', 'before', 'after', 'ifVersion', 'known', 'indexOnly'},

@@ -332,7 +332,7 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
       if(query.has('adaptive')&&mode==='recent'&&source==='live'&&chatTipAllowed(cache,target.scope,known,offer))
         query.set('tip',offer.key+':'+offer.base+(tail?':'+offer.lastOrder:''));
       for(const [key,value] of known||[])query.append(key,value);
-      if(scan)query.set('scan',scan);
+      if(scan){query.set('scan',scan);query.delete('waitMs');}
       if(mode==='recent'&&target.follow&&window.BridgeUpdates?.canFollow?.()){
         query.set('follow',target.follow);
         if(!expanded&&known?.warm&&known.frame&&query.has('ifVersion')){
@@ -465,6 +465,8 @@ async function readChatSync(target,mode,params={},source='manual',active=chatSyn
     wire=await fetchPage(known);
   }
   if(!wire)return null;
+  // recent 长轮询到期且索引没变：服务端只回版本号与会话元数据（紧凑响应），不重建页面、不写缓存。
+  if(mode==='recent'&&wire.waited&&wire.notModified&&!Array.isArray(wire.index))return wire;
   if(mode!=='body'&&(!chatRestoreFrame(wire,known)||!chatRestorePrefixes(wire,known))){
     if(!active()||target.authorized?.()===false)return null;
     wire=await fetchPage();
