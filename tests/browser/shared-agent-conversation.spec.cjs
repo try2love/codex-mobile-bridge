@@ -1739,6 +1739,15 @@ test('only the visible completed reply primes one selected offline opening witho
   });
   await page.waitForTimeout(550);
   expect(await page.evaluate(()=>openings.length)).toBe(1);
+  await page.evaluate(()=>{
+    const {view,messages}=agentFixture;
+    view.state.status='idle';
+    view.state.connected=false;
+    view.observeReplies(messages);
+    view.observeReplies(messages);
+  });
+  await expect.poll(()=>page.evaluate(()=>openings.length)).toBe(2);
+  expect(await page.evaluate(()=>openings.at(-1)[1])).toBe('实际结果保留正文颜色。');
 });
 
 test('automatic reading ignores history, repeated snapshots and reconnects',async({page})=>{

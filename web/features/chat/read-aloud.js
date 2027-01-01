@@ -649,7 +649,7 @@ const BridgeReadAloud = (() => {
     const root = container.closest?.('.timeline') || container;
     let prior = histories.get(root);
     if (prior && prior.scope !== scope) { reset(root); prior = null; }
-    if (!visible(root) || state?.connected === false || state?.loadingHistory || state?.preview ||
+    if (!visible(root) || state?.loadingHistory || state?.preview ||
         state?.requests?.length || window.OfflineChatReader?.enabled) return reset(root);
     const latest = rows.findLast(item => item.role === 'user' || automaticReply(item));
     const user = key(rows.findLast(item => item.role === 'user'));
@@ -657,7 +657,9 @@ const BridgeReadAloud = (() => {
     const running = state?.status === 'active' || ['running','inProgress','active'].includes(latest?.turnStatus);
     const turn = latest?.turnId;
     // Backfills and first snapshots only establish a baseline. Never replay a saved answer.
-    const next = {scope, user, id, turn, running, observed:true};
+    // Saved history is readable locally. It cannot establish an automatic
+    // playback baseline or announce a new answer on the next connection.
+    const next = {scope, user, id, turn, running, observed:state?.connected !== false};
     histories.set(root, next);
     if (id && !running && !active && (!latest.turnStatus || ['completed','success'].includes(latest.turnStatus))) {
       if (id === prior?.id && prior.opening) next.opening = prior.opening;
@@ -666,7 +668,7 @@ const BridgeReadAloud = (() => {
         prepareOpening(root, latest, next);
       }
     }
-    if (!automatic || !prior?.observed || window.BridgeReaderVoices?.isOpen()) return;
+    if (!next.observed || !automatic || !prior?.observed || window.BridgeReaderVoices?.isOpen()) return;
     const newUser = user && user !== prior.user;
     if (active?.root === root && active.auto && newUser) active.stop();
     if (!id || running || active || latest.turnStatus && !['completed','success'].includes(latest.turnStatus)) return;

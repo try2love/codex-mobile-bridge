@@ -31,6 +31,8 @@ final class SystemReader {
     private TextToSpeech engine;
     private String current, text, language, utterance, selectedLanguage;
     private MediaPlayer player;
+    private MediaPlayer queued;
+    private boolean queuedReady;
     private FileInputStream sample;
     private float rate;
     private String pack, following;
@@ -58,7 +60,7 @@ final class SystemReader {
                 if (current != null || !voice.startsWith("pack:user:") || phrase.length() > 280) return null;
                 long ticket = ++sequence;
                 RENDER.execute(() -> {
-                    if (ticket == sequence) prepare("prime", voice, phrase);
+                    if (ticket == sequence) prime(voice, phrase);
                 });
                 return "queued";
             }
@@ -89,7 +91,11 @@ final class SystemReader {
             if (!lang.matches("[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?")
                     || phrase.length() > 512 || phrase.trim().isEmpty() || !validRate(speed)
                     || !validOffset(fraction)) return null;
+            String voice = args.optString("voice");
+            // Only an exact continuation can claim the silent next player.
+            boolean resume = current == null && queued != null && voice.equals(pack) && phrase.equals(following);
             cancel();
+            if (!resume) dropQueued();
             main.removeCallbacks(idle);
             current = id;
             timed = args.optBoolean("clock", false);
@@ -98,10 +104,14 @@ final class SystemReader {
             text = phrase;
             language = lang;
             rate = (float)speed;
-            pack = args.optString("voice");
+            pack = voice;
             following = args.optString("next");
-            if (pack.startsWith("pack:")) {
-                render(pack, phrase);
+            if (resume) {
+                player = queued;
+                queued = null;
+                if (queuedReady) playerReady();
+            } else if (pack.startsWith("pack:")) {
+                render(pack, phrase, false);
             } else if (engine == null) {
                 int ticket = ++generation;
                 engine = new TextToSpeech(context, status -> main.post(() -> {
@@ -222,7 +232,9 @@ final class SystemReader {
         if (!id.equals(utterance)) return;
         utterance = null;
         if ("end".equals(status)) {
-            preparePlayer();
+            FileInputStream input = sample;
+            sample = null;
+            preparePlayer(input, false);
             return;
         }
         releasePlayer();
@@ -250,7 +262,7 @@ final class SystemReader {
         }
     }
 
-    private void render(String voice, String phrase) {
+    private void render(String voice, String phrase, boolean ahead) {
         long ticket = ++sequence;
         String id = current;
         RENDER.execute(() -> {
@@ -270,51 +282,58 @@ final class SystemReader {
                         try { input.close(); } catch (IOException ignored) {}
                         return;
                     }
-                    sample = input;
-                    preparePlayer();
+                    preparePlayer(input, ahead);
                 });
             } catch (Exception | LinkageError failure) {
-                main.post(() -> { if (ticket == sequence) complete(id,"noVoice"); });
+                if (!ahead) main.post(() -> { if (ticket == sequence) complete(id,"noVoice"); });
             } finally { if (file != null) file.delete(); }
         });
     }
 
-    private void prepare(String op, String voice, String phrase) {
-        try { VoiceModel.call(context, new JSONObject().put("op",op)
+    private void prime(String voice, String phrase) {
+        try { VoiceModel.call(context, new JSONObject().put("op","prime")
                 .put("voice",voice).put("text",phrase)); }
         catch (Exception | LinkageError ignored) {}
     }
 
-    private void preparePlayer() {
-        String id = current;
-        try {
-            MediaPlayer audio = player = new MediaPlayer();
+    private void preparePlayer(FileInputStream input, boolean ahead) {
+        try (FileInputStream audioFile = input) {
+            MediaPlayer audio = new MediaPlayer();
+            if (ahead) {
+                queued = audio;
+                queuedReady = false;
+            } else player = audio;
             audio.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            audio.setDataSource(sample.getFD());
-            sample.close();
-            sample = null;
+            audio.setDataSource(audioFile.getFD());
             audio.setOnErrorListener((p, what, extra) -> {
-                if (p == player) complete(id, "error");
+                if (p == queued) dropQueued();
+                else if (p == player) complete(current, "error");
                 return true;
             });
-            audio.setOnCompletionListener(p -> { if (p == player) complete(id, "end"); });
+            audio.setOnCompletionListener(p -> { if (p == player) complete(current, "end"); });
             audio.setOnPreparedListener(p -> {
-                if (p != player) return;
-                prepared = true;
-                if (pack.startsWith("pack:") && !following.isEmpty()) {
-                    String voice = pack, next = following;
-                    long ticket = sequence;
-                    RENDER.execute(() -> {
-                        if (ticket != sequence) return;
-                        prepare("prepare", voice, next);
-                    });
-                }
-                if (offset > 0) seek();
-                else applySpeed();
+                if (p == queued) queuedReady = true;
+                else if (p == player) playerReady();
             });
             audio.prepareAsync();
-        } catch (IOException | RuntimeException failure) { complete(id, "error"); }
+        } catch (IOException | RuntimeException failure) {
+            if (ahead) dropQueued();
+            else complete(current, "error");
+        }
+    }
+
+    private void playerReady() {
+        prepared = true;
+        if (offset > 0) seek();
+        else applySpeed();
+        if (current != null && pack.startsWith("pack:") && !following.isEmpty()) render(pack, following, true);
+    }
+
+    private void dropQueued() {
+        if (queued != null) queued.release();
+        queued = null;
+        queuedReady = false;
     }
 
     private void seek() {
@@ -370,6 +389,7 @@ final class SystemReader {
 
     private void complete(String id, String state) {
         if (id == null || !id.equals(current)) return;
+        if (!"end".equals(state)) dropQueued();
         current = text = utterance = null;
         releasePlayer();
         main.postDelayed(idle, 15000);
@@ -379,6 +399,7 @@ final class SystemReader {
     private void cancel() {
         if (current == null) return;
         sequence++;
+        dropQueued();
         current = text = utterance = null;
         releasePlayer();
         if (engine != null) try { engine.stop(); } catch (RuntimeException ignored) {}
@@ -387,7 +408,9 @@ final class SystemReader {
 
     void close() {
         generation++;
+        sequence++;
         cancel();
+        dropQueued();
         main.removeCallbacks(idle);
         ready = false;
         selectedLanguage = null;
