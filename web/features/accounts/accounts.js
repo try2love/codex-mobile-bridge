@@ -125,7 +125,7 @@ class GeminiResetCard {
     this.root=panel.node('section',undefined,'accounts-global-reset');this.root.hidden=true;
     panel.root.insertBefore(this.root,panel.rows);
   }
-  close(){clearTimeout(this.timer);}
+  close(){clearTimeout(this.timer);this.balanceDialog?.close();}
   async load(action={}){
     if(this.panel.disposed||!this.panel.visible()||this.busy)return;
     this.close();this.busy=true;this.message='';
@@ -645,8 +645,8 @@ class AccountsPanel {
     const value=this.value;if(!value)return;
     this.reminders.replaceChildren();
     this.desktopUpdateReminder?.replaceChildren();
-    this.reminders.append(this.node('p','提醒通过电脑端已配置的 Bark、ntfy 或 PushPlus 发送，电脑与网关需要保持运行。','account-muted'));
-    const labels={globalReset:'重置动态提醒',lowQuota:'额度不足 10% 时提醒',quotaReset:'确认额度恢复后提醒',resetExpiry:'重置卡到期前 24 小时提醒',subscriptionExpiry:'订阅周期截止前 7／3／1 天提醒',desktopUpdate:'Codex Desktop 新版本提醒'};
+    this.reminders.append(this.node('p','额度提醒通过已启用的手机和第三方通知发送。','account-muted'));
+    const labels={globalReset:'重置动态提醒',lowQuota:'额度不足 10% 时提醒',quotaReset:'确认额度恢复后提醒',quotaDetails:'在锁屏和第三方通知中显示账号别名与额度明细',resetExpiry:'重置卡到期前 24 小时提醒',subscriptionExpiry:'订阅周期截止前 7／3／1 天提醒',desktopUpdate:'Codex Desktop 新版本提醒'};
     for(const [key,label] of Object.entries(labels)){if(value.scope==='profile'&&key==='desktopUpdate')continue;
       const wrap=this.node('label',undefined,'account-reminder'),input=document.createElement('input');input.type='checkbox';input.checked=!!value.reminders?.[key];input.disabled=this.busy||value.readOnlySnapshot===true;
       input.onchange=()=>this.perform({action:'reminders',preferences:{[key]:input.checked}});wrap.append(input,this.node('span',label));
@@ -861,6 +861,7 @@ class AccountsPanel {
       const actions=this.node('div',undefined,'accounts-card-footer');
       const identity=this.node('div',undefined,'accounts-identity'),name=this.node('div',undefined,'accounts-name');
       const heading=this.node('h3');heading.textContent=row.nativeAccount?this.text(row.name):row.name;const title=this.node('div',undefined,'accounts-name-heading');title.append(heading);
+      if(row.quotaNumber)title.append(this.node('span',QuotaDisplay.accountNumber(row),'accounts-plan'));
       if(row.id===value.loginAccount?.id)title.append(this.node('span','已登录','accounts-plan'));
       if(row.kind==='chatgpt'){
         identity.classList.add('accounts-official');
@@ -891,10 +892,17 @@ class AccountsPanel {
         const remove=this.button('删除',()=>{if(window.confirm(this.text('删除此账号档案？')+'\n'+row.name))return this.perform({action:'delete',id:row.id});});remove.hidden=active;remove.disabled=this.busy||switching||active||!rowWritable;
         actions.append(edit,rename,remove);
       }
-      card.append(actions);this.accountActions(card,row,actions);if(row.kind==='chatgpt')actions.append(this.accountUsageControls(row));cards.push(card);
+      card.append(actions);this.accountActions(card,row,actions);
+      if(row.kind==='chatgpt')actions.append(this.accountUsageControls(row));
+      if(row.kind==='api'&&value.apiBalance)actions.append(this.button('查看剩余额度',()=>{
+        this.balanceDialog=QuotaDisplay.openBalance(
+          refresh=>this.request({action:'account',operation:'balance',id:row.id,refresh}),()=>this.visible());
+      }));
+      cards.push(card);
     }
     if(!this.desktop&&!readOnlySnapshot&&value.canSwitch===false&&!external)cards.push(this.node('p','免密访问不能切换账号，请在桌面端操作'));
     this.reconcileRows(cards);
+    if(this.quotaNotice&&value)QuotaDisplay.revealNotice(this,this.accountRows());
     if(this.desktop){
       const apiArchiveEditable=this.hasApiArchive(value),formReadOnly=readOnlySnapshot&&!apiArchiveEditable;
       const renameReadOnly=readOnlySnapshot&&!(apiArchiveEditable&&this.archiveRow(this.renameId,value));

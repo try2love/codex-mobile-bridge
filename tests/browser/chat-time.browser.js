@@ -64,9 +64,9 @@ window.runChatTimeChecks=async function(){
     actionsFollow(container.querySelector('[data-key="reply"]'),'Native side chat','从这里分支');
   }finally{timeline.dispose();viewport.remove();}
   const detail=document.createElement('div');detail.style.cssText='position:fixed;inset:0;overflow:auto;background:var(--page);z-index:10';document.body.append(detail);
-  const panel=Object.create(AgentsPanel.prototype);Object.assign(panel,{selected:{id:'child'},detail,session:{id:'parent',host:'local'},node:(tag,cls='',text='')=>{const node=document.createElement(tag);node.className=cls;node.textContent=text;return node;},button:(label,click)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=click;return button;},workbench:{request:async()=>({turns:[{status:'completed',messages}],historyComplete:true})}});
+  const panel=Object.create(AgentsPanel.prototype);Object.assign(panel,{selected:{id:'child'},detail,session:{id:'parent',host:'local'},node:(tag,cls='',text='')=>{const node=document.createElement(tag);node.className=cls;node.textContent=text;return node;},button:(label,click)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=click;return button;},workbench:{raw:workbench.raw.bind(workbench),request:async()=>({turns:[{status:'completed',messages}],historyComplete:true})}});
   try{
-    await panel.readDetail();
+    check(await panel.readDetail()!==false,'Subagent detail failed: '+detail.textContent);
     check(detail.querySelectorAll('time.message-time').length===2,'Subagent retains native timestamps without inventing old clocks');
     actionsFollow(detail.querySelector('.wb-agent-message'),'Subagent user');
     actionsFollow(detail.querySelectorAll('.wb-agent-message')[1],'Subagent assistant');

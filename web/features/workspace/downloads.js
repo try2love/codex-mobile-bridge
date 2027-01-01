@@ -81,6 +81,9 @@ const BridgeDownload = (() => {
       this.emit();
       try {
         while (version === this.version) {
+          const turn=globalThis.window?.BridgePageLifecycle?.beforeTransfer?.(controller.signal);
+          if(turn)await turn;
+          if(version!==this.version)return;
           const offset = this.bytes, end = Math.max(offset, Math.min(offset + CHUNK - 1, LIMIT - 1));
           const headers = {Range:`bytes=${offset}-${end}`};
           if (offset && this.etag) headers['If-Range'] = this.etag;

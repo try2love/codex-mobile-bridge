@@ -130,10 +130,10 @@ test('real authenticated origins share saved UI and toolbar styles while other g
   await page.evaluate(()=>BridgeChatCustomization.open());
   const editor=page.getByRole('dialog',{name:'自定义界面'});
   await editor.getByRole('button',{name:'窄屏',exact:true}).click();
-  const slider=editor.getByRole('slider',{name:'正文字号',exact:true});
-  await slider.locator('..').getByRole('checkbox').uncheck();
-  await slider.focus();await slider.press('Home');for(let i=0;i<12;i++)await slider.press('ArrowRight');
-  await expect(slider).toHaveValue('22');
+  const size=editor.getByRole('spinbutton',{name:'正文字号',exact:true});
+  await editor.locator('[data-setting=fontSize]').getByRole('checkbox').uncheck();
+  await size.focus();await size.press('Home');for(let i=0;i<12;i++)await size.press('ArrowRight');
+  await expect(size).toHaveAttribute('aria-valuenow','22');
   await editor.getByRole('button',{name:'上移 终端',exact:true}).click();
   await editor.getByLabel('完成后展开思考与执行',{exact:true}).check();
   await editor.getByLabel('运行中展开执行详情',{exact:true}).selectOption('active');

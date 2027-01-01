@@ -319,6 +319,14 @@ export class OfflineArchive {
     }
     return { 'sessions': sessions, 'name': account.name, 'composerWritable': account.status === 'valid' };
   }
+  async readable(address: string): Promise<ArchiveAccount | null> {
+    const account = await this.forAddress(address);
+    if (!account || account.status !== 'valid') { return null; }
+    const rows = await this.db.rows('SELECT 1 FROM records WHERE account=? UNION ALL SELECT 1 FROM composer WHERE account=? AND active=1 ' +
+      'UNION ALL SELECT 1 FROM sessions s WHERE s.account=? AND s.epoch=? AND s.synced=0 ' +
+      'AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id) LIMIT 1', [account.id, account.id, account.id, account.epoch]);
+    return rows.length ? account : null;
+  }
   async available(): Promise<ArchiveAccount[]> {
     const rows = await this.db.rows('SELECT a.* FROM accounts a WHERE EXISTS(SELECT 1 FROM records r WHERE r.account=a.id) OR EXISTS(SELECT 1 FROM composer c WHERE c.account=a.id AND c.active=1) ' +
       'OR EXISTS(SELECT 1 FROM sessions s WHERE s.account=a.id AND s.epoch=a.epoch AND s.synced=0 AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.account=s.account AND t.session=s.id)) ORDER BY a.name,a.id');

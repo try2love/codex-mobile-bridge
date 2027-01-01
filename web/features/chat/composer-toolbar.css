@@ -806,7 +806,7 @@
   color: var(--muted);
 }
 
-.custom-composer .composer-submit-caret:focus-visible::after {
+.custom-composer .composer-submit-caret:focus-visible:not([data-touch-focus])::after {
   background: color-mix(in srgb, currentColor 16%, transparent);
 }
 

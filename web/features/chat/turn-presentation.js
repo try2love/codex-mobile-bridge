@@ -113,10 +113,7 @@ function renderChatAgentEvent(row,onAgent){
   const node=document.createElement('div');node.className='chat-agent-event timeline-row';node.__chatMessage=row;
   for(const agent of row.agentEvent.agents){
     const button=document.createElement(onAgent?'button':'span');if(onAgent)button.type='button';button.className='chat-agent-link';
-    const dot=chatProcessIcon('agent');dot.classList.add('chat-agent-symbol');
-    const identity=agent.id||agent.threadId||agent.name;let hash=0;for(const char of identity)hash=(hash*31+char.codePointAt(0))>>>0;
-    const shapes=['M12 3 21 12 12 21 3 12zM12 7l5 5-5 5-5-5z','M7 3h10l5 9-5 9H7l-5-9zM7 3l5 9-5 9m10-18-5 9 5 9M2 12h20','M4 4h16v16H4zM4 4l16 16M20 4 4 20M12 4v16M4 12h16','M12 2 22 18H2zM12 8l6 10M12 8 6 18M2 18l10-4 10 4'];
-    dot.querySelector('path').setAttribute('d',shapes[hash%shapes.length]);
+    const dot=window.BridgeProcessIcons.agentSymbol(agent);
     const name=document.createElement('span');name.className='chat-agent-name';name.textContent=agent.name.split('/').filter(Boolean).at(-1)||agent.name;
     const status=document.createElement('span');status.className='chat-agent-status';status.textContent=chatAgentLabel(row.agentEvent,agent);
     button.dataset.state=row.agentEvent.event==='observed'?agent.status:row.agentEvent.event;
@@ -155,7 +152,10 @@ function createChatMessagePresentation(row,{open=false,agentName='',provider='co
 function setChatMessageAction(bar,{className,label,onClick,disabled=false}){
   let button=bar.querySelector('.'+className);
   if(!button){button=document.createElement('button');button.type='button';button.className='plain '+className;bar.insertBefore(button,bar.querySelector('.message-time'));}
-  button.textContent=BridgeI18n.t(label);button.disabled=disabled;button.onclick=onClick;return button;
+  const text=BridgeI18n.t(label);
+  if(button.textContent!==text)button.textContent=text;
+  if(button.disabled!==!!disabled)button.disabled=!!disabled;
+  button.onclick=onClick;return button;
 }
 function renderChatMessageActions(node,row,{readText,onQuote,actions=[]}){
   const bar=document.createElement('div');bar.className='message-actions';
@@ -171,8 +171,8 @@ function setChatProcessVisibility(nodes,open){
     if(!open&&node.contains(document.activeElement))node.__chatTurnControl?.focus({preventScroll:true});
     node.classList.toggle('chat-process-collapsed',!open);
     // Keep expanded tools mounted and their scroll offsets intact.
-    node.inert=!open;
-    node.setAttribute('aria-hidden',String(!open));
+    if(node.inert!==!open)node.inert=!open;
+    if(node.getAttribute?.('aria-hidden')!==String(!open))node.setAttribute('aria-hidden',String(!open));
   }
 }
 function applyChatStepDefaults(group){
@@ -217,7 +217,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
   for(const group of groups.values()){
     if(group.__prose)continue;
     const body=group.__body,top=body.scrollTop,left=body.scrollLeft;
-    const anchor=body.scrollHeight>body.clientHeight?captureChatScrollAnchor(body,body):null;
+    const anchor=body.clientHeight&&body.scrollHeight>body.clientHeight?captureChatScrollAnchor(body,body):null;
     windows.set(body,{top,left,anchor});
   }
   let run=[];
@@ -262,7 +262,8 @@ function groupChatProcessNodes(container,nodes,{compact}){
     group.__paint=()=>{
       const open=!group.__compact||group.__prose||group.__count<2||group.__open;
       group.classList.toggle('is-wide',!group.__compact);group.classList.toggle('is-closed',!open);
-      group.__toggle.setAttribute('aria-expanded',String(open));group.__region.inert=!open;
+      if(group.__toggle.getAttribute('aria-expanded')!==String(open))group.__toggle.setAttribute('aria-expanded',String(open));
+      if(group.__region.inert!==!open)group.__region.inert=!open;
       const text=group.__label=BridgeI18n.t('思考与执行')+' '+group.__count;
       if(group.__toggle.lastElementChild?.textContent!==text){
         const label=document.createElement('span');label.textContent=text;group.__toggle.replaceChildren(chatProcessIcon('process'),label);
@@ -270,7 +271,7 @@ function groupChatProcessNodes(container,nodes,{compact}){
     };
     group.__count=run.filter(node=>!node.hidden&&node.__chatMessage?.kind!=='syncProcessPage').length;
     group.classList.toggle('is-prose',prose);group.classList.toggle('is-single',group.__count<2);
-    group.__toggle.hidden=prose||group.__count<2;
+    if(group.__toggle.hidden!==(prose||group.__count<2))group.__toggle.hidden=prose||group.__count<2;
     const closed=run.some(node=>node.classList.contains('chat-process-collapsed'));
     const control=run.find(node=>node.__chatTurnControl)?.__chatTurnControl;
     // Keep the original anchor when older steps are prepended. Only the

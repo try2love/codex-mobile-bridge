@@ -1,6 +1,6 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
-const context=vm.createContext({BridgeI18n:{t:x=>x},window:{}});
+const context=vm.createContext({AbortController,BridgeI18n:{t:x=>x},window:{}});
 vm.runInContext(fs.readFileSync('web/features/workspace/workbench.js','utf8'),context);
 const Workbench=vm.runInContext('Workbench',context);
 test('host reads and uploads preserve selected host while Git and references retain project scope',()=>{

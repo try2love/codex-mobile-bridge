@@ -10,6 +10,7 @@ const api={
 };
 const app={'claude.web':{LocalSessions:api,FileSystem:{async savePastedFile(base64,mime,name){
   if(++stats.attempts===1&&firstSave==='reject')throw Error('first staging failed');
+  if(stats.attempts===1&&firstSave==='no-path')return {};
   const file=path.join(profile,randomUUID()+'-'+name);
   fs.writeFileSync(file,Buffer.from(base64,'base64'));stats.files++;return {path:file};
 }}}};

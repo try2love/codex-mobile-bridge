@@ -13,6 +13,13 @@ test('layout overrides round trip independently and invalid values cannot hide u
   assert.deepEqual(value.chatLayouts.narrow.actionOrder,['time','copy','quote','speak','edit','fork','revert']);assert.deepEqual(value.chatLayouts.narrow.hiddenActions,['quote']);
   assert.equal(value.chatLayouts.narrow.processHeight,35);assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(value))),value);
 });
+test('process spacing inherits by default and zero is an independent layout override',()=>{
+  const saved=appearance.normalize({chatLayouts:{narrow:{processGap:0},wide:{processGap:24}}});
+  assert.equal(saved.chatLayouts.narrow.processGap,0);
+  assert.equal(saved.chatLayouts.wide.processGap,24);
+  for(const processGap of [undefined,-1,25,1.5,'0'])assert.equal(preferences.normalize({processGap},'narrow').processGap,null);
+  assert.deepEqual(appearance.normalize(JSON.parse(JSON.stringify(saved))),saved);
+});
 test('undo fits before trailing timestamps and respects saved ordering and visibility',()=>{
   const layout=preferences.normalize({actionOrder:['quote','copy','edit','fork','time']},'narrow');
   assert.deepEqual(layout.actionOrder,['quote','speak','copy','edit','fork','revert','time']);

@@ -14,6 +14,8 @@ Status: implemented
 
 授权继续由原有会话图片接口确认，不把前端缓存当作授权证据。参见[分页图片引用保留原生授权证据](2026-11-18-timeline-image-authorization-evidence.md)。[过程自动补读与附件标注](2026-11-23-expanded-process-and-attachment-labels.md)和[原生生成图](2026-11-29-codex-generated-images.md)的既有范围不变，本修复没有替代或归档这些笔记。
 
+正文或文件链接更新时，同一行只复用预览和原图地址都相同的图片。预览失败仍可点附件名，原图打开成功后补回行内图片。手机只在同一网关页面内共享仍有效的图片请求，最后一个使用者离开才取消，切换信道或网关暂时无响应时至多重试一次。
+
 ## Rust 本机历史
 
 Linux CLI 的 Gateway 从 Codex 保存记录提取用户图片、已完成的 ImageView、工具返回的内嵌图和[生成图](2026-11-29-codex-generated-images.md)。用户附件和生成图随消息返回描述，过程图片在展开详情时返回描述。旧时间线用 `/detail`，同步页用 `/sync?mode=body`。两者都携带服务端发出的 `detailCursor` 和行版本。裁剪窗口用的 `epoch.rowKey` 只标识分页边界，缺少服务端签名，不能据此授权读取正文。

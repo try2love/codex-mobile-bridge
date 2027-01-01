@@ -1129,8 +1129,29 @@ transferTest({watch:true})('a reopened running turn reuses 100 committed steps w
     }finally{
       releaseRecent();
     }
-    await expect(contents).toHaveText(steps(1,165));
-    const acrossGap=(await Promise.all(payloads.slice(offset))).flatMap(({mode,body})=>mode==='body'?[body.text]:body.rows.map(row=>row.text));
+    // The automatic window is 20 recent steps and one 80-step page.
+    await expect(contents).toHaveText(steps(66,165));
+    const earlier=messages.getByRole('button',{name:'加载更早过程',exact:true});
+    // Manual reads add 20 steps each and finish a short last page.
+    for(const first of [46,26,1]){
+      await expect(earlier).toBeVisible();
+      await earlier.click();
+      await expect(contents).toHaveText(steps(first,165));
+    }
+    await expect(earlier).toHaveCount(0);
+    // Scrolling to the pager can bring the previous long answer into view.
+    // Only its own continuation may be fetched separately from the process pages.
+    const gapPages=await Promise.all(payloads.slice(offset));
+    const continuations=gapPages.filter(({mode})=>mode==='body');
+    expect(continuations.length).toBeLessThanOrEqual(1);
+    for(const {url,body} of continuations){
+      const priorKey=await page.evaluate(()=>chatTimeline.sync.rows.find(row=>row.turnId==='turn-87'&&row.text?.startsWith('Answer 87'))?.key);
+      expect(priorKey).toBeTruthy();
+      expect(url.get('key')).toBe(priorKey);
+      expect(body.key).toBe(priorKey);
+      expect(body.text).toContain('[late.md]');
+    }
+    const acrossGap=gapPages.filter(({mode})=>mode==='process').flatMap(({body})=>body.rows.map(row=>row.text));
     expect([...acrossGap].sort()).toEqual(steps(121,165));
 
     const anchor=contents.getByText(step(35),{exact:true});

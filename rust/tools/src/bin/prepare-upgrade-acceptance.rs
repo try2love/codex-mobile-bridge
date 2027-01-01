@@ -14,8 +14,10 @@ use std::{
     path::Path,
     process::Command,
 };
-const BASE: &str = "ae665c0718755ae1fae297682079445f13f6fbf3";
-const BASELINES: [(&str, &str, bool); 13] = [
+const BASE: &str = "d4ed375414c5e90fd78fec6068301cf0f7fdda7b";
+const WITHDRAWN_ID: u64 = 502324281;
+const WITHDRAWN_SUMS: &str = "18d678127fb3fc7cc33eaa5f061506ff3c0f44855fd25a3af80527f0a889f87a";
+const BASELINES: [(&str, &str, bool); 14] = [
     ("2.2.1", "old", false),
     ("2.2.2-preview.1", "preview1", true),
     ("2.2.2-preview.2", "preview2", true),
@@ -29,6 +31,7 @@ const BASELINES: [(&str, &str, bool); 13] = [
     ("2.2.4-preview.3", "preview-224-3", true),
     ("2.2.4-preview.4", "preview-224-4", true),
     ("2.2.4-preview.5", "preview-224-5", true),
+    ("2.2.4", "withdrawn-224", false),
 ];
 const MATRIX: [(&str, &str, &str, &str); 5] = [
     (
@@ -136,28 +139,50 @@ fn filenames(v: &str, suffix: &str) -> Vec<String> {
                 | "2.2.4-preview.3"
                 | "2.2.4-preview.4"
                 | "2.2.4-preview.5"
+                | "2.2.4"
         )
     {
         names.push(format!("Codex-Mobile-Bridge-{v}-Windows-x64.zip"))
     }
     names
 }
+enum Asset<'a> {
+    Public(&'a str),
+    Withdrawn { repo: &'a str, id: u64 },
+}
+
 fn baselines(
     work: &Path,
     repo: &str,
     suffix: &str,
+    withdrawn_sums: &str,
     mut api: impl FnMut(&str) -> Result<Value>,
-    mut download: impl FnMut(&str, &Path) -> Result<()>,
+    mut download: impl FnMut(Asset<'_>, &Path) -> Result<()>,
 ) -> Result<Vec<Value>> {
     ensure!(
         MATRIX.iter().any(|row| row.3 == suffix),
         "Unknown baseline suffix"
     );
+    // Check access and identity before downloading the published packages.
+    let draft = api(&format!("/releases/{WITHDRAWN_ID}"))?;
+    ensure!(
+        draft["id"] == WITHDRAWN_ID
+            && draft["draft"] == true
+            && draft["tag_name"] == "v2.2.4"
+            && draft["target_commitish"] == BASE
+            && draft["prerelease"] == false,
+        "Unexpected withdrawn release identity"
+    );
     let mut results = vec![];
     for (v, folder, preview) in BASELINES {
-        let release = api(&format!("/releases/tags/v{v}"))?;
+        let withdrawn = v == "2.2.4";
+        let release = if withdrawn {
+            draft.clone()
+        } else {
+            api(&format!("/releases/tags/v{v}"))?
+        };
         ensure!(
-            release["draft"] == false && release["prerelease"] == preview,
+            release["draft"] == withdrawn && release["prerelease"] == preview,
             "Expected official baseline release v{v}"
         );
         let dir = work.join(folder);
@@ -168,14 +193,26 @@ fn baselines(
             let mut matches = rows(&release["assets"])?
                 .iter()
                 .filter(|a| a["name"] == file.as_str());
-            ensure!(
-                matches
-                    .next()
-                    .is_some_and(|a| a["browser_download_url"] == url)
-                    && matches.next().is_none(),
-                "Unexpected official release asset URL or duplicate: {file}"
-            );
-            download(&url, &dir.join(file))?;
+            let asset = matches.next().context("Missing official release asset")?;
+            ensure!(matches.next().is_none(), "Duplicate release asset: {file}");
+            let path = dir.join(file);
+            if withdrawn {
+                let id = asset["id"].as_u64().context("Missing withdrawn asset ID")?;
+                download(Asset::Withdrawn { repo, id }, &path)?;
+                let hash = digest(&path)?;
+                ensure!(
+                    asset["digest"] == format!("sha256:{hash}")
+                        && asset["size"] == path.metadata()?.len()
+                        && (file != "SHA256SUMS.txt" || hash == withdrawn_sums),
+                    "Withdrawn release asset mismatch: {file}"
+                );
+            } else {
+                ensure!(
+                    asset["browser_download_url"] == url,
+                    "Unexpected official release asset URL: {file}"
+                );
+                download(Asset::Public(&url), &path)?;
+            }
         }
         let sums = fs::read_to_string(dir.join(&names[0]))?;
         let mut expected = BTreeMap::new();
@@ -204,21 +241,34 @@ fn baselines(
     }
     Ok(results)
 }
-fn download(url: &str, file: &Path) -> Result<()> {
+fn download(asset: Asset<'_>, file: &Path) -> Result<()> {
     let out = OpenOptions::new().write(true).create_new(true).open(file)?;
-    let status = Command::new("curl")
-        .args([
-            "-q",
-            "-fsSL",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            url,
-        ])
-        .env_remove("GH_TOKEN")
-        .stdout(out)
-        .status()?;
+    let status = match asset {
+        Asset::Public(url) => Command::new("curl")
+            .args([
+                "-q",
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                url,
+            ])
+            .env_remove("GH_TOKEN")
+            .stdout(out)
+            .status()?,
+        Asset::Withdrawn { repo, id } => Command::new("gh")
+            .args([
+                "api",
+                "--hostname",
+                "github.com",
+                "-H",
+                "Accept: application/octet-stream",
+            ])
+            .arg(format!("repos/{repo}/releases/assets/{id}"))
+            .stdout(out)
+            .status()?,
+    };
     ensure!(status.success(), "Official asset download failed");
     Ok(())
 }
@@ -301,13 +351,20 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let work = Path::new(".tmp/published-upgrade");
-    let verified = baselines(work, &repo, &env::var("OLD_ASSET_SUFFIX")?, api, download)?;
+    let verified = baselines(
+        work,
+        &repo,
+        &env::var("OLD_ASSET_SUFFIX")?,
+        WITHDRAWN_SUMS,
+        api,
+        download,
+    )?;
     write_json(
         &work.join("provenance.json"),
-        &json!({"source":source,"candidateRun":run["html_url"],"buildSource":build,"sourceEquivalentChanges":build_changes,"baselines":verified,"acceptanceOnlyChanges":changed,"mode":"original-preview3-preview4-224p1-224p2-224p3-224p4-224p5-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable","candidateManifest":"same-run CI signature using original shipped public key; no release publication","catalogue":"fixture release directory; original official baseline manifests/packages and signed CI candidate"}),
+        &json!({"source":source,"candidateRun":run["html_url"],"buildSource":build,"sourceEquivalentChanges":build_changes,"baselines":verified,"acceptanceOnlyChanges":changed,"mode":"original-preview3-preview4-224p1-224p2-224p3-224p4-224p5-withdrawn224-and-stable-updaters-to-ci-candidate-on-macos-windows; older-baselines-manual; updater-return-previous-stable","candidateManifest":"same-run CI signature using original shipped public key; no release publication","catalogue":"fixture release directory; original official baseline manifests/packages and signed CI candidate"}),
     )?;
     println!(
-        "Verified official stable and preview packages through 2.2.4-preview.5 and exact candidate build provenance"
+        "Verified official stable and preview packages including withdrawn 2.2.4 and exact candidate build provenance"
     );
     Ok(())
 }

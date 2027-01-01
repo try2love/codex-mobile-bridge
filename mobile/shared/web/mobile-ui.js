@@ -167,17 +167,18 @@
   const sync = () => document.documentElement.classList.toggle('bridge-authenticated', !app.hidden);
   sync();
   new MutationObserver(sync).observe(app, { attributes: true, attributeFilter: ['hidden'] });
-  let modalOpen;
+  let modalState;
   const syncModal = () => {
-    const open = !!document.querySelector('dialog[open]');
-    if (open === modalOpen) return;
-    modalOpen = open;
-    window.prompt('codexbridge-modal:__BRIDGE_CLIPBOARD_TOKEN__', open ? 'open' : 'closed');
+    const state = !document.querySelector('dialog[open]') ? 'closed' :
+      document.querySelector('dialog[open][data-mobile-immersive="true"]') ? 'immersive' : 'open';
+    if (state === modalState) return;
+    modalState = state;
+    window.prompt('codexbridge-modal:__BRIDGE_CLIPBOARD_TOKEN__', state);
   };
   new MutationObserver(syncModal).observe(document.documentElement,
     { subtree: true, childList: true, attributes: true, attributeFilter: ['open'] });
   syncModal();
-  const resyncModal = () => { modalOpen = undefined; syncModal(); };
+  const resyncModal = () => { modalState = undefined; syncModal(); };
   window.addEventListener('focus', resyncModal);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) resyncModal(); });
   // The phone owns binding and launch. Every agent uses these same native menu choices.
@@ -260,6 +261,7 @@
   }
   // The native shell only accepts published addresses and verifies the chosen peer again.
   function channelState(action = 'read') {
+    if(action==='mode:manual'||action.startsWith('pick:'))window.BridgeChannelLink?.check?.('manual');
     try {
       const raw = window.prompt('codexbridge-channels:__BRIDGE_CLIPBOARD_TOKEN__', action);
       return raw ? JSON.parse(raw) : {};
@@ -268,7 +270,11 @@
   let bound = '__BRIDGE_ROUTE_BOUND__' === 'yes';
   window.BridgeChannelLink?.start();
   window.BridgeMobileChannels = {
-    bound() { bound = true; if (typeof Event === 'function') document.dispatchEvent(new Event('bridge-computer')); },
+    bound() {
+      bound = true;
+      window.BridgeChannelLink?.check?.('bound');
+      if (typeof Event === 'function') document.dispatchEvent(new Event('bridge-computer'));
+    },
     mount(dialog) {
       const section=document.createElement('section');section.className='channel-picker-section';
       const en=document.documentElement.lang.startsWith('en');
@@ -379,7 +385,7 @@
   function viewport() {
     return [...document.querySelectorAll('#timeline,.ds-messages,#sessions,.ds-session-list,.ds-list')].find(n => n.clientHeight && n.scrollHeight > n.clientHeight);
   }
-  let lastFailure = -Infinity, settleTimer;
+  let lastFailure = -Infinity, failedAddress, settleTimer;
   const writing = () => (typeof sending !== 'undefined' && sending) || (typeof approvalBusy !== 'undefined' && approvalBusy) ||
       (typeof desktopSessions !== 'undefined' && desktopSessions.busy);
   function waitForWrite() {
@@ -389,8 +395,13 @@
   }
   window.BridgeMobileHandoff = {
     unreachable() {
-      if (document.hidden || performance.now() - lastFailure < 15000) return;
-      lastFailure = performance.now();
+      if (document.hidden || window.BridgeChatForeground === false) return;
+      // The document survives a handoff. Only a committed peer changes this
+      // address; a probe or a menu refresh must not reset the failure guard.
+      const address = window.BridgeChannelLink?.address, now = performance.now();
+      if (address === failedAddress && now - lastFailure < 15000) return;
+      failedAddress = address;
+      lastFailure = now;
       window.prompt('codexbridge-channel-failure:__BRIDGE_CLIPBOARD_TOKEN__', '');
     },
     capture() {

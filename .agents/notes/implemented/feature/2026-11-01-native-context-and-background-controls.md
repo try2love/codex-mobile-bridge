@@ -8,11 +8,13 @@ Status: implemented
 
 ## 决策
 
+输入区与详情共用占用比例的判断。只在已用量和上下文总容量同时有效时计算剩余量，最近一次输入量和自动压缩阈值不能当作总量。读数更新不重建弹窗，明细展开、焦点和压缩前的实时权限检查独立保留。
+
 ContextUsageControl 继续服务全部客户端，按原生数据展示自动压缩阈值、最近输入及缓存 Token；缺失字段不显示，不将字符组成估算成 Token。客户端通过可选 compact 能力与回调开放手动压缩，断连、仅有缓存预览或写操作期间禁用。ZCode 使用 V4 compact；DSH 使用 commands 注册的 compact 指令，不向模型发送伪装的 slash 提示词。忙碌、待审批或暂停队列不自动排入维护命令。
 
 用量的来源与连接状态独立。首屏可用同一已授权会话的缓存预览；新读数到达时，用量环和已打开的详情同步更新。在线读取历史样本时显示最近一次可用读数，确认离线时才提示连接恢复。预览仅携带用量字段，压缩操作由当前会话的实时能力控制。
 
-Codex 前台同步优先使用原生用量。有连接但缺少实时读数时，本机和 SSH 网关按记录版本在 rollout 末尾 2 MiB 内读取最新有效的 `token_count`，只取最近一次请求的 `total_tokens` 和窗口大小。记录版本相同则跳过正文读取。CLI 和 WSL 的原生 `thread/tokenUsage/updated` 事件即时更新读数，常规线程刷新保留其来源。
+Codex 前台同步优先使用原生用量。有连接但缺少实时读数时，本机和 SSH 网关按记录版本在 rollout 末尾 2 MiB 内读取最新有效的 `token_count`，只把最近一次请求的 `total_tokens` 与窗口大小用于占比。最近请求的输入、缓存、输出、推理与全会话累计值分别列出。Claude 仅接收可核对的单项 Skill 数值，不传技能名称或分类原文。记录版本相同则跳过正文读取。CLI 和 WSL 的原生 `thread/tokenUsage/updated` 事件即时更新读数，常规线程刷新保留其来源。
 
 后台状态复用 AgentsPanel 和现有工作台标签。只在面板可见时沿用十秒刷新，停止是独立写请求，复用 DesktopSessions 的幂等回执，不自动重放。ZCode 从原会话 backgroundWorks 取运行状态，停止前核对 workId、running 与 cancellable。DSH 仅读取当前会话拥有的 jobs 和直接子任务目录；不展示无归属或其他会话的任务，不调用会消耗输出游标的 read。子任务未驻留时显示未知，不能推断为已完成。停止分别使用 jobs.kill 的会话权限和 subagents.interrupt 的 user/parentSessionId 权限。
 

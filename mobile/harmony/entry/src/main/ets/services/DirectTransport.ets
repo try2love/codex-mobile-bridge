@@ -2,10 +2,13 @@ import { url } from '@kit.ArkTS';
 import { GatewayUrl } from './GatewayUrl';
 import { ArchiveObject } from './OfflineArchive';
 
+interface NativeRoute { base: string; cookie: string; }
+
 // Only native code can open a device route. A document receives a scoped local
 // address, never the upstream credential or a handle to the signing key.
 export class DirectTransport {
   static run: ((input: ArchiveObject) => Promise<ArchiveObject>) | undefined = undefined;
+  static savedName: ((origin: string) => Promise<string>) | undefined = undefined;
 
   static direct(base: string): boolean {
     if (!base || GatewayUrl.httpOrigin(base) !== base) { return false; }
@@ -33,9 +36,18 @@ export class DirectTransport {
     if (!/^http:\/\/127\.0\.0\.1:[0-9]+\/d\/[a-f0-9]{32}$/.test(base)) { throw new Error('无效的连接地址'); }
     return base;
   }
-  static async route(origin: string, cookie: string, verifier: string): Promise<string> {
-    if (!DirectTransport.direct(origin)) { return origin; }
-    return DirectTransport.local({ 'op': 'directRoute', 'origin': origin, 'cookie': DirectTransport.session(cookie), 'verifier': verifier });
+  static async route(origin: string, cookie: string, verifier: string): Promise<NativeRoute> {
+    if (!DirectTransport.direct(origin)) { return { base: origin, cookie }; }
+    let session = DirectTransport.session(cookie);
+    // Web cookies share a host across ports. Resolve ambiguity with the exact
+    // origin's saved name, never by restoring an old token into this request.
+    if (!session && cookie.includes(';') && /(?:^|;\s*)codex_mobile_session(?:_[a-f0-9]{24})?=/.test(cookie)) {
+      const name = await DirectTransport.savedName?.(origin);
+      session = name ? DirectTransport.session(cookie, name) : '';
+      if (!session) { throw new Error('无法确认当前电脑的登录'); }
+    }
+    const base = await DirectTransport.local({ 'op': 'directRoute', 'origin': origin, 'cookie': session, 'verifier': verifier });
+    return { base, cookie: session };
   }
   static close(base: string): void {
     if (base) { DirectTransport.command({ 'op': 'directClose', 'base': base }).catch(() => {}); }

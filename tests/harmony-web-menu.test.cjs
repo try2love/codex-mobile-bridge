@@ -11,12 +11,24 @@ function fixture(){
  const constant=source.slice(source.indexOf('const CLIENT_ICONS_CONTROL'),source.indexOf('\n',source.indexOf('const CLIENT_ICONS_CONTROL')));
  const methods=source.slice(source.indexOf('  private closeMenu'),source.indexOf('  private webAction'));
  vm.runInContext(stripTypeScriptTypes(constant+'\nclass Menu { '+methods+' };globalThis.Menu=Menu;'),context);
- const menu=new context.Menu();Object.assign(menu,{menuOpen:false,menuRevision:0,clientIconsAvailable:false,clientIconsHidden:false,controllerAttached:true,inWeb:true});
+ const menu=new context.Menu();Object.assign(menu,{webModal:'closed',menuOpen:false,menuRevision:0,clientIconsAvailable:false,clientIconsHidden:false,controllerAttached:true,inWeb:true});
  menu.animate=action=>action();menu.guard={get generation(){return generation;},accepts:(url,now,expected=generation)=>foreground&&expected===generation&&url===now};
  menu.controller={getUrl:()=>current,async runJavaScript(script){const value=JSON.stringify(vm.runInContext(script,web));const pending=wait;if(pending)await pending;return value;}};
  return {menu,app,button,remove:()=>present=false,background:()=>foreground=false,
   navigate:()=>{generation++;},url:value=>current=value,delay:value=>wait=value};
 }
+test('Harmony blocks menu actions while a dialog or immersive image covers the page',async()=>{
+ const {menu}=fixture();
+ for(const state of ['open','immersive']){
+  menu.webModal=state;
+  await menu.toggleMenu();
+  assert.equal(menu.menuOpen,false);
+  assert.equal(menu.menuRevision,0);
+ }
+ menu.webModal='closed';
+ await menu.toggleMenu();
+ assert.equal(menu.menuOpen,true);
+});
 test('Harmony menu reflects the page icon state and toggles the same control once',async()=>{
  const {menu,button}=fixture();await menu.toggleMenu();
  assert.equal(menu.clientIconsAvailable,true);assert.equal(menu.clientIconsHidden,false);

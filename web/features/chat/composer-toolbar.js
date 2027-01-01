@@ -50,7 +50,7 @@ class ComposerToolbar {
     this.apply();
   }
 
-  bindPredictions({context, request, notify, catalog, effortName}) {
+  bindPredictions({context, request, notify, catalog, effortName, readPrompt}) {
     this.prediction?.dispose();
     this.prediction = new ComposerPrediction(this, (settings = false) => {
       const target = context(settings);
@@ -76,6 +76,8 @@ class ComposerToolbar {
         updateNeeded ? '接入组件待更新，请在应用管理中查看' :
         !target.hasSession || available ? '' : target.reason || '当前接入暂不支持单独生成建议';
       return {key, persist, path: target.path, turn, token: hint?.id || key, status: available ? hint.status : 'unavailable',
+        readPrompt, promptSession: target.localCodex && hint?.options === 1 && view.provider === 'openai' &&
+          account && !blocked ? view.id : null,
         account, settingsKey, defaultsKey, name: target.name, reason, running, independent: target.independent,
         manageUpdate: updateNeeded ? target.manageUpdate : null,
         source: hint?.source, reuseNative: !target.independent || target.reuseNative,
@@ -249,6 +251,10 @@ class ComposerToolbar {
     const key = route ? JSON.stringify(route) : '';
     const previous = this.offlineRoute;
     if (previous?.key === key && previous.offline === offline && previous.account === account && previous.writable === writable) return;
+    if (previous && this.statusRoute === previous) {
+      this.status.hidden = true;
+      this.statusRoute = null;
+    }
     this.outboxEditor?.close();
     const current = this.offlineRoute = route && feature && writable ? { key, route, offline, draft, account, writable, revision: 0 } : null;
     this.form.toggleAttribute('data-offline-composer', !!route && offline);
@@ -270,7 +276,7 @@ class ComposerToolbar {
       this.renderOutbox();
       this.requestSync();
     }).catch(() => {
-      if (this.offlineRoute === current && offline) this.showError(new Error('离线草稿暂不可用'));
+      if (this.offlineRoute === current && offline && !current.revision) this.showError(new Error('离线草稿暂不可用'), current);
     });
   }
 
@@ -489,7 +495,8 @@ class ComposerToolbar {
       ComposerUI.attribute(control, 'title', label);
     }
   }
-  showError(error) {
+  showError(error, route = null) {
+    this.statusRoute = route;
     this.status.textContent = ComposerUI.t(error.message);
     this.status.hidden = false;
     this.setCollapsed(false);
@@ -1344,7 +1351,9 @@ class ComposerPrediction {
         (scope.defaultsKey && scope.defaultsKey !== scope.settingsKey ? localStorage.getItem(scope.defaultsKey) : null);
       const value = JSON.parse(raw);
       if (value?.mode === 'custom' && ['prompt', 'model', 'effort'].every(key => typeof value[key] === 'string')) {
-        return {mode: 'custom', prompt: value.prompt, model: value.model, effort: value.effort};
+        return {mode: 'custom', prompt: value.prompt, model: value.model, effort: value.effort,
+          ...(value.followPrompt && !value.prompt ? {followPrompt: true} : {}),
+          ...(typeof value.promptRevision === 'string' ? {promptRevision: value.promptRevision} : {})};
       }
     } catch {
       // WebViews with storage disabled can still reuse the desktop result.
@@ -1353,7 +1362,11 @@ class ComposerPrediction {
   }
   options(scope) {
     const saved = this.preferences(scope);
-    if (scope.configurable) return {...(saved || {mode: 'native'}), account: scope.account};
+    if (scope.configurable) {
+      if (!saved) return {mode: 'native', account: scope.account};
+      const {promptRevision, ...options} = saved;
+      return {...options, account: scope.account};
+    }
     if (scope.optionsVersion === 1) throw Object.assign(Error('账号或会话已变化，请重新打开建议设置'), {settings: true});
     if (saved || scope.optionsVersion !== undefined) throw Object.assign(Error('当前接入组件不支持建议设置，请更新连接后重试'), {settings: true});
     return undefined;
@@ -1365,7 +1378,7 @@ class ComposerPrediction {
     const current = () => {
       const live = this.context(true);
       return live?.settingsKey === scope.settingsKey && live.model === scope.model && live.source === scope.source &&
-        live.nativeOnly === scope.nativeOnly;
+        live.nativeOnly === scope.nativeOnly && live.promptSession === scope.promptSession;
     };
     try {
       await Promise.all([BridgeFeatures.load('composer-editor'), BridgeFeatures.load('composer-editor-style'), this.restore(scope)]);

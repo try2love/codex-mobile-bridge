@@ -1,6 +1,6 @@
 'use strict';
 // WebKit can carry a text field's focus ring to a button focused by a tap.
-// Mark that focus only for the lifetime of the focused element.
+// Native pickers may blur and restore focus without a second pointer event.
 (function () {
   let touchPointer = false;
   let touchClick = null;
@@ -16,6 +16,7 @@
   }
   document.addEventListener('pointerdown', (event) => {
     if (!event.isTrusted) return;
+    document.documentElement.removeAttribute('data-keyboard-focus');
     touchPointer = event.pointerType === 'touch';
     touchClick = null;
     if (!touchPointer) clearFocus();
@@ -24,6 +25,7 @@
   document.addEventListener('contextmenu', () => { touchPointer = false; }, true);
   document.addEventListener('keydown', (event) => {
     if (!event.isTrusted) return;
+    document.documentElement.setAttribute('data-keyboard-focus','');
     touchPointer = false;
     touchClick = null;
     clearFocus();

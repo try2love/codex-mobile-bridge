@@ -526,8 +526,7 @@ test('workbench uses download info and disposes PDF when the tab closes', async 
   assert.deepEqual(calls,['/api/workspace/download?path=file.pdf&info=1']);
   assert.deepEqual(events.map(event=>event[0]),['create','load']);
   const head=childWithClass(session.files[0].body,'wb-preview-head');
-  const actions=childWithClass(head,'wb-preview-actions');
-  assert.equal(childWithClass(actions,'wb-download').href,'/api/workspace/download?path=file.pdf');
+  assert.equal(childWithClass(head,'wb-download').href,'/api/workspace/download?path=file.pdf');
   await workbench.close('file:file.pdf');
   assert.deepEqual(events.map(event=>event[0]),['create','load','dispose']);
 });
@@ -549,7 +548,7 @@ test('HTML preview switches to the original source and disposes its script frame
     request:async()=>({kind:'text',name:'page.html',size:original.length,text:original})});
   await workbench.preview(session,{name:'page.html',path:'page.html'});
   const body=session.files[0].body;
-  const modes=childWithClass(body,'wb-preview-modes'), content=childWithClass(body,'wb-preview-content');
+  const modes=childWithClass(childWithClass(body,'wb-preview-actions'),'wb-preview-modes'), content=childWithClass(body,'wb-preview-content');
   assert.equal(content.children[0].tagName,'frame');
   modes.children[1].onclick();
   assert.equal(content.children[0].textContent,original);

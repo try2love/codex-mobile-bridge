@@ -228,6 +228,19 @@ test('a failed toggle restores the original selection and enabled clients',async
   assert.equal(nav.provider,'claude');assert.equal(nav.view.provider,'claude');assert.equal(nav.clients.find(c=>c.id==='claude').enabled,true);assert.equal(nav.pending.size,0);
 });
 
+test('quota links are resolved against this gateway inbox without opening a conversation',async()=>{
+  const {nav}=fixture(),opened=[],stream='a'.repeat(32),route='quota-'+stream+'-9';
+  nav.view.open=()=>assert.fail('not a chat');nav.openQuotaNotice=event=>opened.push(event.quotaNumber);
+  nav.request=async url=>{
+    assert.equal(url,'/api/mobile/events?after=8');
+    return {streamId:stream,events:[{sequence:9,host:'local',provider:'codex',quotaRoute:route,quotaNumber:2}]};
+  };
+  assert.equal(await nav.openChatLink('#'+route+'~local'),true);
+  assert.deepEqual(opened,[2]);
+  await nav.openChatLink('#quota-'+'b'.repeat(32)+'-9~local');
+  assert.deepEqual(opened,[2,-1]);
+  assert.equal(nav.chatTarget('#'+route+'~foreign'),null);
+});
 test('notification links select the owning provider instead of the last selected client',async()=>{
   const {nav}=fixture(),opened=[];nav.view.open=async id=>opened.push([nav.provider,id]);
   const codex=(id,host)=>opened.push(['codex',id,host]);

@@ -9,6 +9,7 @@ class CliConnectionsPanel {
   clearDetachedTimer(){clearTimeout(this.detachedTimer);this.detachedTimer=null;}
   node(tag,text,cls){const node=document.createElement(tag);node.textContent=text===undefined?'':this.t(text);if(cls)node.className=cls;return node;}
   open(target=null){
+    this.unavailable=new Set();this.notice='';this.readError='';
     this.close();this.target=target;this.provider=target?.provider||this.currentClient();this.clientContext=this.currentClient();this.scope=this.identity();this.selected=new Set();this.detachedAttempts=new Map();this.error='';this.confirmation=null;this.revision=0;this.historyOpen=false;this.selectTarget=!!target?.sessionId;this.data={connections:[],operations:[]};this.rows=[];this.groups=[];
     const dialog=this.dialog=this.node('dialog',undefined,'picker cli-connections-panel');dialog.setAttribute('aria-label',this.t('CLI 连接管理'));
     dialog.addEventListener('close',()=>{dialog.remove();if(this.dialog===dialog){clearTimeout(this.timer);this.clearDetachedTimer();this.dialog=null;}});
@@ -25,10 +26,10 @@ class CliConnectionsPanel {
     const dialog=this.dialog;if(!dialog||this.pending)return;clearTimeout(this.timer);const version=++this.readVersion;
     try{
       const data=await this.request('/api/cli-connections',undefined,undefined,()=>this.valid(dialog));if(!this.valid(dialog)||version!==this.readVersion)return;
-      this.data=data;this.render();
+      this.data=data;this.readError='';this.render();
       if(this.rows.some(row=>row.checking||['waiting','releasing'].includes(row.status)))this.timer=setTimeout(()=>{if(this.valid(dialog)&&!document.hidden)this.refresh();},5000);
       this.scheduleDetachedChecks();
-    }catch(error){if(this.valid(dialog)&&version===this.readVersion){this.error=error.message;this.render();}}
+    }catch(error){if(this.valid(dialog)&&version===this.readVersion){this.readError=error.message;this.render();}}
   }
   button(parent,label,run,{disabled=false}={}){const button=this.node('button',label,'plain');button.type='button';button.disabled=disabled;button.onclick=run;parent.append(button);return button;}
   closeButton(parent){const button=this.button(parent,'关闭',()=>this.close());button.dataset.cliClose='true';return button;}
@@ -41,15 +42,15 @@ class CliConnectionsPanel {
       else states.set(row.key,{operationId:job.id,count:0,status:null});
     }
     return this.rows.flatMap(row=>{
-      const state=states.get(row.key);if(row.status!=='detached'||row.checking||!state||state.status&&state.status!=='detached')return [];
+      const state=states.get(row.key);if(row.status!=='detached'||row.checking||this.unavailable.has(row.key)||!state||state.status&&state.status!=='detached')return [];
       const key=JSON.stringify([state.operationId,row.key]),count=Math.max(state.count,this.detachedAttempts.get(key)||0);return count<4?[{key,connection:row.key,count}]:[];
     });
   }
   scheduleDetachedChecks(){
-    const dialog=this.dialog;if(this.detachedTimer||this.pending||this.confirmation||this.error||document.hidden||!this.valid(dialog))return;
+    const dialog=this.dialog;if(this.detachedTimer||this.pending||this.confirmation||this.readError||document.hidden||!this.valid(dialog))return;
     const candidates=this.detachedCandidates();if(!candidates.length)return;const attempt=Math.min(...candidates.map(row=>row.count)),targets=candidates.filter(row=>row.count===attempt);
     this.detachedTimer=setTimeout(()=>{
-      this.detachedTimer=null;if(!this.valid(dialog)||document.hidden||this.pending||this.confirmation||this.error)return;
+      this.detachedTimer=null;if(!this.valid(dialog)||document.hidden||this.pending||this.confirmation||this.readError)return;
       const current=new Map(this.detachedCandidates().map(row=>[row.key,row.count])),ready=targets.filter(row=>current.get(row.key)===row.count);if(!ready.length)return;
       for(const row of ready)this.detachedAttempts.set(row.key,row.count+1);
       return this.submitLegacy('check',ready.map(row=>row.connection));
@@ -78,10 +79,12 @@ class CliConnectionsPanel {
     for(const row of rows.values()){
       const runtime=row.host==='local'||row.host?.startsWith('codex:')?'local':row.host?.startsWith('wsl:')||row.host?.startsWith('wsl-claude:')?'wsl':row.host?'ssh':'unknown';
       const kind=row.scopeKey&&row.scopeLabel&&row.sharedHome===true?'shared':row.configurationKey&&row.configurationLabel?'configuration':'connection';
-      const key=JSON.stringify([runtime,row.host,kind,kind==='shared'?row.scopeKey:kind==='configuration'?row.configurationKey:row.key]);
+      const key=JSON.stringify([row.current,runtime,row.host,kind,kind==='shared'?row.scopeKey:kind==='configuration'?row.configurationKey:row.key]);
       if(!groups.has(key))groups.set(key,{key,runtime,kind,scopeKey:kind==='shared'?row.scopeKey:null,label:kind==='shared'?row.scopeLabel:kind==='configuration'?row.configurationLabel:'配置范围待核验',rows:[]});groups.get(key).rows.push(row);
     }
-    return {rows:[...rows.values()],groups:[...groups.values()].sort((a,b)=>['local','ssh','wsl','unknown'].indexOf(a.runtime)-['local','ssh','wsl','unknown'].indexOf(b.runtime)),history};
+    const order=['local','ssh','wsl','unknown'];
+    return {rows:[...rows.values()],groups:[...groups.values()].sort((a,b)=>
+      Number(b.rows[0].current)-Number(a.rows[0].current)||order.indexOf(a.runtime)-order.indexOf(b.runtime)),history};
   }
   selectable(row,group){return row.current&&!['unknown','releasing','released'].includes(row.status)&&(row.status!=='waiting'||group.kind!=='shared');}
   status(row){
@@ -95,49 +98,77 @@ class CliConnectionsPanel {
     const eligible=new Set(groups.flatMap(group=>group.rows.filter(row=>this.selectable(row,group)).map(row=>row.key)));this.selected=new Set([...this.selected].filter(key=>eligible.has(key)));
     if(this.selectTarget){for(const row of rows)if(eligible.has(row.key))this.selected.add(row.key);this.selectTarget=false;}
     dialog.replaceChildren();this.header(dialog);
-    dialog.append(this.node('p','仅管理当前 Agent 的 CLI 连接。每个主机与配置独立释放，聊天历史保留。','appearance-note'));
-    if(this.error){const error=this.node('p',this.error,'error');error.setAttribute('role','alert');dialog.append(error);}
+    if(this.readError||this.error){const error=this.node('p',this.readError||this.error,'error');error.setAttribute('role','alert');dialog.append(error);}
+    else if(this.notice)dialog.append(this.node('p',this.notice,'appearance-note'));
     if(this.pending){const status=this.node('p',this.pending.label,'appearance-note');status.setAttribute('role','status');dialog.append(status);}
     if(this.confirmation){this.renderConfirmation();dialog.scrollTop=top;return;}
     if(!rows.length)dialog.append(this.node('p','当前 Agent 没有由网关持有或待核对的 CLI 连接'));
-    let runtime;
+    let currentSection;
     for(const group of groups){
-      if(runtime!==group.runtime){runtime=group.runtime;dialog.append(this.node('h3',({local:'本机',ssh:'SSH',wsl:'WSL',unknown:'运行位置待核验'})[runtime]));}
-      const section=this.node('section',undefined,'cli-release-group');section.dataset.cliGroup=group.key;section.append(this.node('h4',group.label));
-      if(group.kind==='connection')section.append(this.node('p','配置范围尚未核验，仅支持逐连接操作。','appearance-note'));
+      if(currentSection!==group.rows[0].current){
+        currentSection=group.rows[0].current;dialog.append(this.node('h3',currentSection?'当前连接':'上一次操作'));
+      }
+      const runtime=this.t(({local:'本机',ssh:'SSH',wsl:'WSL',unknown:'运行位置待核验'})[group.runtime]);
+      const section=this.node('section',undefined,'cli-release-group');section.dataset.cliGroup=group.key;section.append(this.node('h4',runtime+'　'+this.t(group.label)));
       for(const row of group.rows){
         const article=this.node('div',undefined,'cli-release-row');article.dataset.cliConnection=row.key;
-        const label=this.node('label',undefined,'display-option'),text=this.node('span');text.append(this.node('strong',row.title||row.sessionId),this.node('small',[!row.current?this.t('旧连接待核对'):'',row.location,row.sessionId].filter(Boolean).join(' · ')));
-        const check=document.createElement('input');check.type='checkbox';check.disabled=!!this.pending||!this.selectable(row,group);check.checked=this.selected.has(row.key);check.onchange=()=>{if(check.checked)this.selected.add(row.key);else this.selected.delete(row.key);this.render();};label.append(text,check);article.append(label);
-        const status=this.node('p',this.status(row),'appearance-note');status.setAttribute('role','status');if(row.error||row.notice)status.append(this.node('span',' · '+this.t(row.error||row.notice)));article.append(status);
-        if(['unknown','detached'].includes(row.status))this.button(article,'核对结果',()=>this.submitLegacy('check',[row.key]),{disabled:!!this.pending||!!row.checking});
+        const label=this.node(row.current?'label':'div',undefined,'display-option');
+        label.append(this.node('strong',row.title||row.sessionId));
+        if(row.current){
+          const check=document.createElement('input');check.type='checkbox';check.disabled=!!this.pending||!this.selectable(row,group);check.checked=this.selected.has(row.key);
+          check.onchange=()=>{if(check.checked)this.selected.add(row.key);else this.selected.delete(row.key);this.render();};
+          label.append(check);
+        }
+        article.append(label);
+        const status=this.node('p',this.status(row),'appearance-note');status.setAttribute('role','status');article.append(status);
+        if(this.unavailable.has(row.key))article.append(this.node('p','请在原客户端核对结果','appearance-note'));
+        else if(row.error||row.notice)article.append(this.node('p',row.error||row.notice,'appearance-note'));
+        if(['unknown','detached'].includes(row.status)&&!this.unavailable.has(row.key))this.button(article,'核对结果',()=>this.submitLegacy('check',[row.key]),{disabled:!!this.pending||!!row.checking});
         else if(row.current&&row.canForce===true&&group.kind!=='shared'&&!['releasing','released'].includes(row.status))this.button(article,'强制释放此连接…',()=>this.previewForce(row),{disabled:!!this.pending});
-        if(row.status==='detached'&&row.canUnload===true)this.button(article,'释放原生占用…',()=>this.confirmLegacy('unload',[row.key],group),{disabled:!!this.pending});
+        if(row.status==='detached'&&row.canUnload===true&&!this.unavailable.has(row.key))this.button(article,'释放原生占用…',()=>this.confirmLegacy('unload',[row.key],group),{disabled:!!this.pending});
         section.append(article);
       }
       const current=group.rows.filter(row=>row.current),selected=current.filter(row=>this.selected.has(row.key)),waiting=group.rows.filter(row=>['waiting','releasing'].includes(row.status)&&row.canCancel===true&&row.last?.job.mode==='scopeWait');
       const cancels=new Map(waiting.map(row=>[row.last.job.id,row.last.job]));for(const [id] of cancels)this.button(section,'取消此范围等待',()=>this.perform({mode:'scopeCancel',id},'正在取消等待…'),{disabled:!!this.pending});
       const blocked=group.rows.some(row=>['waiting','unknown','releasing'].includes(row.status)),scopePending=group.kind==='shared'&&(this.data.operations||[]).some(job=>['scopeWait','scopeForce'].includes(job.mode)&&(job.results||[]).some(row=>row.scopeKey===group.scopeKey&&row.host===group.rows[0].host&&!row.supersededBy&&['waiting','unknown','releasing'].includes(row.status))),normal=selected.length&&!selected.some(row=>['waiting','unknown','releasing'].includes(row.status))&&!scopePending;
-      this.button(section,this.target?.sessionId?'释放连接…':'释放所选连接…',()=>this.previewRelease(group,selected.map(row=>row.key)),{disabled:!!this.pending||!normal});
+      if(current.length)this.button(section,this.target?.sessionId?'释放连接…':'释放所选连接…',()=>this.previewRelease(group,selected.map(row=>row.key)),{disabled:!!this.pending||!normal});
       if(group.kind!=='connection'&&current.length){
-        this.button(section,'释放此配置全部连接…',()=>this.previewRelease(group,current.map(row=>row.key),true),{disabled:!!this.pending||blocked||current.some(row=>!this.selectable(row,group)||row.status==='waiting')});
+        this.button(section,'释放此配置全部连接…',()=>this.previewRelease(group,current.map(row=>row.key),true),{disabled:!!this.pending||blocked||scopePending||current.some(row=>!this.selectable(row,group)||row.status==='waiting')});
         if(group.kind==='shared'&&current.some(row=>row.canForce===true&&row.status!=='released'))this.button(section,'强制释放此范围…',()=>this.previewRelease(group,current.map(row=>row.key),true,true),{disabled:!!this.pending});
       }
       if(group.kind!=='shared'&&selected.length)this.button(section,'停止任务并释放所选…',()=>this.confirmLegacy('stop',selected.map(row=>row.key),group),{disabled:!!this.pending});
       dialog.append(section);
     }
-    if(history.length){const details=this.node('details',undefined,'cli-release-history');details.open=this.historyOpen;details.append(this.node('summary',this.t('历史操作回执')+' · '+history.length));
+    if(history.length){const details=this.node('details',undefined,'cli-release-history');details.open=this.historyOpen;details.append(this.node('summary',this.t('释放记录')+'　'+history.length));
       const load=()=>{if(!details.open||details.dataset.loaded)return;details.dataset.loaded='true';for(const row of [...history].reverse()){const line=this.node('p',undefined,'appearance-note');line.textContent=[row.title||row.sessionId,this.t(this.status(row)),row.job.id,row.error||row.notice?this.t(row.error||row.notice):''].filter(Boolean).join(' · ');details.append(line);}};details.addEventListener('toggle',load);load();dialog.append(details);}
     this.button(dialog,'刷新',()=>this.refresh(),{disabled:!!this.pending});dialog.scrollTop=top;
   }
   async perform(body,label,preview=null){
+    const since=Date.now();let changed=false;
     const dialog=this.dialog;if(!this.valid(dialog)||this.pending)return;clearTimeout(this.timer);this.clearDetachedTimer();this.readVersion++;const revision=this.revision,token={label};this.pending=token;this.error='';this.render();
     try{
       const result=await this.request('/api/cli-connections',body,undefined,()=>this.valid(dialog));if(!this.valid(dialog))return;
       if(preview){if(revision===this.revision)this.confirmation=preview(result);}
       else{if(body.mode!=='check'){this.confirmation=null;this.revision++;this.selected.clear();}if(result.results){const jobs=this.data.operations||[];this.data.operations=jobs.some(job=>job.id===result.id)?jobs.map(job=>job.id===result.id?result:job):[...jobs,result];}}
-    }catch(error){if(this.valid(dialog)){this.error=error.message;this.confirmation=null;}}
-    finally{if(this.pending===token)this.pending=null;if(this.valid(dialog)){this.render();if(!preview)await this.refresh();}}
+      this.notice='';
+      globalThis.window?.BridgeReadDiagnostics?.record('release-check',{since});
+    }catch(error){
+      if(!this.valid(dialog))return;
+      globalThis.window?.BridgeReadDiagnostics?.record('release-failed',{since});
+      this.confirmation=null;
+      changed=error.code==='cli_connection_changed';
+      if(changed){
+        this.revision++;this.notice='连接已更新，请重新选择';
+        if(body.mode==='check'||body.mode==='unload'){
+          if(body.connections.length===1)this.unavailable.add(body.connections[0]);
+          else for(const row of this.detachedCandidates())if(body.connections.includes(row.connection))this.detachedAttempts.set(row.key,4);
+          this.notice='';
+        }else this.selected.clear();
+      }else this.error=error.message;
+    }finally{
+      if(this.pending===token)this.pending=null;
+      if(this.valid(dialog)){this.render();if(changed||!preview)await this.refresh();}
+    }
   }
   previewRelease(group,keys,all=false,force=false){
     if(!keys.length)return;

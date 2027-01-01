@@ -89,6 +89,19 @@ test('opening an activity pins its row instead of following a resized bottom',()
  try{f.emit('click',{target});f.viewport.scrollHeight=14000;f.resize();assert.equal(f.ui.following,false);assert.equal(f.viewport.scrollTop,9400);}
  finally{f.ui.dispose();}
 });
+test('following the latest reply does not measure every preceding row on scroll and resize',()=>{
+ const f=scrollFixture();
+ let measurements=0;
+ for(const row of f.ui.container.children){
+  const rect=row.getBoundingClientRect;
+  row.getBoundingClientRect=()=>{measurements++;return rect();};
+ }
+ try{
+  f.ui.following=true;f.ui.lastTop=9320;f.viewport.scrollTop=9400;
+  f.emit('scroll');f.resize();assert.equal(measurements,0);
+  f.viewport.scrollTop=8840;f.emit('scroll');assert.ok(measurements>0);
+ }finally{f.ui.dispose();}
+});
 test('upward scrolling within the first few tall messages does not load history far from the actual top',async()=>{
  const f=scrollFixture();
  try{
@@ -145,10 +158,11 @@ test('temporary pages never persist while fresh empty history replaces the old p
 });
 
 test('showLogin clears persistent history even before the timeline feature has loaded',()=>{
- const source=fs.readFileSync('web/shell/app.js','utf8'),entry=source.slice(source.indexOf('function showLogin('),source.indexOf('\nasync function start('));let forgotten=0,replaced='',contextState='previous';
- const context=vm.createContext({window:{BridgeSharedRelay:true,BridgeChatHistoryCache:{forget(){forgotten++;}}},sessionPins:{suspend(){}},renderCodexContext:value=>{contextState=value;},clearQuoteComposer(){},clearCodexProvisionalDrafts(){},claudeCliAccessPanel:null,draftGateway:'old',codexDraftScope:'old',codexActiveAccountId:'old',$:()=>({}),location:{replace:value=>replaced=value}});
+ const source=fs.readFileSync('web/shell/app.js','utf8'),entry=source.slice(source.indexOf('function showLogin('),source.indexOf('\nasync function start('));let forgotten=0,cleared=0,replaced='',contextState='previous';
+ const context=vm.createContext({codexReceipts:{clear(){cleared++;}},approvalStamp:'previous',window:{BridgeSharedRelay:true,BridgeChatHistoryCache:{forget(){forgotten++;}}},sessionPins:{suspend(){}},renderCodexContext:value=>{contextState=value;},clearQuoteComposer(){},clearCodexProvisionalDrafts(){},claudeCliAccessPanel:null,draftGateway:'old',codexDraftScope:'old',codexActiveAccountId:'old',$:()=>({}),location:{replace:value=>replaced=value}});
  vm.runInContext("'use strict';"+entry,context);assert.equal(vm.runInContext('typeof ChatTimeline',context),'undefined');vm.runInContext('showLogin()',context);
  assert.equal(forgotten,1);assert.equal(contextState,null);assert.equal(replaced,'/relay/');
+ assert.equal(cleared,1);assert.equal(context.approvalStamp,'');
 });
 
 test('history intent survives a live reset while page is in flight',async()=>{
@@ -220,4 +234,34 @@ test('restoring after a viewport resize does not swallow the next real upward re
   f.viewport.clientHeight=800;f.ui.restore(null,true);
   f.ui.lastTop=9200;f.viewport.scrollTop=9164;f.emit('scroll');assert.equal(f.ui.following,false);
  }finally{f.ui.dispose();}
+});
+
+test('rehydrated rows keep the selected node across field order changes but still honor file grants and edits',()=>{
+ const {ui}=persistentFixture();ui.sync={};
+ let sequence=0,refreshed=0;
+ const apply=(rows,cached=false,grant='a')=>ui.apply({rows,files:[{id:'file',grant}],sequence:++sequence,meta:{}},false,true,cached);
+ const row={key:'r',role:'assistant',text:'one',version:'1',order:1,turnStatus:'inProgress',attachments:[{id:'a',name:'first'},{id:'b'}]};
+ const adjacent={key:'other',order:2,role:'user',text:'two',version:'2'};
+ apply([row,adjacent]);
+ const selected=ui.nodes.get('r').node;
+ selected.__refreshFileLinks=()=>refreshed++;
+ const reordered={order:3,version:'1',turnStatus:'inProgress',text:'one',role:'assistant',key:'r',attachments:[{name:'first',id:'a'},{id:'b'}]};
+ apply([reordered,adjacent],false,'b');
+ assert.equal(ui.nodes.get('r').node,selected);
+ assert.equal(selected.__chatMessage,reordered);
+ assert.equal(refreshed,1);
+ assert.equal(ui.files.get('file').grant,'b');
+ assert.equal(ui.container.children.at(-1),selected);
+ const finished={...reordered,turnStatus:'completed',turnCompletedAt:10};
+ apply([finished,adjacent],false,'b');
+ assert.equal(ui.nodes.get('r').node,selected);
+ assert.equal(selected.__chatMessage.turnStatus,'completed');
+ assert.equal(ui.rows.get('r').row.turnCompletedAt,10);
+ for(const [edit,cached] of [[{text:'two'},false],[{version:'2'},false],[{status:'queued'},false],[{status:'failed'},false],
+  [{attachments:[...row.attachments].reverse()},false],[{attachments:[{id:'c'},{id:'a',name:'first'}]},false],[{},true],[{},false],[{timestamp:50},true],[{timestamp:60},false]]){
+  const previous=ui.nodes.get('r').node;
+  const changed={...ui.rows.get('r').row,...edit};
+  apply([changed,adjacent],cached,'b');
+  assert.notEqual(ui.nodes.get('r').node,previous,JSON.stringify(edit));
+ }
 });

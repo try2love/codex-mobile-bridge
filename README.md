@@ -22,7 +22,7 @@
 
 # Codex Mobile Bridge · 多客户端远程工作台
 
-> **v2.2.4 正式版** · 长回复增量同步，支持逐文件审阅、输入建议和本机朗读。局域网直连升级到 HTTPS。请先更新网关，再覆盖安装手机 App（构建号 **178**）。[升级提示与贡献者](RELEASE_NOTES.md#v224)
+> **v2.2.5 正式版** · 修复漏消息和回复完成后仍显示运行中的问题，改善长对话和重连，支持重命名文件。先更新网关，再覆盖安装手机 App（构建号 **179**）。[升级提示与贡献者](RELEASE_NOTES.md#v225)
 
 > **v2.2.3 正式版**：新增云接入与鸿蒙安装包，升级网关概览、聊天阅读与布局自定义，完善原生连接、实时同步和手机恢复。建议网关与手机 App 配套更新。详见[发布说明](RELEASE_NOTES.md#v223)。
 
@@ -34,7 +34,7 @@
 
 [简体中文](README.md) · [English](README_EN.md)
 
-**[双语介绍与使用演示 ↗](https://try2love.github.io/codex-mobile-bridge/?lang=zh)** · **[下载桌面与手机 App](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.4)**
+**[双语介绍与使用演示 ↗](https://try2love.github.io/codex-mobile-bridge/?lang=zh)** · **[下载桌面与手机 App](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.5)**
 
 [![桌面网关：客户端与接入（演示数据）](site/assets/v2-clients.png)](https://try2love.github.io/codex-mobile-bridge/?lang=zh)
 
@@ -186,18 +186,18 @@ Claude CLI 接入和 Claude 本机/SSH 项目聊天保持独立；Codex 账号�
 
 ## 下载与快速开始（推荐）
 
-日常使用直接下载桌面 App，**无需 Agent 帮忙部署，也无需安装 Python、Node.js 或打开终端**。下列链接对应 **v2.2.4 正式版**。
+日常使用直接下载桌面 App，**无需 Agent 帮忙部署，也无需安装 Python、Node.js 或打开终端**。下列链接对应 **v2.2.5 正式版**。
 
 | 系统 | 下载 | 打开方式 |
 | --- | --- | --- |
-| Windows x64（推荐安装包） | [下载 Setup.exe](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Windows-x64-Setup.exe) | 运行安装包，从快捷方式打开 |
-| Windows x64（免安装） | [下载完整 ZIP](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Windows-x64.zip) | 完整解压后运行 `Codex Mobile Bridge.exe`，不要单独移动 exe |
-| macOS Apple Silicon（M 系列） | [下载 arm64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-macOS-arm64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
-| macOS Intel（英特尔） | [下载 x64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-macOS-x64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
-| Ubuntu x64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Linux-amd64.deb) | Ubuntu 22.04；安装后以普通用户启动 |
-| Ubuntu ARM64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/Codex-Mobile-Bridge-2.2.4-Linux-arm64.deb) | Ubuntu 22.04 ARM64；不含 32 位 ARM |
+| Windows x64（推荐安装包） | [下载 Setup.exe](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/Codex-Mobile-Bridge-2.2.5-Windows-x64-Setup.exe) | 运行安装包，从快捷方式打开 |
+| Windows x64（免安装） | [下载完整 ZIP](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/Codex-Mobile-Bridge-2.2.5-Windows-x64.zip) | 完整解压后运行 `Codex Mobile Bridge.exe`，不要单独移动 exe |
+| macOS Apple Silicon（M 系列） | [下载 arm64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/Codex-Mobile-Bridge-2.2.5-macOS-arm64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
+| macOS Intel（英特尔） | [下载 x64 DMG](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/Codex-Mobile-Bridge-2.2.5-macOS-x64.dmg) | 打开 DMG，将 App 拖入“应用程序” |
+| Ubuntu x64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/Codex-Mobile-Bridge-2.2.5-Linux-amd64.deb) | Ubuntu 22.04；安装后以普通用户启动 |
+| Ubuntu ARM64（实验性） | [下载 .deb](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/Codex-Mobile-Bridge-2.2.5-Linux-arm64.deb) | Ubuntu 22.04 ARM64；不含 32 位 ARM |
 
-[查看所有版本与更新说明](https://github.com/try2love/codex-mobile-bridge/releases) · [下载 SHA256 校验文件](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.4/SHA256SUMS.txt)。两种 Mac 同时提供 ZIP，供应用内更新或手动替换使用。Windows ARM 暂无专用安装包。Mac 版采用本地完整性签名但未公证，首次打开可能需要手动允许；Windows 版未做证书签名。详见下方 macOS 首次打开说明。
+[查看所有版本与更新说明](https://github.com/try2love/codex-mobile-bridge/releases) · [下载 SHA256 校验文件](https://github.com/try2love/codex-mobile-bridge/releases/download/v2.2.5/SHA256SUMS.txt)。两种 Mac 同时提供 ZIP，供应用内更新或手动替换使用。Windows ARM 暂无专用安装包。Mac 版采用本地完整性签名但未公证，首次打开可能需要手动允许；Windows 版未做证书签名。详见下方 macOS 首次打开说明。
 
 1. 安装并登录要使用的桌面客户端，打开 **Codex Mobile Bridge**。在 **客户端与接入** 检查扫描结果，完成需要的授权，并启用配置就绪的客户端。
 2. 在 **网络访问** 保留局域网访问或添加 HTTPS 入口，保存后从概览或客户端页点击 **启动网关**。已有配置时沿用原端口。
@@ -206,7 +206,7 @@ Claude CLI 接入和 Claude 本机/SSH 项目聊天保持独立；Codex 账号�
 
 需要外网访问时，可选 [Tailscale 固定 HTTPS](docs/tailscale.md)、内置 Cloudflare 临时 HTTPS、[固定 Cloudflare Tunnel](docs/fixed-domain.md)、[自有服务器 + SSH](docs/server-ssh.md) 或 NAS 反代。详细要求见[连接方式说明](#connections)。固定地址不保证国内直连速度，首次配置请用实际蜂窝网络测试。
 
-Android APK、iOS 和鸿蒙未签名包及源码见同一 [v2.2.4 Release](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.4)。Android 覆盖安装以保留数据。iOS 与鸿蒙需自行签名，暂无 App Store/TestFlight 分发。源码运行与自定义部署见后面的[部署 Agent 执行说明](#agent-deployment)。
+Android APK、iOS 和鸿蒙未签名包及源码见同一 [v2.2.5 Release](https://github.com/try2love/codex-mobile-bridge/releases/tag/v2.2.5)。Android 覆盖安装以保留数据。iOS 与鸿蒙需自行签名，暂无 App Store/TestFlight 分发。源码运行与自定义部署见后面的[部署 Agent 执行说明](#agent-deployment)。
 
 <a id="macos-first-launch"></a>
 
@@ -733,7 +733,9 @@ npm run verify-notes
 
 ## 致谢
 
-本次正式版汇总五个预览版的贡献，详见 [v2.2.4 贡献者与对应 PR](RELEASE_NOTES.md#v224)。
+感谢参与会话恢复、通知和账号修复的作者，详见 [v2.2.5 贡献者与对应 PR](RELEASE_NOTES.md#v225)。
+
+v2.2.4 汇总五个预览版的贡献，详见 [v2.2.4 贡献者与对应 PR](RELEASE_NOTES.md#v224)。
 
 v2.2.4-preview.5 感谢 [@pcj1997](https://github.com/pcj1997) 贡献 Codex 消息预测、空格采用、输入法保护和共享中继支持（[#352](https://github.com/try2love/codex-mobile-bridge/pull/352)）。我们在此基础上适配了多种客户端，增加了空草稿保护和按需生成。
 

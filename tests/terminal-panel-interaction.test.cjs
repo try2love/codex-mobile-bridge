@@ -24,31 +24,34 @@ function fixture(){
 }
 async function tick(){await new Promise(resolve=>setImmediate(resolve));}
 
-test('PTY shell stays beside live status below the screen, including cmd hint',()=>{
+test('PTY header shows shell and directory while status and reconnect remain below the screen',()=>{
   const f=fixture(),p=f.panel;
   const node=(tag,cl,text)=>({tag,cl,textContent:text||'',title:'',hidden:false,children:[],style:{},classList:{add(){}},
     append(...children){this.children.push(...children);},setAttribute(){},addEventListener(){}});
   p.workbench.node=node;p.workbench.button=(label,click)=>Object.assign(node('button','',label),{click});
   p.tab.body={children:[],classList:{add(){},toggle(){}},append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;}};
   p.workbench.paint=()=>{};p.layout=()=>{};
-  f.context.TerminalFont={control:()=>({label:node('span','font')}),size:()=>14,register(){},unregister(){}};
+  p.workbench.fontMenu=(_,label)=>label;
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../web/features/workspace/command-terminal-panel.js'),'utf8'),f.context);
   f.context.Terminal=class {constructor(){this.parser={registerOscHandler(){}};this.options={};}loadAddon(){}open(){}onWriteParsed(){}attachCustomWheelEventHandler(){}onData(){}onResize(){}write(){}reset(){}};
   f.context.FitAddon={FitAddon:class {}};f.context.ResizeObserver=class {observe(){}};
   p.term=null;
   p.render({shell:'C:\\Windows\\System32\\cmd.exe'});
-  const [head,hint,screen,,,,footer]=p.tab.body.children;
-  assert.equal(head.children.includes(p.location),false);
-  assert.equal(head.children.length,3);
+  const [head,hint,screen,footer]=p.tab.body.children;
+  assert.equal(head.children[0].children[1],p.location);
+  assert.equal(p.shell.textContent,'cmd.exe');
+  assert.equal(head.children.length,4);
   assert.equal(hint.hidden,false);
   assert.equal(footer.children[0],p.status);
-  assert.equal(footer.children[1],p.location);
+  assert.equal(footer.children[1],p.reopen);
   assert.equal(p.location.title,'C:\\Windows\\System32\\cmd.exe');
   assert.ok(p.tab.body.children.indexOf(footer)>p.tab.body.children.indexOf(screen));
   p.status.textContent='Temporary connection error';
-  assert.equal(footer.children[1],p.location);
+  assert.equal(footer.children.includes(p.location),false);
   p.apply({cursor:1,running:true,shell:'/very/long/path/to/zsh',cwd:'/project'});
   assert.equal(p.location.title,'/project — /very/long/path/to/zsh');
   assert.equal(p.location.textContent,'/project');
+  assert.equal(p.shell.textContent,'zsh');
   assert.match(p.status.textContent,/连续会话/);
 });
 
@@ -482,7 +485,8 @@ test('phone direct enables xterm input; compose disables it and makes its hidden
   assert.equal(f.panel.term.options.disableStdin,false);
   assert.equal(f.panel.term.textarea.readOnly,false);
   assert.equal(f.panel.modeButton.hidden,false);
-  assert.equal(f.panel.modeButton.textContent,'终端直接输入模式');
+  assert.equal(f.panel.modeButton.textContent,'直接输入');
+  assert.equal(f.panel.modeButton.ariaLabel,'切换为编写后发送模式');
   assert.equal(f.panel.term.focused,undefined,'layout does not open the mobile keyboard');
   f.panel.inputMode='draft';f.context.document.activeElement=f.panel.term.textarea;
   f.panel.term.blur=()=>{f.panel.term.blurred=true;};f.panel.layout();
@@ -490,7 +494,8 @@ test('phone direct enables xterm input; compose disables it and makes its hidden
   assert.equal(f.panel.term.textarea.readOnly,true);
   assert.equal(f.panel.term.textarea.tabIndex,-1);
   assert.equal(f.panel.term.blurred,true);
-  assert.equal(f.panel.modeButton.textContent,'编写后发送模式');
+  assert.equal(f.panel.modeButton.textContent,'编写后发送');
+  assert.equal(f.panel.modeButton.ariaLabel,'切换为终端直接输入模式');
   f.panel.inputMode='direct';f.panel.layout();
   assert.equal(f.panel.term.options.disableStdin,false);
   assert.equal(f.panel.term.textarea.readOnly,false);

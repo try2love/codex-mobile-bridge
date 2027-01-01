@@ -6,7 +6,7 @@
 <meta name="description" content="Codex Mobile Bridge 连接配置指南：局域网、已有穿透或反向代理、Cloudflare、Tailscale、自有服务器 SSH、NAS 的图解步骤与排查。">
 <title>连接配置指南 · Codex Mobile Bridge</title>
 <link rel="icon" href="./assets/icon.png">
-<link rel="stylesheet" href="./site.css?v=20261229-v224">
+<link rel="stylesheet" href="./site.css?v=20261229-v225">
 <link rel="stylesheet" href="./setup.css?v=20261010-tailscale">
 <script defer src="./setup.js?v=20261006">
 </script>
@@ -31,7 +31,7 @@
 <p data-en="SETUP / CONNECTIONS" class="eyebrow">SETUP / 连接配置</p>
 <h1 data-en="Connect every step." >把每一步，连起来。</h1>
 <p data-en="Choose how to connect, then follow the diagrams and steps. Each step explains where to work, the permissions needed and how to check success." class="lead">选好访问方式，照着图示和步骤配置。每一步都说明在哪操作、需要什么权限，以及看到什么才算成功。</p>
-<p class="example-note" data-en="v2.2.4 stable · Install and sign in to the clients on your computer first. For a LAN connection, scan the code in Bridge. In a browser, use a trusted HTTPS address.">v2.2.4 正式版 · 配置前先在电脑上安装并登录所需客户端。局域网直连请用 Bridge 扫码，浏览器请使用受信任的 HTTPS 地址。</p>
+<p class="example-note" data-en="v2.2.5 stable · Install and sign in to the clients on your computer first. For a LAN connection, scan the code in Bridge. In a browser, use a trusted HTTPS address.">v2.2.5 正式版 · 配置前先在电脑上安装并登录所需客户端。局域网直连请用 Bridge 扫码，浏览器请使用受信任的 HTTPS 地址。</p>
 </div>
 <nav class="method-picker" aria-label="连接方式 / Connection methods">
 <a href="#lan" data-method="lan">
@@ -172,7 +172,7 @@
 <h2 data-en="Tailscale: keep one HTTPS address" id="tailscale-title">Tailscale：保留一个固定 HTTPS 地址</h2><p class="example-note" data-en="Tailscale public forwarding or relay traffic may pass through overseas nodes. Direct access from mainland China can be slow or time out; private peer-to-peer routes differ from public Funnel access.">Tailscale 公网转发或中继链路可能经过境外节点，中国大陆直连可能较慢或超时；私有组网直连与公网 Funnel 的访问路径不同。</p>
 <p class="panel-intro" data-en="No server, domain purchase or invitation required. Install the official client on the work computer and connect it to the gateway.">无需自建服务器、购买域名或邀请码。在工作电脑安装官方客户端，再从网关接入。</p>
 <p class="example-note" data-en="Install and sign in to Tailscale on the gateway computer, then grant the initial Serve or Funnel authorization.">在网关电脑安装并登录官方 Tailscale，首次使用按提示完成 Serve / Funnel 授权。</p>
-<p class="actions"><a class="button" data-en="View stable source" href="https://github.com/try2love/codex-mobile-bridge/tree/v2.2.4">查看正式版源码</a></p>
+<p class="actions"><a class="button" data-en="View stable source" href="https://github.com/try2love/codex-mobile-bridge/tree/v2.2.5">查看正式版源码</a></p>
 <figure class="network-map"><div class="map-flow">
 <div class="map-node"><span class="map-index">1</span><strong data-en="Phone / browser">手机／浏览器</strong><small data-en="https://device.tailnet.ts.net">https://设备名.网络名.ts.net</small></div>
 <span class="map-arrow" aria-hidden="true">→</span>
@@ -454,7 +454,7 @@
 </table>
 </div>
 <p class="callout" data-en="The phone URL is optional. For a domain, point DNS to the server public IP and configure HTTPS. Leave it blank to use the public IP from the SSH server address (or alias HostName); saving fills in https://public-IP. The server still needs a reverse proxy and a trusted certificate whose Subject Alternative Name includes that IP. SSH alone is not enough. ">“手机访问地址”可留空。使用域名时，需要自行解析到服务器公网 IP 并配置 HTTPS；留空时，从 SSH 服务器地址（或别名的 HostName）中的公网 IP 自动填入 https://公网IP。服务器仍需配置反向代理，以及 Subject Alternative Name 包含该 IP 的受信任证书；仅有 SSH 不能直接访问。</p>
-<p class="example-note"><a href="https://github.com/try2love/codex-mobile-bridge/blob/v2.2.4/docs/server-ssh.md" data-en="Read the public IP HTTPS requirements ↗">查看公网 IP HTTPS 的准备条件 ↗</a></p>
+<p class="example-note"><a href="https://github.com/try2love/codex-mobile-bridge/blob/v2.2.5/docs/server-ssh.md" data-en="Read the public IP HTTPS requirements ↗">查看公网 IP HTTPS 的准备条件 ↗</a></p>
 <article class="guide-step" id="server-inspect">
 <div class="step-head">
 <span class="step-number">01</span>
@@ -951,7 +951,7 @@ sudo systemctl reload nginx</code>
 <p data-en="Preserve the public Host including any custom port, Origin, Cookie, X-CSRF-Token, X-CMB-Device, and the original path and query. For WebSockets, forward the upgrade request and Sec-WebSocket-Protocol. Disable caching and response buffering. Allow streaming, long requests and the file sizes you need.">转发原始公开 Host（含非标准端口）、Origin、Cookie、X-CSRF-Token 和 X-CMB-Device，保留原始路径与查询参数。WebSocket 还需转发升级请求和 Sec-WebSocket-Protocol。关闭代理缓存和响应缓冲，允许长连接、流式回复和所需的文件大小。</p>
 <p data-en="Select Check fixed entry in the App. It makes a credential-free HTTPS probe, validates the certificate and current gateway instance, and never follows redirects. Then test sign-in, chat and files over phone mobile data; QR sign-in is issued only when the address reaches the current gateway.">在 App 点击“检测固定入口”：它用无凭据 HTTPS 请求核验证书与当前网关实例，不跟随重定向。再用手机蜂窝网络测试登录、聊天和文件；只有地址指向当前网关时才签发扫码登录。</p>
 <p data-en="For a proxy on a NAS or another server, open the advanced location settings and select NAS or another device. Enter the computer address it can reach and add the proxy’s actual source IP to Trusted proxies under the gateway’s IP access settings.">反代在另一台 NAS 或服务器上时，选择「高级 → 目标所在位置 → NAS 或另一台设备」，填写它能访问的电脑地址，在「登录与设备 → IP 访问管理 → 可信代理」中添加实际代理来源 IP。</p>
-<a data-en="Read the complete existing-tunnel guide ↗" href="https://github.com/try2love/codex-mobile-bridge/blob/v2.2.4/docs/external-tunnel.md">阅读完整的已有穿透说明 ↗</a>
+<a data-en="Read the complete existing-tunnel guide ↗" href="https://github.com/try2love/codex-mobile-bridge/blob/v2.2.5/docs/external-tunnel.md">阅读完整的已有穿透说明 ↗</a>
 </div></article>
 </section>
 <section class="setup-panel" id="nas" data-setup-panel="nas" aria-labelledby="nas-title">

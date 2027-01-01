@@ -5,7 +5,10 @@ function fixture(host,reply='copied'){
   const events={},writes=[],notices=[],timers=[];
   class Element{
     constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.attributes={};this.className='';this.disabled=false;this.textContent='';this.classList={add:name=>{this.className+=' '+name;}};}
-    append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}}
+    get firstChild(){return this.children[0];}
+    get lastChild(){return this.children.at(-1);}
+    append(...nodes){for(const node of nodes){if(typeof node==='string'){this.textContent+=node;continue;}node.parent=this;this.children.push(node);}}
+    prepend(node){node.parent=this;this.children.unshift(node);}
     replaceChildren(...nodes){this.children=[];this.append(...nodes);}
     setAttribute(key,value){this.attributes[key]=value;}
     addEventListener(){} showModal(){this.open=true;}close(){this.open=false;}
@@ -14,7 +17,7 @@ function fixture(host,reply='copied'){
   const body=new Element('body'),nodes=new Map();
   const get=id=>{if(!nodes.has(id)){const node=new Element('button');node.textContent='复制';const html=read('web/index.html'),match=html.match(new RegExp('id="'+id+'" class="([^"]+)"'));node.className=match?.[1]||'';nodes.set(id,node);}return nodes.get(id);};
   const document={body,createElement:tag=>new Element(tag),addEventListener(name,fn){(events[name]||=[]).push(fn);},removeEventListener(name,fn){events[name]=(events[name]||[]).filter(value=>value!==fn);},dispatchEvent(event){for(const fn of events[event.type]||[])fn(event);}};
-  const c={document,navigator:{},prompt:(command,text)=>{writes.push({command,text});return reply;},setTimeout:fn=>timers.push(fn),clearTimeout(){},CustomEvent:class{constructor(type,init){this.type=type;this.detail=init.detail;}},BridgeI18n:{t:x=>x,source:()=>null,language:()=> 'zh'},get,$:get,t:x=>x,toast:x=>notices.push(x)};
+  const c={document,navigator:{},BridgeUIIcons:{create:()=>new Element('svg')},requestAnimationFrame:fn=>fn(),prompt:(command,text)=>{writes.push({command,text});return reply;},setTimeout:fn=>timers.push(fn),clearTimeout(){},CustomEvent:class{constructor(type,init){this.type=type;this.detail=init.detail;}},BridgeI18n:{t:x=>x,source:()=>null,language:()=> 'zh'},get,$:get,t:x=>x,toast:x=>notices.push(x)};
   c.window=c;c.top=c;vm.createContext(c);vm.runInContext(read('web/features/chat/message-actions.js'),c);
   document.addEventListener('bridge-message-error',e=>notices.push(e.detail));
   vm.runInContext(read('tests/fixtures/mobile-clipboard-v215.js').replace('__BRIDGE_CLIPBOARD_TOKEN__',host+'-synthetic-token'),c);
@@ -54,10 +57,10 @@ for(const host of ['ios','android']){
   test(host+': file/folder path copies keep async target request and existing native bridge',async()=>{
     for(const kind of ['file','directory']){
       const f=fixture(host);vm.runInContext(read('web/features/workspace/file-actions.js'),f.c);
-      const session={},requests=[],workbench={current:session,url:(s,action,p)=>'/'+action+'?path='+p,request:async url=>{requests.push(url);return {absolutePath:'D:\sample_project\file.txt'};},notify:message=>f.notices.push(message)};
+      const session={},requests=[],workbench={current:session,fileName:()=>new f.Element('strong'),fileIcon:()=>new f.Element('svg'),url:(s,action,p)=>'/'+action+'?path='+p,request:async url=>{requests.push(url);return {absolutePath:'D:\\sample_project\\file.txt'};},notify:message=>f.notices.push(message)};
       f.c.BridgeFileActions.menu(workbench,session,{name:'file.txt',path:'file.txt',kind});
       const copy=f.body.children[0].children.find(node=>node.tag==='button');await f.click(copy);
-      assert.equal(f.writes.at(-1).text,'D:\sample_project\file.txt');assert.deepEqual(requests,['/info?path=file.txt']);assert.deepEqual(f.notices,['已复制']);
+      assert.equal(f.writes.at(-1).text,'D:\\sample_project\\file.txt');assert.deepEqual(requests,['/info?path=file.txt']);assert.deepEqual(f.notices,['已复制']);
     }
   });
   test(host+': DSH title action copies exact native Session ID',async()=>{

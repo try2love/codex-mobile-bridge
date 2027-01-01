@@ -1985,7 +1985,9 @@ test('client directory shows phone scope and CLI-only access with the home summa
   await expect(header.locator('h2')).toHaveText('工作 · Codex');
   await expect(header.locator('[data-client-tab]')).toHaveText(['Accounts & API','Quota & alerts']);
   await page.locator('[data-client-tab="quota"]').click();
-  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveCount(5);
+  const reminders=page.locator('#accounts-content .account-reminder:visible');
+  await expect(reminders).toHaveCount(6);
+  await expect(reminders.getByRole('checkbox')).toHaveCount(6);
   await expect(page.locator('#codex-home')).toBeHidden();
   await expect(header.getByRole('button', {name:'App & paths'})).toHaveCount(0);
   await expect(page.locator('#quota-continue-setting')).toBeHidden();

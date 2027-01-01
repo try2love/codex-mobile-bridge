@@ -2,6 +2,7 @@
 (() => {
   const providers={codex:'Codex',claude:'Claude',deepseek:'DeepSeek',zcode:'ZCode',antigravity:'Antigravity'};
   const pending=new Map(),catalog=new Map();
+  let resumeOnline=false,resumeTimer=null,attempt=null,delay=2000,revision=0;
   let historyOnly=false,serial=0,selected=null,listing,hot=null,composerWritable;
   const reads=new Map();
   const cold=globalThis.document?.documentElement?.hasAttribute?.('data-bridge-offline')===true;
@@ -9,7 +10,8 @@
     if(hot)return hot(action,fields);
     return new Promise((resolve,reject)=>{
       const id=String(++serial),message={id,action,...fields};
-      const timer=setTimeout(()=>{pending.delete(id);reject(Error('Offline reader unavailable'));},10000);
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error('Offline reader unavailable'));},action==='reconnect'?20000:10000);
+      if(action==='reconnect'&&attempt)attempt.id=id;
       pending.set(id,{resolve,reject,timer,patch:action==='session'&&fields.mode==='body'&&fields.fileIndex!==undefined});
       try{
         if(window.OfflineChatHost?.postMessage)window.OfflineChatHost.postMessage(JSON.stringify(message));
@@ -32,6 +34,10 @@
     return listing||=(host('list').then(result=>{
       historyOnly=cold&&result.historyOnly===true;
       composerWritable=historyOnly?false:result.composerWritable;
+      if(cold){
+        resumeOnline=!historyOnly&&result.resumeOnline===true;
+        scheduleResume();
+      }
       if(historyOnly)document.documentElement.setAttribute('data-history-only','');
       if(cold){
         if(result.nativeTheme)window.BridgeNativeTheme=result.nativeTheme;
@@ -183,6 +189,7 @@
   }
   async function session(item,mode,params){
     if(mode==='recent'){
+      invalidateResume();
       const payload=await firstPage(item.archiveId);
       if(payload.id!==item.archiveId)throw Error('Offline session mismatch');
       const meta={id:item.id,title:payload.title||item.title,host:item.host,provider:item.provider,cwd:item.cwd||'',status:'idle',connected:false,readOnly:true,
@@ -328,16 +335,80 @@
     const release=()=>URL.revokeObjectURL(url);
     if(!window.BridgeImageViewer?.openOffline(target,{url,name,release}))release();
   }
-  function back(){
-    if(window.OfflineChatReader.backToList?.())return true;
-    void host('close').catch(()=>{});return true;
+  let closing=false;
+  async function closeReader(){
+    if(closing)return;
+    closing=true;
+    invalidateResume();
+    clearTimeout(resumeTimer);
+    try{
+      if(cold&&!historyOnly)await window.BridgeOfflineComposer?.settleLocalWrites?.();
+      await host('close').catch(()=>{});
+    }catch{
+      window.toast?.('离线草稿保存失败');
+    }finally{closing=false;scheduleResume();}
   }
-  function reconnect(){
-    if(historyOnly)return Promise.resolve();
-    const anchor=window.OfflineChatReader.capture?.();
-    return host('reconnect',selected?{sessionId:selected,...(anchor?{anchor}:{})}:{}).catch(error=>{
-      document.dispatchEvent(new CustomEvent('bridge-offline-error',{detail:error.message}));
+  function back(){
+    if(!window.OfflineChatReader.backToList?.())void closeReader();
+    return true;
+  }
+  // Only a bound, readable native archive can opt in. A silent route failure
+  // may never change the OS network state. Keep one foreground probe in flight.
+  function scheduleResume(){
+    clearTimeout(resumeTimer);
+    if(!resumeOnline||closing||attempt||document.hidden)return;
+    resumeTimer=setTimeout(recover,delay);
+  }
+  function invalidateResume(){revision++;}
+  if(cold){
+    for(const event of ['input','pointerdown','keydown','scroll','compositionstart'])
+      document.addEventListener?.(event,invalidateResume,true);
+    document.addEventListener?.('visibilitychange',()=>{
+      invalidateResume();delay=2000;scheduleResume();
     });
+  }
+  function current(ticket){
+    return ticket===attempt&&!closing&&!document.hidden&&ticket.revision===revision&&
+      ticket.session===selected&&(!ticket.automatic||resumeOnline);
+  }
+  // Native hosts check this again after both account and session proofs.
+  function resumeAllowed(id){
+    return !!attempt&&attempt.id===id&&pending.has(id)&&current(attempt);
+  }
+  function recover(){
+    if(resumeOnline&&!document.hidden&&!attempt)return reconnect(true);
+  }
+  async function reconnect(automatic=false){
+    if(historyOnly||closing)return;
+    if(attempt){
+      if(!automatic&&attempt.automatic)attempt.manual=true;
+      return;
+    }
+    if(hot){
+      try{await hot('reconnect',{});}
+      catch(error){document.dispatchEvent(new CustomEvent('bridge-offline-error',{detail:error.message}));}
+      return;
+    }
+    if(document.hidden||automatic&&!resumeOnline)return;
+    clearTimeout(resumeTimer);
+    const ticket=attempt={revision,session:selected,automatic};
+    try{
+      if(automatic&&document.activeElement?.matches?.('input,textarea,[contenteditable="true"]'))return;
+      await window.BridgeOfflineComposer?.settleLocalWrites?.();
+      if(!current(ticket))return;
+      const anchor=window.OfflineChatReader.capture?.();
+      await host('reconnect',selected?{sessionId:selected,...(anchor?{anchor}:{})}:{});
+    }catch(error){
+      if(!automatic&&current(ticket)){
+        document.dispatchEvent(new CustomEvent('bridge-offline-error',{detail:error.message}));
+        window.toast?.(ticket.id?'暂时无法连接，请检查网络后重试。':'离线草稿保存失败');
+      }
+    }finally{
+      attempt=null;
+      if(ticket.manual&&!document.hidden&&!closing&&ticket.session===selected)return reconnect();
+      delay=automatic&&ticket.revision===revision&&ticket.id?Math.min(30000,delay*2):2000;
+      scheduleResume();
+    }
   }
   function screen(readonly){
     const dataset=globalThis.document?.documentElement?.dataset;if(!dataset)return;
@@ -346,10 +417,11 @@
   }
   function leaveSession(){
     if(hot)document.dispatchEvent(new Event('bridge-offline-leave'));
+    invalidateResume();
     selected=null;reads.clear();
     void list(true).catch(()=>{});
   }
-  window.OfflineChatReader={receive,request,openArchive,get historyOnly(){return historyOnly;},projectPage,back,reconnect,raster,leaveSession,openAttachment,
+  window.OfflineChatReader={receive,request,openArchive,get historyOnly(){return historyOnly;},projectPage,back,close:closeReader,reconnect,recover,resumeAllowed,raster,leaveSession,openAttachment,
     composer(action,fields){
       if(historyOnly){
         if(action==='composerRead')return Promise.resolve({revision:0,value:null});

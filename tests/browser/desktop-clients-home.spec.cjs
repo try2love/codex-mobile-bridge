@@ -1232,7 +1232,9 @@ test('client settings switch panes without rebuilding editors, changing modes or
   await page.keyboard.press('ArrowRight');
   await expect(tabs.nth(2)).toBeFocused();
   await expect(page.locator('#quota-continue-setting')).toBeVisible();
-  await expect(page.locator('#accounts-content .account-reminder:visible')).toHaveCount(5);
+  const reminders=page.locator('#accounts-content .account-reminder:visible');
+  await expect(reminders).toHaveCount(6);
+  await expect(reminders.getByRole('checkbox')).toHaveCount(6);
   await expect(page.getByText('Fixture SSH',{exact:true})).toBeHidden();
   await page.screenshot({path:info.outputPath('codex-quota.png')});
   await select('program');

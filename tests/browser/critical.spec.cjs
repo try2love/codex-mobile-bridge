@@ -26,10 +26,10 @@ test('chat file icons respect resolved files and keep download and image actions
     const root=document.createElement('div');host.append(root);
     const files=['test.APK','details.png','report.md'].map((name,index)=>({id:String(index+1).repeat(64),name,reference:'/fixture/'+name,image:index===1}));
     window.fileLookups=[];
-    BridgeFileActions.register(host,{current:{},size:String,request:async url=>{
+    BridgeFileActions.register(host,Object.assign(Object.create(Workbench.prototype),{current:{},size:String,request:async url=>{
       fileLookups.push(url);
       return {kind:'file',name:files[0].name,path:files[0].reference,size:42,clickDownloadMiB:10};
-    }});
+    }}));
     renderMarkdown(root,'[下载安卓 Test](/fixture/test.APK)\n\n[查看新版设备详情](/fixture/details.png)\n\n[报告](/fixture/report.md)\n\n[网站](https://example.com/test.apk) [其他](/unknown/test.png)',files,file=>'/api/sessions/11111111-1111-4111-8111-111111111111/files/'+file.id);
   });
   const links=page.locator('#file-links a');
@@ -104,7 +104,42 @@ test('approval language switch preserves answers and drafts without requests',as
   expect(result.passed).toBe(11);
 });
 
-test('select choices retain focus without a residual outline in every host',async({browser,baseURL})=>{
+test('appearance steppers ignore vertical swipes and file limits save on one line',async({page,browserName},info)=>{
+  await ready(page,'session-menu');
+  await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
+  const size=page.locator('#appearance-font'),more=size.locator('button').last(),value=size.getByRole('spinbutton');
+  await size.evaluate(node=>node.scrollIntoView({block:'center'}));
+  const initial=await value.getAttribute('aria-valuenow');
+  if(browserName==='chromium'){
+    const cdp=await page.context().newCDPSession(page);
+    const b=await more.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:y-108}]});
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    await cdp.detach();
+  }
+  await expect(value).toHaveAttribute('aria-valuenow',initial);
+  await more.click();
+  await expect(page.locator('html')).toHaveCSS('--message-size',Number(initial)+1+'px');
+  await expect(page.locator('#appearance-dialog .type-sample, #mobile-binding-status')).toHaveCount(0);
+  const row=page.locator('.transfer-limit');
+  await expect(row).toBeVisible();
+  expect(await row.evaluate(node=>{
+    const [input,save]=Array.from(node.children,n=>n.getBoundingClientRect());
+    return input.right<save.left&&Math.abs(input.top-save.top)<1&&node.scrollWidth<=node.clientWidth;
+  })).toBe(true);
+  await value.press('Home');
+  await expect(size.locator('button').first()).toBeDisabled();
+  await value.press('End');
+  await expect(more).toBeDisabled();
+  await expect(size.getByRole('spinbutton')).toHaveAttribute('aria-valuenow',await size.getAttribute('data-max'));
+  await value.press('ArrowLeft');
+  await expect(more).toBeEnabled();
+  expect(await page.locator('#appearance-dialog').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
+  await page.screenshot({path:info.outputPath('stepper.png')});
+});
+
+test('select choices retain keyboard focus without a residual touch fill in every host',async({browser,baseURL})=>{
   const results=[];
   for(const [host,userAgent] of [['browser',undefined],['ios','BridgeMobile/1.0-iOS'],['android','BridgeMobile/1.0-Android'],['harmony','BridgeMobile/1.0-HarmonyOS']]){
     const context=await browser.newContext({viewport:{width:390,height:844},hasTouch:true,...(userAgent?{userAgent}:{})});
@@ -114,23 +149,43 @@ test('select choices retain focus without a residual outline in every host',asyn
       await ready(page,'session-menu');await page.waitForFunction(()=>document.querySelectorAll('#sessions .session').length>0);
       await page.evaluate(native=>document.documentElement.classList.toggle('bridge-mobile',native),host!=='browser');
       expect(await page.evaluate(()=>BridgeHost.kind())).toBe(host);
-      const select=page.locator('#list-mode');await select.focus();await page.keyboard.press('ArrowDown');
+      const select=page.locator('#list-mode');
+      const background=node=>getComputedStyle(node).backgroundColor;
+      const resting=await select.evaluate(background);
+      await select.focus();await page.keyboard.press('ArrowDown');
       await select.selectOption('project');await expect(select).toBeFocused();
       const keyboard=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
-      expect(keyboard.outline,host+' keyboard outline').toBe('none');expect(keyboard.shadow).toBe('none');
-      await select.tap();await page.keyboard.press('Escape');await select.selectOption('recent');await expect(select).toBeFocused();
+      expect(keyboard.outline,host+' keyboard outline').toBe('solid');expect(keyboard.shadow).toBe('none');
+      expect(await select.evaluate(background)).toBe(resting);
+      const refocus=async node=>{node.blur();await new Promise(resolve=>setTimeout(resolve,40));node.focus();};
+      await select.tap();await select.selectOption('recent');await expect(select).toBeFocused();
+      await select.evaluate(refocus);
+      expect(await select.evaluate(background),host+' filter after touch').toBe(resting);
       const touch=await select.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow,value:node.value}));
       expect(touch.outline,host+' touch outline').toBe('none');expect(touch.shadow).toBe('none');
       await page.keyboard.press('Tab');expect(await select.evaluate(node=>document.activeElement===node)).toBe(false);
+      await page.evaluate(()=>{
+        const sort=document.createElement('select');sort.className='wb-file-sort';sort.id='touch-sort';
+        sort.append(new Option('Name','name'),new Option('Size','size'));
+        sort.style.cssText='position:fixed;top:20px;left:10px;z-index:10000';document.body.append(sort);
+      });
+      const sort=page.locator('#touch-sort'),idle=await sort.evaluate(background);
+      await sort.tap();await sort.selectOption('size');
+      await sort.evaluate(refocus);
+      expect(await sort.evaluate(background),host+' sort after touch').toBe(idle);
+      await sort.evaluate(node=>node.remove());
       await page.evaluate(()=>document.getElementById('appearance-dialog').showModal());
       for(const id of ['appearance-theme','appearance-density','appearance-list-density']){
         const control=page.locator('#'+id);await control.focus();await page.keyboard.press('ArrowDown');
-        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('none');await expect(control).toBeFocused();
+        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle),host+' '+id).toBe('solid');await expect(control).toBeFocused();
+        const idle=await control.evaluate(background);await control.tap();await control.evaluate(refocus);
+        expect(await control.evaluate(background)).toBe(idle);
+        expect(await control.evaluate(node=>getComputedStyle(node).outlineStyle)).toBe('none');
       }
       await page.keyboard.press('Escape');
       const picker=page.locator('.client-picker');await picker.focus();await page.keyboard.press('Enter');
       await expect(page.locator('.client-picker-dialog')).toBeVisible();await page.locator('.client-picker-options [data-client-id="codex"]').press('Enter');
-      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('none');
+      await expect(picker).toBeFocused();expect(await picker.evaluate(node=>getComputedStyle(node).outlineStyle),host+' custom client picker').toBe('solid');
       await page.keyboard.press('Enter');await page.keyboard.press('Escape');await expect(picker).toBeFocused();
       await page.evaluate(()=>{
         document.getElementById('chat').hidden=false;document.getElementById('welcome').hidden=true;document.getElementById('app').classList.add('chat-open');
@@ -142,7 +197,7 @@ test('select choices retain focus without a residual outline in every host',asyn
       await expect(page.locator('.composer-submit-menu[open]')).toBeVisible();await page.keyboard.press('Escape');await expect(caret).toBeFocused();
       await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await expect(caret).toBeFocused();
       const custom=await caret.evaluate(node=>({outline:getComputedStyle(node).outlineStyle,shadow:getComputedStyle(node).boxShadow}));
-      expect(custom.outline,host+' custom follow-up picker').toBe('none');expect(custom.shadow).toBe('none');
+      expect(custom.outline,host+' custom follow-up picker').toBe('solid');expect(custom.shadow).toBe('none');
       expect(await page.locator('#message').inputValue()).toBe('Synthetic unsent draft');
       results.push({host,keyboard,touch,custom});
     }finally{await context.close();}
@@ -169,7 +224,7 @@ test('reading density controls both chat-list modes and preserves their visible 
       await page.screenshot({path:test.info().outputPath('density-'+width+'-'+density+'.png')});
       if(width===390&&density==='compact'){
         const appearance=await page.evaluate(()=>JSON.parse(localStorage.getItem('bridge-appearance')));
-        await page.evaluate(async()=>{const font=document.getElementById('appearance-list-font');font.value=28;font.oninput();await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
+        await page.evaluate(async()=>{document.querySelector('#appearance-list-font output').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);});
         await page.screenshot({path:test.info().outputPath('list-font-28-390.png')});
         await page.evaluate(async appearance=>{localStorage.setItem('bridge-appearance',JSON.stringify(appearance));document.dispatchEvent(new CustomEvent('bridge-appearance-restored',{detail:appearance}));await new Promise(requestAnimationFrame);},appearance);
       }
@@ -309,7 +364,8 @@ test('Git history remains available after an oversized changes list and loads ol
     body.querySelector('.wb-history-list button:last-child').click(); await wait(() => historyRequests.length === 2);
     await wait(() => body.querySelector('.wb-history-list')?.textContent.includes('加载更早的提交'));
     const nextLimit = new URL(historyRequests[1], location.href).searchParams.get('limit');
-    body.querySelector('.wb-git-modes button:first-child').click(); await wait(() => statusRequests === 1);
+    body.querySelector('.wb-git-modes button:first-child').click();
+    await wait(() => statusRequests === 1 && !!body.querySelector('.wb-status.error'));
     const navigationVisible = !!body.querySelector('.wb-git-modes') && body.querySelectorAll('.wb-git-modes button').length === 3;
     const changeErrorVisible = !!body.querySelector('.wb-status.error');
     body.querySelector('.wb-git-modes button:nth-child(2)').click(); await wait(() => historyRequests.length === 3);
@@ -668,7 +724,7 @@ test('answering one pending card leaves the other independently answerable', asy
       return {beforeSnapshot, afterSnapshot, sent};
     } finally {
       api = originalApi;currentId = originalId;currentHost = originalHost;
-      cards.forEach(card => submittedRequestIds.delete(card.id));renderApprovals([]);
+      renderApprovals([]);
     }
   });
   expect(result.beforeSnapshot).toEqual({count: 2, secondEnabled: true});
@@ -705,7 +761,7 @@ test('skipping one async question preserves other drafts and never submits them'
       return {afterSkip,sent};
     }finally{
       api=originalApi;currentId=originalId;currentHost=originalHost;
-      cards.forEach(card=>submittedRequestIds.delete(card.id));renderApprovals([]);
+      renderApprovals([]);
     }
   });
   expect(result.afterSkip).toEqual({drafts:['retain same card','retain other card'],sameNodes:true,count:1});
@@ -909,6 +965,27 @@ for(const provider of ['Codex','Claude','DSH']){
   expect(await page.evaluate(()=>window.__startupTest.errors)).toEqual([]);
  });
 }
+
+test('SSH report prioritizes failures and exposes only verified counts',async({page},info)=>{
+  await ready(page);await page.setViewportSize({width:320,height:650});
+  const local={host:'local',phase:'discovery',status:'ok',counts:{visible:32,cli:12,desktop:20,archived:4,ide:0,other:0},privatePath:'/secret'};
+  let hosts=[local,{host:'remote-1',status:'unavailable',phase:'store',reason:'store_read_failed',alias:'secret'}];
+  await page.route('**/api/sessions/diagnostics',route=>route.fulfill({json:{hosts}}));
+  await page.evaluate(()=>{BridgeI18n.setLanguage('zh');document.querySelector('#open-session-diagnostics').click();});
+  const dialog=page.locator('#session-diagnostics-dialog'),rows=dialog.locator('.diagnostic-host');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('历史读取失败');
+  await expect(rows.first()).toHaveAttribute('open','');
+  await expect(dialog).not.toContainText('secret');
+  await rows.last().locator('summary').click();
+  await expect(rows.last().locator('dd').first()).toHaveText('32');
+  expect(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1)).toBe(true);
+  await page.screenshot({path:info.outputPath('ssh.png')});
+  hosts=[local];
+  await dialog.locator('#session-diagnostics-refresh').click();
+  await expect(rows).toHaveCount(1);
+  await expect(dialog.locator('[role=status]')).toHaveText('可用电脑 1 台');
+});
 
 test('SSH retry lives in accounts and preserves other controls',async({page},testInfo)=>{
   await ready(page);

@@ -1298,19 +1298,23 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if !network.available { readerSawUnavailable = true }
             else if readerSawUnavailable && offlineForeground {
                 readerSawUnavailable = false
-                reader.evaluateJavaScript("window.OfflineChatReader?.reconnect()")
+                reader.evaluateJavaScript("window.OfflineChatReader?.recover()")
             }
         }
-        let signature = network.interfaces.joined(separator: "|")
-        guard signature != channelSignature else { return }
-        channelSignature = signature
+        // Rejoining Wi-Fi can reuse the same interface after its gateway
+        // or reachability changed. Ignore metadata-only path callbacks.
+        guard networkEpoch != channelSignature else { return }
+        channelSignature = networkEpoch
         channelWiFi = network.available && (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-        if web == nil { checkComputers() } else { checkChannels(failure: false, reason: "network") }
+        if entryRecovery != nil {
+            entryRecovery?.cancel(); entryRecovery = nil; channelTicket += 1
+            if network.available { recoverFailedEntry() } else { offlineList(origin, automatic: true) }
+        } else if web == nil { checkComputers() } else { checkChannels(failure: false, reason: network.available ? "network" : "offline") }
     }
     private func channelRecord(_ address: String) -> [String: Any]? {
         defaults.dictionary(forKey: "channels:" + address)
     }
-    private var lastChannelProbe: (key: String, time: TimeInterval)?
+    private var lastChannelProbe: (key: [String], time: TimeInterval)?
     private func clearChannels(_ address: String) {
         uu.remove(channelRecord(address)?["deviceId"] as? String ?? UURemote.device(cookieName(address)))
         defaults.removeObject(forKey:preferenceKey("disabled-channels",address));defaults.removeObject(forKey:preferenceKey("channel-mode",address))
@@ -1468,12 +1472,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !(NSDictionary(dictionary:updated).isEqual(to:channelRecord(active) ?? [:])) else{return}
             defaults.set(updated,forKey:"channels:"+active);paintAddresses(active)
             computerTitles[active]?.setTitle(computerName(active),for:.normal)
-            if active==origin {web?.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)}
+            if active==origin {web?.evaluateJavaScript("window.BridgeMobileChannels?.bound();window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)}
         }
     }
     private var channelJobs=[UUID:Task<Void,Never>]()
     private func cancelChannelJobs(){inspectionGeneration=nil;channelJobs.values.forEach{$0.cancel()};channelJobs.removeAll()}
-    private func sweep(_ address:String,_ d:[String:Any],targets:[String],current:@escaping ()->Bool,
+    private func sweep(_ address:String,_ d:[String:Any],targets:[String],compare:Bool=false,current:@escaping ()->Bool,
                        sample:@escaping (String,Int?,Bool)->Void,exhausted:@escaping ()->Void,finished:@escaping ()->Void={}){
         guard let id=d["deviceId"] as? String,let root=DeviceBinding.load(GatewayChannels.vault(id)) else{exhausted();finished();return}
         let job=UUID()
@@ -1488,13 +1492,17 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 let first=ms != nil && !any
                 if first {any=true;self.refreshRoutes(address,d,via:url,root:root)}
                 let rule=(d["race"] as? [String:Any])?["select"] as? String ?? "firstVerified"
-                sample(url,ms,first && rule=="firstVerified")
+                sample(url,ms,(first || (compare && ms != nil)) && rule=="firstVerified")
             }
             if current() && !any {exhausted()}
         }
     }
     @discardableResult private func checkChannels(failure:Bool,forced:String?=nil,inspect:Bool=false,reason:String="signal")->Bool{
-        guard channelRecord(origin) != nil,let web else{return false}
+        guard !cloudView,channelRecord(origin) != nil,let web else{return false}
+        if reason=="network" || reason=="offline" {
+            channelTicket+=1;lastChannelProbe=nil;rollbackPeer()
+            if reason=="offline" {return true}
+        }
         if forced != nil || inspect {return raceChannels(failure:failure,forced:forced,inspect:inspect)}
         if pageReady {web.evaluateJavaScript("window.BridgeChannelLink?.check('\(reason)')",completionHandler:nil)}
         else if failure,defaults.string(forKey:preferenceKey("channel-mode",origin)) != "manual" {
@@ -1506,21 +1514,27 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func channelCommand(_ cmd:String)->String? {
         guard let d=channelRecord(origin),let page=web else{return nil}
         let address=origin,key=preferenceKey("channel-mode",address)
-        if ["mode:auto","mode:manual"].contains(cmd){channelTicket+=1;defaults.set(String(cmd.dropFirst(5)),forKey:key);return channelMenu()}
+        if ["mode:auto","mode:manual"].contains(cmd){channelTicket+=1;lastChannelProbe=nil;rollbackPeer();defaults.set(String(cmd.dropFirst(5)),forKey:key);return channelMenu()}
         if cmd.hasPrefix("verify:"),let id=Int(cmd.dropFirst(7)),id>0 {
-            func valid()->Bool {web===page && origin==address && UIApplication.shared.applicationState == .active}
-            func result(_ ok:Bool){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ok))",completionHandler:nil)}
-            sweep(address,d,targets:[address],current:valid,sample:{_,ms,_ in if ms != nil{result(true)}},exhausted:{result(false)})
+            let document=offlineDocument
+            func valid()->Bool {web===page && document==offlineDocument && origin==address && UIApplication.shared.applicationState == .active}
+            func result(_ ms:Int?){page.evaluateJavaScript("window.BridgeChannelLink?.result(\(id),\(ms != nil),\(ms ?? -1))",completionHandler:nil)}
+            sweep(address,d,targets:[address],current:valid,sample:{_,ms,_ in if let ms{result(ms)}},exhausted:{result(nil)})
             return "started"
         }
         if cmd.hasPrefix("traffic:"),let ms=Int(cmd.dropFirst(8)),(0...120000).contains(ms),let id=d["deviceId"] as? String {
             routeTraffic[address]=ProcessInfo.processInfo.systemUptime;routeTimes[id,default:[:]][address]=ms;return "ok"
         }
         if cmd=="unreachable"{channelUnavailable();return "ok"}
-        if cmd.hasPrefix("prefer:") || cmd.hasPrefix("outage:") || cmd.hasPrefix("retry:"){
+        let prefer=cmd.hasPrefix("prefer:"),adaptive=cmd.hasPrefix("adaptive:")
+        if prefer || adaptive || cmd.hasPrefix("outage:") || cmd.hasPrefix("retry:"){
             if defaults.string(forKey:key) != "manual",cmd.utf8.count<32768,let split=cmd.firstIndex(of:":"),
                let urls=(try? JSONSerialization.jsonObject(with:Data(cmd[cmd.index(after:split)...].utf8))) as? [String] {
-                _ = raceChannels(failure:!cmd.hasPrefix("prefer:"),allowed:urls,notifyFailure:cmd.hasPrefix("outage:"))
+                let fromLAN=DirectGatewayProtocol.lan(address)
+                let targets=urls.filter{$0 != address && (DirectGatewayProtocol.lan($0) ? channelWiFi : fromLAN && !prefer)}
+                if !adaptive || (fromLAN && channelWiFi){
+                    _ = raceChannels(failure:!prefer && !adaptive,allowed:targets,notifyFailure:cmd.hasPrefix("outage:"))
+                }
             }
             return "ok"
         }
@@ -1538,13 +1552,27 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         if let forced,!targets.contains(forced){return false}
         if inspect,inspectionGeneration==generation{return true}
         if inspect{inspectionGeneration=generation}
-        let now=ProcessInfo.processInfo.systemUptime,key=address+"|"+String(channelWiFi)
+        let now=ProcessInfo.processInfo.systemUptime
+        let key=[address,String(channelWiFi),String(offlineDocument)] + targets
         if !inspect,!notifyFailure,forced==nil,let last=lastChannelProbe,last.key==key,now-last.time<3 {return true}
         if !inspect {lastChannelProbe=(key,now);channelTicket+=1}
-        let ticket=channelTicket,screen=generation
-        func current()->Bool { channelTicket==ticket && generation==screen && web===view && saved.contains(address) && UIApplication.shared.applicationState == .active }
-        sweep(address,d,targets:forced.map{[$0]} ?? targets,current:current,sample:{url,ms,select in
+        let ticket=channelTicket,screen=generation,document=offlineDocument
+        let compare = !failure && allowed != nil
+        var chosen=false
+        func current()->Bool { channelTicket==ticket && generation==screen && document==offlineDocument && web===view && saved.contains(address) && UIApplication.shared.applicationState == .active }
+        sweep(address,d,targets:forced.map{[$0]} ?? targets,compare:compare,current:current,sample:{url,ms,select in
             view.evaluateJavaScript("window.dispatchEvent(new Event('bridge-channel-sample'))",completionHandler:nil)
+            if compare{
+                guard let encoded=try? JSONEncoder().encode(url) else{return}
+                let script="window.BridgeChannelLink?.sample(\(String(decoding:encoded,as:UTF8.self)),\(ms ?? -1))"
+                view.evaluateJavaScript(script){value,_ in
+                    guard !chosen,select,value as? Bool==true,current(),self.channelWiFi,
+                          let requested=view.url ?? self.requestedRoute else{return}
+                    chosen=true
+                    self.moveChannel(address,d,to:url,requested:requested,view:view,failure:false,current:current)
+                }
+                return
+            }
             guard !inspect,select else{return}
             if url==address,self.pageReady {view.evaluateJavaScript("window.BridgeChannelLink?.check()",completionHandler:nil)}
             if url != address,let requested=view.url ?? self.requestedRoute {self.moveChannel(address,d,to:url,requested:requested,view:view,failure:failure,current:current)}
@@ -1582,6 +1610,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.cancelChannelJobs();self.showConnectionError(status:nil)
         }
         connectionDeadline=deadline;DispatchQueue.main.asyncAfter(deadline:.now()+10,execute:deadline)
+        if targets.contains(address), url.absoluteString == address + "/" {
+            let revision = bindingRevision
+            watchSavedArchive(address, deadline: deadline) { [weak self] in
+                guard let self else { return false }
+                return self.web == nil && self.bindingRevision == revision && self.requestedRoute == url &&
+                    self.channelEnabled(address) && self.entryProgress === container
+            }
+        }
         render()
         sweep(address,d,targets:targets,current:current,sample:{next,ms,select in
             progress[next]=ms.map{"\($0) ms"} ?? "○";render()
@@ -1630,7 +1666,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             if (gatewayIdentity(next) != nil && gatewayIdentity(next) != id) ||
                 (retained != nil && retained?.name != root.name) || before.count>1 ||
                 before.contains(where:{!known.contains($0.value)}) || source.map({!known.contains($0.value)})==true {
-                if view==nil,addresses(address).contains(address) {connect(requested,address:address)}
+                if view==nil,!failure,addresses(address).contains(address) {connect(requested,address:address)}
                 routeNotice(MobileStrings.text("此地址的登录绑定已变化，请重新验证"));return
             }
             // Keep the previous login and lifetime on rollback, including when
@@ -1752,6 +1788,58 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private var requestedRoute: URL?
     private var connectionError: UIView?
     private var connectionDeadline: DispatchWorkItem?
+    private var retryEntryWhenActive = false
+    private var entryRecovery: DispatchWorkItem?
+    private func recoverFailedEntry() {
+        guard connectionError != nil, !pageReady, knownConnection(origin), entryRecovery == nil else { return }
+        retryEntryWhenActive = true
+        guard UIApplication.shared.applicationState == .active else { return }
+        retryEntryWhenActive = false
+        let address = origin, screen = generation
+        guard !cloudView, let view = web, let d = channelRecord(address),
+              let requested = requestedRoute, GatewayURL.same(requested, address),
+              requested.fragment?.hasPrefix("pair=") != true, arrivingVia == nil, webNetworkHint != false,
+              requested.query?.contains("login=password") != true, addresses(address).contains(address),
+              defaults.string(forKey: preferenceKey("channel-mode", address)) != "manual" else {
+            offlineList(address, automatic: true)
+            return
+        }
+        let targets = addresses(address).filter {
+            $0 != address && (DirectGatewayProtocol.lan($0) ? channelWiFi : DirectGatewayProtocol.lan(address))
+        }
+        guard !targets.isEmpty else { offlineList(address, automatic: true); return }
+        channelTicket += 1
+        let ticket = channelTicket, document = offlineDocument
+        func current() -> Bool {
+            generation == screen && web === view && ticket == channelTicket && origin == address &&
+                document == offlineDocument && connectionError != nil && !pageReady && offlineReader == nil &&
+                defaults.string(forKey: preferenceKey("channel-mode", address)) != "manual" &&
+                UIApplication.shared.applicationState == .active
+        }
+        func fallback() {
+            guard current() else { return }
+            entryRecovery?.cancel()
+            entryRecovery = nil
+            channelTicket += 1
+            offlineList(address, automatic: true)
+        }
+        // A successful challenge can still fail cookie or binding validation.
+        // Bound that stage too, including a host that never calls back.
+        let deadline = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == screen, self.channelTicket == ticket else { return }
+            self.entryRecovery = nil
+            self.channelTicket += 1
+            self.offlineList(address, automatic: true)
+        }
+        entryRecovery = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: deadline)
+        sweep(address, d, targets: targets, current: current, sample: { next, _, selected in
+            guard selected, current() else { return }
+            guard let move = self.moveChannel(address, d, to: next, requested: requested,
+                                              view: nil, failure: true, current: current) else { fallback(); return }
+            Task { @MainActor in await move.value; fallback() }
+        }, exhausted: fallback)
+    }
     private var pendingStorage: String?
     private lazy var uu = UURemote(defaults)
     private var uuAvailability = "checking"
@@ -2088,10 +2176,19 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             UIAction(title: MobileStrings.text("手机设置"), image: UIImage(systemName: "gearshape")) { [weak self] _ in self?.settings() }
         ])
     }
+    private func updateGatewayMenu(_ state: String) {
+        let available = state == "closed"
+        gatewayMenu.isHidden = state == "immersive"
+        gatewayMenu.isEnabled = available
+        gatewayMenu.isUserInteractionEnabled = available
+        gatewayMenu.accessibilityElementsHidden = !available
+        gatewayMenu.isAccessibilityElement = available
+        gatewayMenu.alpha = available ? 1 : 0.35
+    }
     private func navigation(home: Bool) {
         navigationController?.setNavigationBarHidden(!home, animated: false)
+        updateGatewayMenu("closed")
         gatewayMenu.isHidden = home
-        gatewayMenu.isEnabled = true
         title = ""; navigationItem.largeTitleDisplayMode = .never
         let logo = UIImageView(image: UIImage(named: "AppIcon60x60@2x.png")); logo.contentMode = .scaleAspectFit
         logo.widthAnchor.constraint(equalToConstant: 30).isActive = true; logo.heightAnchor.constraint(equalToConstant: 30).isActive = true; logo.layer.cornerRadius = 7; logo.clipsToBounds = true
@@ -2101,7 +2198,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let inbox = UIBarButtonItem(image: UIImage(systemName: "bell"), style: .plain, target: self, action: #selector(self.inbox)); inbox.accessibilityLabel = MobileStrings.text("通知")
         navigationItem.rightBarButtonItems = [settings, inbox]
     }
-    private func clear() { replyReader.stop(); DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
+    private func clear() { entryRecovery?.cancel(); entryRecovery = nil; retryEntryWhenActive = false; replyReader.stop(); DirectGatewayProtocol.close(directBase); directBase = nil; if cloudView { downloads.pause() };pendingRecentConnection=nil;recentDocumentFailed=false;recentAuthenticated=false;cloudPendingFragment=nil;webNetworkHint=nil;cancelOfflineAuthorization();dropOfflineReader();resetOfflineDocument();pendingEntry=nil;routeTraffic.removeAll();uu.scope = ""; uuAvailability = "checking"; hideEntryProgress();pageReady=false;rollbackPeer();for child in Array(peerViews.keys){child.stopLoading();webViewDidClose(child)};cancelChannelJobs();connectionDeadline?.cancel(); connectionDeadline = nil; updateSystemBars(reset: true); connectionError = nil; pendingStorage = nil; nativeMainNavigation = nil; routeDiscovery?.cancel(); routeDiscovery = nil; cancelSync(); finishUpload(nil); if let folder = mediaUploadDirectory { try? FileManager.default.removeItem(at: folder); mediaUploadDirectory = nil }; stopComputerChecks(); computerStates.removeAll();addressLists.removeAll();computerTitles.removeAll();arrivingVia=nil;deferredRoute=nil; computerNotifications.removeAll(); gatewayMenuTop?.isActive = false; gatewayMenuTop = nil; generation += 1; web?.configuration.userContentController.removeScriptMessageHandler(forName: "liveTask"); web?.stopLoading(); web?.navigationDelegate = nil; web?.uiDelegate = nil; web = nil; for v in page.arrangedSubviews where v !== subtitle { page.removeArrangedSubview(v); v.removeFromSuperview() } }
     @objc func home() {
         cloudRevision += 1; cloudRefreshing = false; cloudRows = nil; cloudPage = nil
         if cloudView || cloudOpening { defaults.set(["home": true], forKey: lastCloudKey); retireCloud(); origin = "" }
@@ -2499,7 +2596,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         nativeMainNavigation = request.url.map { (web, generation, $0.absoluteString, .other) }
         web.load(request)
     }
-    private func recoverConnection() { if cloudView { return }; if !checkChannels(failure: true) { recoverLegacy() } }
+    private func recoverConnection() { if cloudView || connectionError != nil && channelRecord(origin) != nil { return }; if !checkChannels(failure: true) { recoverLegacy() } }
     private func recoverLegacy() {
         guard !routeAttempted, UIApplication.shared.applicationState == .active, let requested = requestedRoute,
               let descriptor = defaults.dictionary(forKey: "connection:" + origin) as? [String: String] else { return }
@@ -2560,9 +2657,26 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             }
         } else { finish() }
     }
+    // Both route selection and a pending document can stall while the network stays up.
+    private func watchSavedArchive(_ address: String, deadline: DispatchWorkItem, pending: @escaping () -> Bool) {
+        let ticket = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, ticket == self.generation, self.connectionDeadline === deadline, self.offlineForeground,
+                  self.connectionError == nil, self.saved.contains(address), self.origin == address, pending() else { return }
+            self.loadOffline({ archive -> Bool in
+                guard let account = try archive.account(address: address), account.status == "valid", !account.locked else { return false }
+                return try archive.hasContent(account)
+            }) { readable in
+                guard readable, ticket == self.generation, self.connectionDeadline === deadline, self.connectionError == nil,
+                      self.origin == address, self.saved.contains(address), self.presentedViewController == nil, pending() else { return }
+                deadline.perform()
+            }
+        }
+    }
     private func connect(_ url: URL, address: String, cloud: CloudConnection? = nil, userInitiated: Bool = false) {
         if cloud == nil, CloudConnection.isArchiveOrigin(address) || cloudArchives[address] != nil { openSaved(address, userInitiated: userInitiated); return }
         if cloud == nil,saved.contains(address),!channelEnabled(address){openComputer(address,url,userInitiated:userInitiated);return}
+        let savedHome = cloud == nil && saved.contains(address) && url.absoluteString == address + "/"
         let pendingRecent = userInitiated ? recentComputerIdentity(address) : pendingRecentConnection
         routeAttempted = false; requestedRoute = url; cloudEntrySelection = nil
         let scripts: WebScripts
@@ -2608,6 +2722,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.connectionDeadline = nil; web.stopLoading(); self.showConnectionError(status: nil); self.recoverConnection()
         }
         connectionDeadline = deadline; DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: deadline)
+        if savedHome {
+            watchSavedArchive(address, deadline: deadline) { [weak self, weak web] in
+                guard let self, let web else { return false }
+                return self.web === web && !self.pageReady && self.requestedRoute == url
+            }
+        }
         web.scrollView.pinchGestureRecognizer?.isEnabled = false
     }
     @objc private func refresh() { routeAttempted = false; if !cloudView,documentAddress != origin,let uri=web?.url,GatewayURL.same(uri,documentAddress),let next=URL(string:origin+uri.absoluteString.dropFirst(documentAddress.count)){connect(next,address:origin);return};if let web { nativeMainNavigation = web.url.map { (web, generation, $0.absoluteString, .reload) }; web.reload() } }
@@ -2667,6 +2787,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard webView === web, connectionError == nil, let url = webView.url, GatewayURL.same(url, documentAddress) else { return }
+        updateGatewayMenu("closed")
         channelTicket+=1;rollbackPeer()
         connectionDeadline?.cancel(); connectionDeadline = nil; hideEntryProgress();subtitle.isHidden = true
         syncWebTheme()
@@ -2697,10 +2818,14 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             subtitle.isHidden = false
             subtitle.text = MobileStrings.text("连接失败，请检查电脑和地址后刷新")
         }
-        showConnectionError(status: nil)
-        recoverConnection()
+        let retryable = failure.domain == NSURLErrorDomain && [
+            NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+            NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet
+        ].contains(failure.code)
+        showConnectionError(status: nil, retryable: retryable)
+        if retryable { recoverConnection() }
     }
-    private func showConnectionError(status: Int?) {
+    private func showConnectionError(status: Int?, retryable: Bool = true) {
         guard connectionError == nil, let route = requestedRoute else { return }
         if pageReady, web != nil {
             notifyWebNetwork(false)
@@ -2724,7 +2849,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }, button(MobileStrings.text("管理这台电脑"),symbol:"slider.horizontal.3"){[weak self] in
             if self?.cloudView == true { self?.cloudDirectory() } else { self?.manageComputer(address) }
         }, button(MobileStrings.text("返回电脑列表"), symbol: "desktopcomputer") { [weak self] in self?.home() }]))
-        if knownConnection(address) { offlineList(address, automatic: true) }
+        if retryable { recoverFailedEntry() }
     }
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         if webView === offlineReader, let id = readerAccount?.id { closeOfflineReader(id) }
@@ -2849,8 +2974,8 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard webView === web, connectionError == nil, UIApplication.shared.applicationState == .active,
                   frame.isMainFrame, let source = frame.request.url, GatewayURL.same(source, documentAddress),
                   let current = webView.url, GatewayURL.same(current, documentAddress),
-                  let state = defaultText, ["open", "closed"].contains(state) else { completionHandler(nil); return }
-            gatewayMenu.isHidden = state == "open"; gatewayMenu.isEnabled = state == "closed"
+                  let state = defaultText, ["open", "closed", "immersive"].contains(state) else { completionHandler(nil); return }
+            updateGatewayMenu(state)
             completionHandler("saved"); return
         }
         if prompt == "codexbridge-channels:" + clipboardToken {
@@ -3111,6 +3236,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             guard !matching.isEmpty else { done(.failure(NSError(domain: "Bridge", code: 401, userInfo: [NSLocalizedDescriptionKey: MobileStrings.text("请先连接并登录电脑网关")]))); return }
             var request = URLRequest(url: target); request.setValue(GatewayURL.httpOrigin(address), forHTTPHeaderField: "Origin"); request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie"); request.setValue(MobileClientIdentity.userAgent, forHTTPHeaderField: "User-Agent")
             if wait != nil { request.timeoutInterval = TimeInterval(seconds + 4) }
+            if offlineReconnect { request.timeoutInterval = 4 }
             if let poll, self.pollCurrent(poll), route == "/api/mobile/events",
                self.backgroundAlerts, self.notificationSourceEnabled(address),
                self.registeredPush?.address != address {
@@ -3334,10 +3460,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         let date = DateFormatter(); date.dateStyle = .short; date.timeStyle = .short
         for event in events.reversed() {
             var items: [UIView] = [self.label(event["title"] as? String ?? MobileStrings.text("任务提醒"), size: 17, weight: .semibold)]
-            if let body = event["body"] as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
+            if let body = (event["quotaDetail"] ?? event["body"]) as? String, !body.isEmpty { items.append(self.label(body, secondary: true)) }
             if let timestamp = event["createdAt"] as? Double { items.append(self.label(date.string(from: Date(timeIntervalSince1970: timestamp)), size: 12, secondary: true)) }
-            if let thread = event["threadId"] as? String, !thread.isEmpty, let host = event["host"] as? String {
-                items.append(self.button(MobileStrings.text("查看聊天"), symbol: "arrow.up.right") { [weak self, weak sheet] in
+            if let thread = (event["quotaRoute"] ?? event["threadId"]) as? String, !thread.isEmpty, let host = event["host"] as? String {
+                items.append(self.button(MobileStrings.text(event["quotaRoute"] == nil ? "查看聊天" : "查看额度"), symbol: "arrow.up.right") { [weak self, weak sheet] in
                     sheet?.dismiss(animated: true) { self?.openNotification(address, thread: thread, host: host) }
                 })
             }
@@ -3386,8 +3512,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             DispatchQueue.main.async { apply(allowed) }
         }
     }
-    @objc private func active() { resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
-    @objc private func inactive() { replyReader.stop(); cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
+    @objc private func active() {
+        if retryEntryWhenActive { recoverFailedEntry() }
+        resumeOfflineReader(); pushOfflineState(foreground: true); if let entry=pendingEntry,entry.interrupted,web==nil,UIApplication.shared.applicationState == .active {openComputer(entry.address,entry.url,userInitiated:false)};watchChannels(); computerNotifications.values.forEach { $0.alpha = 0.5 }; cancelSync(); checkComputers(); foregroundBaselines.removeAll();sync(); showPendingAppUpdate() }
+    @objc private func inactive() {
+        if entryRecovery != nil { retryEntryWhenActive = true; entryRecovery?.cancel(); entryRecovery = nil }
+        replyReader.stop(); cloudNetworkRecovery?.cancel(); cloudNetworkRecovery = nil; offlineWiFi = false;pushOfflineState(foreground: false);pendingEntry?.interrupted=true;rollbackPeer();cancelChannelJobs();lastChannelProbe=nil;channelSignature="";channelTicket += 1; channelMonitor?.cancel(); channelMonitor = nil;channelCatalogTimer?.invalidate();channelCatalogTimer=nil; routeDiscovery?.cancel(); routeDiscovery = nil; routeAttempted = false; computerNotifications.values.forEach { $0.alpha = 0.5 }; pauseInbox(); downloads.pause(); stopComputerChecks() }
     private func pauseInbox() {
         // A cloud grant has a snapshot endpoint and a change stream, but no
         // long poll. Keep only a verified, already open stream while finishing.
@@ -3703,11 +3833,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     private func catchUpEvents(_ events: [[String: Any]], returning: Bool) -> (events: [[String: Any]], extra: Int) {
         var seen = Set<[String]>()
         let latest = events.reversed().filter { event in
-            let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", event["threadId"] as? String ?? ""]
+            let key = [event["provider"] as? String ?? "", event["host"] as? String ?? "local", (event["quotaRoute"] ?? event["threadId"]) as? String ?? ""]
             return seen.insert(key).inserted && event["unread"] as? Bool != false && (event["ageMs"] as? Int ?? 0) < 3_600_000
         }
         func needsAction(_ event: [String: Any]) -> Bool {
-            !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
+            event["quotaRoute"] == nil && !["completion", "lowQuota", "quotaReset"].contains(event["kind"] as? String ?? "")
         }
         let waiting = latest.filter(needsAction)
         if returning {
@@ -3726,7 +3856,10 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
     }
     private func inboxNotice(_ event: [String: Any], address: String, stream: String, catchingUp: Bool, extra: Int = 0) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
-        if catchingUp {
+        if let title = event["alertTitle"] as? String, let body = event["alertBody"] as? String, event["quotaRoute"] != nil {
+            content.title = title
+            content.body = body
+        } else if catchingUp {
             // Only the separate, opted-in title is safe here. The body can contain an answer.
             let title = (event["sessionTitle"] as? String ?? "").prefix(120).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
             content.title = title.isEmpty ? MobileStrings.text("任务提醒") : title
@@ -3744,7 +3877,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }
         content.sound = .default
         NotificationSource.apply(content, provider: event["provider"] as? String, host: event["host"] as? String)
-        content.userInfo = ["origin": address, "thread": event["threadId"] as? String ?? "", "host": event["host"] as? String ?? "local", "sequence": event["sequence"] as? Int ?? 0]
+        content.userInfo = ["origin": address, "thread": (event["quotaRoute"] ?? event["threadId"]) as? String ?? "", "host": event["host"] as? String ?? "local", "sequence": event["sequence"] as? Int ?? 0]
         let identifier = (channelRecord(address)?["deviceId"] as? String ?? address) + ":" + stream + ":" + (event["id"] as? String ?? String(event["sequence"] as? Int ?? 0))
         return UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     }
@@ -3994,7 +4127,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         }) { (account: OfflineArchive.Account?) in
             guard self.generation == ticket, self.connectionError != nil, self.knownConnection(address) else { return }
             if let account {
-                if !automatic || !account.locked { self.offlineBrowse(account, address: address) }
+                if !automatic || (account.status == "valid" && !account.locked) { self.offlineBrowse(account, address: address) }
             } else if !automatic { self.info(MobileStrings.text("此电脑暂无离线缓存")) }
         }
     }
@@ -4220,6 +4353,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                                     }
                                 }
                                 result["historyOnly"] = address == nil
+                                result["resumeOnline"] = address != nil && displayCloud == nil && account.status == "valid"
                                 if address == nil { result["composerWritable"] = false }
                                 result["appearance"] = bound ?? (try? offlineArchive.appearance(account))
                                 result["nativeTheme"] = nativeTheme
@@ -4288,6 +4422,22 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
             self.readerReconnecting = false
             self.replyOfflineReader(reader, id: requestId, result: ["error": "offline-unavailable"])
         }
+        let resume = { [weak self, weak reader] (url: URL) in
+            guard let self, let reader, self.offlineReader === reader else { fail(); return }
+            reader.callAsyncJavaScript("return window.OfflineChatReader?.resumeAllowed(id)",
+                arguments: ["id": requestId], in: nil, in: .page) { [weak self, weak reader] result in
+                guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
+                      self.readerAddress == address, self.knownConnection(address), self.presentedViewController == nil,
+                      (try? result.get()) as? Bool == true else { fail(); return }
+                if let cloud = self.cloudConnection, cloud.archiveOrigin == address {
+                    if target == nil { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
+                    else {
+                        self.connect(cloud.entry, address: address, cloud: cloud)
+                        self.cloudPendingFragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
+                    }
+                } else { self.openComputer(address, url) }
+            }
+        }
         let reject = { [weak self] (auth: [String: Any]) in
             guard let self else { return }
             self.markOfflineStatus(address, self.rejectedOfflineStatus(auth))
@@ -4305,19 +4455,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 } else { fail() }
                 return
             }
-            guard let (url, proof) = target else {
-                if let cloud = self.cloudConnection, cloud.archiveOrigin == address { self.openCloud(cloud.profile, cloud.binding, cloud.name) }
-                else { self.openComputer(address, root) }; return
-            }
+            guard let (url, proof) = target else { resume(root); return }
             self.fetch(address: address, route: proof, offlineReconnect: true) { [weak self, weak reader] result in
                 guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
                       case .success(let page) = result else { fail(); return }
                 if page["authenticated"] as? Bool == false { reject(page); return }
                 guard page["index"] is [[String: Any]] else { fail(); return }
-                if let cloud = self.cloudConnection, cloud.archiveOrigin == address {
-                    self.connect(cloud.entry, address: address, cloud: cloud)
-                    self.cloudPendingFragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedFragment
-                } else { self.openComputer(address, url) }
+                resume(url)
             }
         }
     }
@@ -5486,6 +5630,7 @@ enum MobileStrings {
         "登录已失效，请重新连接电脑": "Sign-in expired. Reconnect to the computer.",
         "请使用配套电脑 Preview，并检查连接": "Use the matching desktop Preview and check the connection",
         "查看聊天": "View chat",
+        "查看额度": "View quota",
         "请在系统设置中允许通知。": "Allow notifications in system settings.",
         "实时活动需要 iOS 16.2 或更新版本。": "Live Activities require iOS 16.2 or later.",
         "请先打开要跟踪的聊天，再选择灵动岛显示。": "Open a chat first, then choose to show it in Dynamic Island.",

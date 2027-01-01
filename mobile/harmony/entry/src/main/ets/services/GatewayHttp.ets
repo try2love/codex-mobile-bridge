@@ -28,7 +28,8 @@ export class GatewayHttp {
       throw new Error('无效网关请求');
     }
     const revision = this.revision;
-    const local = await DirectTransport.route(base, cookie, verifier);
+    const route = await DirectTransport.route(base, cookie, verifier);
+    const local = route.base;
     if (revision !== this.revision) { throw new Error('已取消连接'); }
     const chunks: Uint8Array[] = []; let bytes = 0, overflow = false, failed = false;
     let client: rcp.Session | undefined = undefined;
@@ -49,7 +50,7 @@ export class GatewayHttp {
         'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Accept-Encoding': 'identity'
       };
       if (cookie.startsWith('cloud:')) { headers['X-CMB-Cloud-View'] = CloudScope.header(base, cookie); }
-      else { headers['Cookie'] = cookie; }
+      else if (route.cookie) { headers['Cookie'] = route.cookie; }
       for (const key of Object.keys(extra)) {
         if (!['Range', 'If-Range', 'X-CSRF-Token'].includes(key) || /[\r\n]/.test(extra[key])) { throw new Error('无效请求头'); }
         headers[key] = extra[key];

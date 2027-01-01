@@ -17,3 +17,5 @@
 /bridge/clients/deepseek/host.mjs text eol=lf
 /bridge/clients/deepseek/plugin/index.mjs text eol=lf
 /bridge/clients/deepseek/plugin/cordis.patch.yml text eol=lf
+# The native menu contract checks adjacent Swift lines on Windows too.
+/mobile/ios/BridgePreview/App.swift text eol=lf

@@ -9,6 +9,38 @@ const {QuotaDisplay:Q,AccountQuotaIndicator}=require('../web/features/accounts/q
 const windows=[{kind:'primary',remainingPercent:70,windowDurationMins:300,resetsAt:2000000000},{kind:'secondary',remainingPercent:0,windowDurationMins:10080}];
 const quota=(key='a',percent=70)=>({visible:true,accountKey:key,updatedAt:100,limits:[{id:'codex',windows:[{...windows[0],remainingPercent:percent},windows[1]]}]});
 const flatten=node=>[node,...node.children.flatMap(flatten)];
+test('API balance distinguishes wallets, zero key budget, unknown and no limit',()=>{
+  const root=new Node('div');
+  function draw(balance){
+    Q.summary(root,{balance});
+    return flatten(root).map(n=>n.textContent||'').join(' ');
+  }
+  let text=draw({status:'ready',provider:'deepseek',wallets:[
+    {currency:'CNY',remaining:'128.6000',toppedUp:'108.60',granted:'20.00'},
+    {currency:'USD',remaining:'0.001000'}]});
+  assert.match(text,/账户余额 · CNY.*¥ 128.60.*充值余额.*108.60.*赠送余额.*20.00.*账户余额 · USD.*\$ 0.001/);
+  assert.equal(flatten(root).filter(n=>n.tag==='details').length,1);
+  text=draw({provider:'openrouter',budget:{remaining:'0',limit:'12',reset:'monthly'},walletError:'permission'});
+  assert.match(text,/密钥剩余预算.*\$ 0.*预算上限.*12.*每月重置.*无权/);
+  assert.equal(flatten(root).find(n=>n.tag==='progress').value,0);
+  assert.doesNotMatch(draw({budget:{unlimited:true}}),/\$|余额|¥/);
+  assert.match(draw({status:'stale',wallets:[{currency:'USD',remaining:'1'}],updatedAt:1}),/保留上次结果.*额度更新于/);
+  assert.match(draw({status:'unsupported',provider:'openai'}),/查看官方账单/);
+  assert.doesNotMatch(draw({status:'unsupported'}),/查看官方账单|\$|¥/);
+});
+test('only supported gateways advertise on-demand API quota and no amounts enter indicator cache',async()=>{
+  const input={loginType:'api',visible:false};
+  const indicator=new AccountQuotaIndicator({context:()=>({key:'api'}),visible:()=>true,read:async()=>input});
+  await indicator.refresh();assert.equal(indicator.root.hidden,true);
+  Object.assign(input,{apiBalance:true,wallets:[{}]});
+  await indicator.refresh(true);assert.equal(indicator.root.hidden,false);
+  assert.deepEqual(indicator.value,{visible:true,apiBalance:true});
+});
+test('quota shortcuts require usable values and preserve zero balances',()=>{
+  assert.equal(Q.hasReadings([{}],{groups:[{name:'empty'}]}),false);
+  assert.equal(Q.hasReadings([],{groups:[{windows:[{remainingPercent:0}]}]}),true);
+  assert.equal(Q.hasReadings([],{items:[{val:0}]}),true);
+});
 test('wallet displays trim redundant decimal places without rounding money or losing a zero balance',()=>{
   for(const [value,expected] of [['12.30000000','12.30'],['1020.000000','1020.00'],['3.00100000','3.001'],
     ['-0.000001000','-0.000001'],['12345678901234567890.123456789000','12345678901234567890.123456789'],

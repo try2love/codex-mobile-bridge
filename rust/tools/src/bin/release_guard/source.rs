@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{fs::File, path::Path, process::Command};
-pub const VERSION: &str = "2.2.4";
+pub const VERSION: &str = "2.2.5";
 pub const DESKTOP: &str = ".github/workflows/desktop.yml";
 pub const WINDOWS: &str = "package (windows-latest, x64)";
 pub fn sha(s: &str, n: usize) -> bool {

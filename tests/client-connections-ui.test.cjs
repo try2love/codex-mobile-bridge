@@ -119,6 +119,20 @@ test('Antigravity management edits only the selected source session without clai
   assert.equal(ui.calls.some(body=>body.action==='accounts'),false);
 });
 
+test('Antigravity runtime actions follow the selected installation even without history',async()=>{
+  const ui=fixture(),client={id:'antigravity',name:'Antigravity',enabled:true,installed:true,capabilities:{management:true}};
+  ui.panel.clients=[client];let connected=false;
+  ui.setHandler(async body=>{
+    if(body.action==='antigravity-runtime'){connected=body.operation==='start';return {connected};}
+    return {enabled:true,runtimes:[{id:'ide',connected}],surfaces:[{id:'ide',name:'IDE',connected,sessions:[]}]};
+  });
+  await ui.panel.manageClient(client);await new Promise(setImmediate);
+  const root=ui.pages.get('antigravity').querySelector('[data-antigravity-management]');
+  const start=root.querySelectorAll('button').find(n=>n.textContent==='启动 IDE');
+  assert.equal(start.disabled,false);await start.onclick();
+  assert.equal(start.textContent,'退出 IDE');
+  assert.deepEqual(ui.calls.filter(v=>v.action==='antigravity-runtime'),[{action:'antigravity-runtime',surface:'ide',operation:'start'}]);
+});
 test('Antigravity management failures block stale configuration until an explicit reload',async()=>{
   const ui=fixture(),client={id:'antigravity',name:'Antigravity',capabilities:{management:true}};ui.panel.clients=[client];
   ui.setHandler(async()=>{throw Error('配置读取失败');});await ui.panel.manageClient(client);await new Promise(setImmediate);

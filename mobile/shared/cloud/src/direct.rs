@@ -502,6 +502,21 @@ async fn serve(route: Arc<Route>, req: Request<Incoming>) -> Result<Response<Bod
     let scoped = target.strip_prefix(&prefix);
     let relative = path.strip_prefix(&prefix).unwrap_or(path);
     if view && req.method() == Method::GET && !relative.starts_with("/api/") && path != "/cmb-cloud-state" {
+        // A local 200 would disarm the native saved-history fallback before
+        // the first upstream request. Reuse the epoch needed for /api/auth.
+        if scoped == Some("/") && route.upstream.get().is_none() && !route.session.lock().await.is_empty() {
+            if let Err(error) = route.connect().await {
+                use std::io::ErrorKind;
+                if error.chain().any(|cause| {
+                    cause.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout)
+                        || cause.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(e.kind(),
+                            ErrorKind::ConnectionRefused | ErrorKind::NetworkUnreachable
+                            | ErrorKind::HostUnreachable | ErrorKind::TimedOut))
+                }) {
+                    return Ok(failure(503, "Gateway unavailable"));
+                }
+            }
+        }
         return Ok(if scoped.is_some() && relative == "/mobile-channel" {
             bytes(200, "text/html", Bytes::from_static(b"<!doctype html><title>Bridge</title>"))
         } else if scoped.is_some() && relative.starts_with('/') {

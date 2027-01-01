@@ -20,4 +20,4 @@ Status: implemented
 
 背景点击遵循既有关闭生命周期；内部空白、拖动、滚动和从内部按下到外部释放均保持对话框打开。新增监听器及一个共享脚本略微增加渲染层范围。自动事件流测试覆盖手势与禁用情况；浏览器和原生 WebView 中的实际呈现仍需单独视觉检查。
 
-手机端[原生菜单模态可见性](../bug-fix/2026-10-22-mobile-native-menu-modal-visibility.md)独立跟随最终 `dialog[open]` 状态，隐藏宿主覆盖层，直到全部对话框关闭。
+手机端[原生菜单模态可见性](../bug-fix/2026-10-22-mobile-native-menu-modal-visibility.md)独立跟随最终 `dialog[open]` 状态，暂停原生菜单交互，直到全部对话框关闭。

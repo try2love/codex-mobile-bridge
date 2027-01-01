@@ -9,7 +9,7 @@
 .ds-review-list{gap:4px}
 .ds-review-point{display:grid;gap:4px;width:100%;min-height:44px;padding:10px 12px;border:0;border-radius:12px;background:var(--raised);text-align:start;color:inherit}
 .ds-review-point>span,.ds-undo-target{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;white-space:normal;font-size:14px;line-height:1.5}
-.ds-review-point:hover{background:var(--line)}
+@media(hover:hover){.ds-review-point:hover{background:var(--line)}}
 .ds-undo-target{margin:0;padding-inline:12px;border-inline-start:3px solid var(--line)}
 .picker .ds-undo :is(p,label){margin:0;font-size:14px}
 .ds-undo .notification-option{min-height:44px}

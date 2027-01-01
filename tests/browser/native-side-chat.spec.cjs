@@ -20,5 +20,7 @@ test('native attached chats use standard identity, navigation and lifecycle',asy
  await expect(page.locator('.wb-side-chat-row')).toHaveCount(2);
  await expect(page.locator('.wb-side-chat-row').first()).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
- await testInfo.attach('native-side-directory',{body:await page.screenshot(),contentType:'image/png'});
+ await expect(page.locator('.wb-side-actions')).toBeInViewport();
+ await expect(page.getByRole('button',{name:'新建临时侧聊'})).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath('side.png')});
 });

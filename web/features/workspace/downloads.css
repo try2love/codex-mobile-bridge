@@ -3,7 +3,7 @@
 .download-head{display:flex;align-items:center;padding:3px 7px;background:var(--surface,#fff);border-bottom:1px solid var(--line)}
 .download-summary{min-width:0;flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;text-align:left;font-weight:600;cursor:grab;touch-action:none}
 .download-panel button{border:0;background:transparent;color:inherit;font:inherit;border-radius:8px;min-height:36px;padding:6px 10px}
-.download-panel button:hover{background:var(--soft,#e9eee5)}
+@media(hover:hover){.download-panel button:hover{background:var(--soft,#e9eee5)}}
 .download-panel button:focus-visible{outline:2px solid var(--accent,#4664ed);outline-offset:-2px}
 .download-toggle{font-size:18px!important;min-width:36px;flex:none}
 .download-details{padding:13px 16px 11px}

@@ -35,7 +35,7 @@ test('production subscription, sync transport and API resume after a cancelled n
   let finishBody;f.respond(f.requests[0],new Promise(resolve=>finishBody=resolve));await tick();
   f.window.dispatchEvent(new Event('beforeunload'));
   assert.equal(f.requests[0].options.signal.aborted,true);assert.equal(f.sockets[0].closed,true);
-  await f.frame();assert.equal(f.requests.length,1,'the body is still owned by one reader');
+  await f.frame();await tick();assert.equal(f.requests.length,2,'the obsolete body cannot hold a surviving reader');
   finishBody(f.page(1));await tick();
   assert.deepEqual(f.painted,[0],'the cancelled body cannot update the page after recovery');
   assert.equal(f.requests.length,2,'resume preserves a pending refresh while the old read settles');
@@ -46,9 +46,24 @@ test('production subscription, sync transport and API resume after a cancelled n
 test('rapid route changes keep one read active and eventually render the newest revision',async()=>{
   const f=fixture();await f.open();f.sockets[0].push();await tick();
   for(let i=0;i<5;i++)f.window.dispatchEvent(new Event('bridge-channel-changed'));
-  await tick();assert.equal(f.requests.length,1);
+  await tick();assert.equal(f.requests.length,2);
+  assert.equal(f.requests[0].options.signal.aborted,true);
   f.respond(f.requests[0],f.page(1));await tick();assert.equal(f.requests.length,2);
-  f.respond(f.requests[1],f.page(2));await tick();assert.deepEqual(f.painted,[0,1,2]);f.close();
+  f.respond(f.requests[1],f.page(2));await tick();assert.deepEqual(f.painted,[0,2]);f.close();
+});
+
+test('an ignored abort after HTTP 200 cannot hold a fresh route or deliver stale authentication',async()=>{
+  const f=fixture();await f.open();f.sockets[0].push();await tick();
+  let finish;f.respond(f.requests[0],new Promise(resolve=>finish=resolve),401);await tick();
+  const write=f.window.apiForTest('/api/sessions/fixture/respond',{requestId:'q'});
+  for(let i=0;i<5;i++)f.window.dispatchEvent(new Event('bridge-channel-changed'));
+  await tick();
+  assert.equal(f.requests.length,3);
+  assert.equal(f.requests[1].options.signal,undefined);
+  f.respond(f.requests[2],f.page(2));await tick();assert.deepEqual(f.painted,[0,2]);
+  finish({authStatus:'revoked'});await tick();assert.equal(f.chat.active(),true);
+  f.respond(f.requests[1],{status:'accepted'});assert.equal((await write).status,'accepted');
+  assert.equal(f.requests.length,3);f.close();
 });
 
 test('actual pagehide cannot be undone by native foreground or channel success',async()=>{
@@ -153,7 +168,10 @@ test('a pending body times out, releases its reader and cannot replace the next 
   assert.doesNotMatch(log.summary(),/decoded/);
   const deadline=[...f.timers.values()].find(x=>x.ms===30000);
   assert.ok(deadline);deadline.fn();assert.ok(f.requests[0].options.signal.aborted);
-  finish(f.page(1));await assert.rejects(read,{code:'chat_read_timeout'});
+  let failure;
+  const rejected=read.catch(error=>{failure=error;});
+  await tick();assert.equal(failure?.code,'chat_read_timeout');
+  finish(f.page(1));await rejected;
   assert.match(log.summary(),/timeout recent manual #1/);
   assert.equal(failed,1);assert.deepEqual(f.painted,[0]);
   const retry=f.chat.start();await tick();f.respond(f.requests[1],f.page(2));await retry;
@@ -196,4 +214,69 @@ test('lifecycle cancellation is silent while genuine failures still reach the to
   assert.equal(node.hidden,true);
   f.context.toast(Object.assign(Error('read timed out'),{name:'AbortError',code:'timeout'}));
   assert.equal(node.textContent,'read timed out');assert.equal(node.hidden,false);f.close();
+});
+
+for(const switching of [false,true])test('a path replacement releases only old selected reads, never a new read or a write (switching '+switching+')',async()=>{
+  const f=fixture();f.window.CodexBridgeNativeOffline={};f.window.BridgeChannelLink={switching};
+  const path=networkEpoch=>f.window.dispatchEvent(Object.assign(new Event('codexbridge-native-offline-state'),
+    {detail:{networkEpoch,networkAvailable:true,foreground:true}}));
+  path('a');await f.open();
+  const api=f.window.apiForTest;
+  const stalled=api('/api/sessions/stale/sync',undefined,undefined,undefined,false,'recent');
+  const cancelled=assert.rejects(stalled,{code:'page_read_cancelled'});
+  const write=api('/api/sessions/id/stop',{});path('b');
+  const newer=api('/api/sessions/current/sync',undefined,undefined,undefined,false,'recent');
+  const [old,action,fresh]=f.requests;
+  const recovery=[...f.timers].find(([,x])=>x.ms===450);assert.ok(recovery);
+  f.timers.delete(recovery[0]);recovery[1].fn();await tick();
+  if(switching){
+    assert.equal(old.options.signal.aborted,false);
+    const fallback=[...f.timers].find(([,x])=>x.ms===750);assert.ok(fallback);
+    f.timers.delete(fallback[0]);fallback[1].fn();await tick();
+  }
+  assert.equal(old.options.signal.aborted,true);
+  assert.ok(!action.options.signal?.aborted);
+  assert.equal(fresh.options.signal.aborted,false);
+  f.respond(old,{});f.respond(fresh,{});f.respond(action,{});
+  await cancelled;
+  await Promise.all([newer,write]);
+  assert.equal(f.requests.filter(r=>r.url.endsWith('/stop')).length,1);
+  f.close();
+});
+
+test('file blocks wait for overlapping chat actions but not for a hung request, auth or an idle subscription',async()=>{
+  const f=fixture();await f.open();
+  const gate=f.window.BridgePageLifecycle;
+  const post=(path)=>f.window.apiForTest(path,{});
+  const first=post('/api/sessions/thread/stop'),second=post('/api/desktop-sessions/provider/respond?id=1');
+  let ready=false;
+  const waiting=gate.beforeTransfer().then(()=>{ready=true;});await tick();assert.equal(ready,false);
+  f.respond(f.requests[0],{});await first;assert.equal(ready,false);
+  f.respond(f.requests[1],{});await second;await waiting;assert.equal(ready,true);
+  const read=f.window.apiForTest('/api/desktop-sessions/provider/sync',undefined,undefined,undefined,false,{kind:'session'});
+  const timeout=gate.beforeTransfer();
+  const [key,timer]=[...f.timers].find(([,t])=>t.ms>0&&t.ms<=200);
+  f.timers.delete(key);timer.fn();await timeout;
+  f.respond(f.requests[2],{});await read;
+  const login=f.window.apiForTest('/api/auth');
+  assert.equal(gate.beforeTransfer(),undefined);f.respond(f.requests[3],{});await login;
+  const send=post('/api/desktop-sessions/any/send'),stop=new AbortController();
+  const held=gate.beforeTransfer(stop.signal);stop.abort();await held;
+  assert.ok(!f.requests[4].options.signal?.aborted);
+  f.respond(f.requests[4],{},409);await assert.rejects(send);
+  assert.equal(gate.beforeTransfer(),undefined);
+  f.close();assert.equal(f.timers.size,0);
+});
+
+test('native task stops and side-chat sends have the same bounded priority as chat actions',async()=>{
+  const f=fixture();await f.open();
+  const gate=f.window.BridgePageLifecycle;
+  for(const route of ['zcode/stop-task','antigravity/stop-task','antigravity/create-side-chat']){
+    const sent=f.window.apiForTest('/api/desktop-sessions/'+route+'?host=local',{});
+    const waiting=gate.beforeTransfer();
+    assert.ok(waiting,route);
+    f.respond(f.requests.at(-1),{});await sent;await waiting;
+    assert.equal(gate.beforeTransfer(),undefined);
+  }
+  f.close();assert.equal(f.timers.size,0);
 });

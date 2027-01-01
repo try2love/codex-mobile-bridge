@@ -9,7 +9,7 @@ test('upgrade keeps HTTPS device keys and only confirms original HTTP phones onc
   const {phonePolicy,acceptanceBaselines}=require('../scripts/smoke-published-upgrade.cjs');
   const {pairPhone}=require('../scripts/smoke-phone.cjs');
   for(const [version] of acceptanceBaselines()){
-    const legacy=!['2.2.4-preview.4','2.2.4-preview.5'].includes(version);
+    const legacy=!['2.2.4-preview.4','2.2.4-preview.5','2.2.4'].includes(version);
     const initial=phonePolicy(version,'baseline');
     assert.deepEqual(initial,{legacy,approveOriginal:false});
     const entry=(legacy?'http':'https')+'://192.0.2.1:18278/';
@@ -298,8 +298,8 @@ test('baseline fixture waits for an in-flight production update check before req
   setTimeout(()=>release(new Response('[]')),25);
   assert.equal((await checkFixtureUpdate(ui,{evaluate})).state,'current');await pending;
   assert.equal(requests.length,1,'the concurrent original check cannot count as fixture verification');
-  assert.equal(acceptanceBaselines().length,13);
-  assert.deepEqual(acceptanceBaselines().slice(-5),[['2.2.4-preview.1','preview-224-1'],['2.2.4-preview.2','preview-224-2'],['2.2.4-preview.3','preview-224-3'],['2.2.4-preview.4','preview-224-4'],['2.2.4-preview.5','preview-224-5']]);
+  assert.equal(acceptanceBaselines().length,14);
+  assert.deepEqual(acceptanceBaselines().slice(-6),[['2.2.4-preview.1','preview-224-1'],['2.2.4-preview.2','preview-224-2'],['2.2.4-preview.3','preview-224-3'],['2.2.4-preview.4','preview-224-4'],['2.2.4-preview.5','preview-224-5'],['2.2.4','withdrawn-224']]);
   assert.deepEqual(acceptanceBaselines('previous-preview'),[['2.2.3-preview.3','previous-preview']]);
   assert.deepEqual(acceptanceBaselines('current-preview'),[['2.2.3-preview.4','current-preview']]);
   assert.throws(()=>acceptanceBaselines('unknown'),/baseline scope/);
@@ -311,7 +311,7 @@ test('baseline expectations respect old Linux support and published preview mani
   }
   for(const version of ['2.2.1','2.2.2-preview.1'])assert.deepEqual(baselinePolicy(version,'linux'),{state:'unsupported',includeCandidate:false,previewDiscoveryTested:false});
   for(const version of ['2.2.2-preview.2','2.2.2-preview.3','2.2.2-preview.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true});
-  for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
+  for(const version of ['2.2.3','2.2.4'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false});
   for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy('2.2.3-preview.3',platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   for(const version of ['2.2.3-preview.4','2.2.4-preview.1','2.2.4-preview.2','2.2.4-preview.3','2.2.4-preview.4','2.2.4-preview.5'])for(const platform of ['darwin','win32','linux'])assert.deepEqual(baselinePolicy(version,platform),{state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true});
   assert.throws(()=>baselinePolicy('2.2.2-preview.5','darwin'),/Unknown official baseline/);

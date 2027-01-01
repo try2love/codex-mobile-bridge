@@ -44,6 +44,18 @@ test('viewed diffs are separate by file and offset and disappear with the owning
  }finally{f.close();}
 });
 
+test('automatic re-entry needs readable content and a currently linked, valid account',async()=>{
+ const f=await fixture(),base='https://gateway.example';
+ try{
+  assert.equal(await f.archive.readable(base),null);
+  await f.archive.catalog(f.account,{clearRevision:f.account.revision,sessions:[{id:f.session,title:'Listed'}]});
+  assert.equal((await f.archive.readable(base)).id,f.account.id);
+  assert.equal(await f.archive.readable(base+':9100'),null);
+  await f.archive.status(f.account,'expired');assert.equal(await f.archive.readable(base),null);
+  await f.archive.status(f.account,'revoked');assert.equal(await f.archive.readable(base),null);
+ }finally{f.close();}
+});
+
 test('listed titles survive without a body and never restore cleared turns',async()=>{
  const f=await fixture();
  try{

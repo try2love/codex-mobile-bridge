@@ -1,6 +1,7 @@
 'use strict';
 (() => {
   const t=text=>BridgeI18n.t(text),surfaces=new Set();
+  const densityGap={compact:4,standard:6,relaxed:8};
   const foldingKeys=['processDefault','runningGroupsOpen','expandProcessGroups','runningDetails','completedDetailsOpen'];
   const labels={copy:'复制',quote:'引用',speak:'朗读',edit:'编辑并重新发送',fork:'从这里分支',revert:'撤销',time:'时间',files:'文件',terminal:'终端',git:'Git',sideChat:'侧边聊天',agents:'子智能体'};
   let settings=BridgeAppearance.get(),editor=null;
@@ -13,7 +14,7 @@
     if(wrap){wrap.setAttribute('aria-pressed',String(value));wrap.setAttribute('aria-label',t(value?'取消自动换行':'自动换行'));wrap.title=wrap.getAttribute('aria-label');}
   }
   function applySurface(surface,layout=layoutOf(surface)){
-    const p=ChatPreferences.resolve(settings,layout),gap={compact:4,standard:6,relaxed:8}[p.density];
+    const p=ChatPreferences.resolve(settings,layout),gap=densityGap[p.density];
     // Expanding a real, unloaded turn can fetch its history. Rehearse those
     // changes only in the local sample until the user saves.
     const sample=surface===editor?.preview;
@@ -23,7 +24,7 @@
     }
     surface.dataset.chatLayout=layout;surface.dataset.chatDensity=p.density;surface.dataset.actionStyle=p.actionStyle;
     surface.dataset.workspaceMode=p.workspaceMode;
-    for(const [key,value] of Object.entries({'--message-size':p.fontSize+'px','--message-meta-size':(p.metaSize??p.fontSize)+'px','--code-size':p.codeSize+'px','--message-gap':gap+'px','--message-leading':{compact:1.6,standard:1.8,relaxed:2}[p.density],'--turn-gap':{compact:6,standard:8,relaxed:10}[p.density]+'pt','--bubble-padding':(p.bubblePadding??gap)+'px','--message-icon-size':p.iconSize+'px','--user-actions-align':p.userAlign,'--assistant-actions-align':p.assistantAlign,'--process-max-height':p.processHeight?p.processHeight+'dvh':'none'}))surface.style.setProperty(key,value);
+    for(const [key,value] of Object.entries({'--message-size':p.fontSize+'px','--message-meta-size':(p.metaSize??p.fontSize)+'px','--code-size':p.codeSize+'px','--message-gap':gap+'px','--process-gap':(p.processGap??gap)+'px','--message-leading':{compact:1.6,standard:1.8,relaxed:2}[p.density],'--turn-gap':{compact:6,standard:8,relaxed:10}[p.density]+'pt','--bubble-padding':(p.bubblePadding??gap)+'px','--message-icon-size':p.iconSize+'px','--user-actions-align':p.userAlign,'--assistant-actions-align':p.assistantAlign,'--process-max-height':p.processHeight?p.processHeight+'dvh':'none'}))surface.style.setProperty(key,value);
     p.actionOrder.forEach((id,index)=>{surface.style.setProperty('--action-'+id+'-order',index);surface.style.setProperty('--action-'+id+'-display',p.hiddenActions.includes(id)?'none':id==='time'?'block':'inline-flex');});
     const previous=surface.__chatPreferences;
     surface.__chatPreferences=p;
@@ -129,11 +130,11 @@
     editor.draft={...BridgeAppearance.get(),chatLayouts:editor.draft.chatLayouts};
     BridgeAppearance.preview(editor.draft);applySurface(editor.preview,editor.layout);
     const resolved=ChatPreferences.resolve(editor.draft,editor.layout);
-    for(const row of editor.content.querySelectorAll('[data-slider]')){
-      const key=row.dataset.slider,input=row.querySelector('input[type=range]');
-      if(editor.draft.chatLayouts[editor.layout][key]!==null)continue;
-      input.value=key==='metaSize'?resolved.fontSize:key==='bubblePadding'?{compact:4,standard:6,relaxed:8}[resolved.density]:resolved[key];
-      row.querySelector('output').textContent=input.value+' '+row.dataset.unit;
+    for(const [key,control] of editor.steppers){
+      const inherited=editor.draft.chatLayouts[editor.layout][key]===null;
+      const value=key==='metaSize'?resolved.metaSize??resolved.fontSize:key==='bubblePadding'||key==='processGap'?
+        resolved[key]??densityGap[resolved.density]:resolved[key];
+      control.update(value,inherited);
     }
   }
   function change(key,value){editor.draft.chatLayouts[editor.layout][key]=value;previewChange();}
@@ -145,21 +146,31 @@
     function select(parent,label,key,options){const row=node('label','chat-customization-row'),name=node('span','',label),input=node('select');input.setAttribute('aria-label',t(label));
       for(const [value,text] of options){const option=node('option','',text);option.value=value;input.append(option);}input.value=p[key]??'';
       input.onchange=()=>change(key,input.value===''?null:input.value);row.append(name,input);parent.append(row);return input;}
-    function slider(parent,label,key,min,max,value,unit='px',follow=false){const row=node('label','chat-customization-slider'),name=node('span','',label),output=node('output'),input=node('input');row.dataset.slider=key;row.dataset.unit=unit;input.type='range';input.min=min;input.max=max;input.step=1;input.value=value;input.setAttribute('aria-label',t(label));output.textContent=value+' '+unit;
-      input.oninput=()=>{output.textContent=input.value+' '+unit;change(key,Number(input.value));};row.append(name,output,input);
-      if(follow){const inherited=node('label','chat-customization-follow'),check=node('input');check.type='checkbox';check.checked=p[key]===null;input.disabled=check.checked;
-        check.onchange=()=>{input.disabled=check.checked;change(key,check.checked?null:Number(input.value));};inherited.append(check,node('span','',key==='metaSize'?'跟随正文':'跟随外观设置'));row.append(inherited);}
-      parent.append(row);}
+    editor.steppers=new Map();
+    function stepper(parent,label,key,min,max,value,unit='px',follow=false){
+      const row=node('div','appearance-step');row.dataset.setting=key;row.append(node('span','',label));
+      const control=appearanceStepper(row,label,min,max,unit,next=>change(key,next));
+      editor.steppers.set(key,control);control.update(value,follow&&p[key]===null);
+      if(follow){
+        const inherited=node('label','chat-customization-follow'),check=node('input');
+        check.type='checkbox';check.checked=p[key]===null;
+        check.onchange=()=>change(key,check.checked?null:control.value);
+        inherited.append(check,node('span','',key==='metaSize'?'跟随正文':'跟随外观设置'));
+        row.append(inherited);
+      }
+      parent.append(row);
+    }
     function toggle(parent,label,key){const row=node('label','chat-customization-row'),check=node('input');check.type='checkbox';check.checked=p[key];check.onchange=()=>change(key,check.checked);row.append(node('span','',label),check);parent.append(row);}
     const text=section('文字与间距');
-    slider(text,'正文字号','fontSize',10,32,resolved.fontSize,'px',true);slider(text,'操作与时间字号','metaSize',10,32,p.metaSize??resolved.fontSize,'px',true);slider(text,'代码字号','codeSize',8,28,resolved.codeSize,'px',true);
+    stepper(text,'正文字号','fontSize',10,32,resolved.fontSize,'px',true);stepper(text,'操作与时间字号','metaSize',10,32,p.metaSize??resolved.fontSize,'px',true);stepper(text,'代码字号','codeSize',8,28,resolved.codeSize,'px',true);
     select(text,'阅读间距','density',[['','跟随外观设置'],['compact','紧凑'],['standard','标准'],['relaxed','宽松']]);
-    slider(text,'气泡内边距','bubblePadding',0,24,p.bubblePadding??{compact:4,standard:6,relaxed:8}[resolved.density],'px',true);
-    const actions=section('消息操作');select(actions,'按钮样式','actionStyle',[['icons','图标'],['text','文字'],['both','图标与文字']]);slider(actions,'图标大小','iconSize',14,28,p.iconSize);
+    stepper(text,'气泡内边距','bubblePadding',0,24,p.bubblePadding??densityGap[resolved.density],'px',true);
+    const actions=section('消息操作');select(actions,'按钮样式','actionStyle',[['icons','图标'],['text','文字'],['both','图标与文字']]);stepper(actions,'图标大小','iconSize',14,28,p.iconSize);
     const align=[['start','靠左'],['center','居中'],['end','靠右']];select(actions,'用户操作对齐','userAlign',align);select(actions,'回复操作对齐','assistantAlign',align);orderControls(actions,'actionOrder',ChatPreferences.actions,'hiddenActions');
     const process=section('中间过程');foldingControls(process,p,layout);
+    stepper(process,'步骤间距','processGap',0,24,p.processGap??densityGap[resolved.density],'px',true);
     const limit=node('label','chat-customization-row'),check=node('input');check.type='checkbox';check.checked=p.processHeight!==0;check.onchange=()=>{change('processHeight',check.checked?35:0);render();};limit.append(node('span','','限制过程区域高度'),check);process.append(limit);
-    if(p.processHeight)slider(process,'最大高度','processHeight',20,60,p.processHeight,'%');
+    if(p.processHeight)stepper(process,'最大高度','processHeight',20,60,p.processHeight,'%');
     toggle(process,'默认展开输入','inputOpen');toggle(process,'默认展开输出','outputOpen');toggle(process,'代码自动换行','codeWrap');
     const workspace=section('工作区');select(workspace,'标签栏','workspaceMode',[['auto','按需显示'],['pinned','固定显示']]);orderControls(workspace,'toolOrder',ChatPreferences.tools);
   }

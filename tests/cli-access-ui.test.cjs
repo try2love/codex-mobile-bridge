@@ -194,16 +194,21 @@ test('dismissed SSH faults stay hidden on refresh, then return after recovery or
   assert.equal($('host-errors').childElementCount,1);
 });
 test('diagnostics summary uses only aggregate fields and old native apps cannot export',async()=>{
-  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',close(){},showModal(){},children:[]});return nodes.get(id);};
+  const nodes=new Map(),$=id=>{if(!nodes.has(id))nodes.set(id,{...node(),close(){},showModal(){}});return nodes.get(id);};
   const report={hosts:[{host:'local',status:'ok',phase:'discovery',counts:{cli:2,desktop:1,visible:3,archived:1},privatePath:'/secret',title:'secret title'},{host:'remote-1',status:'unavailable',phase:'ssh',reason:'remote_read_failed',alias:'secret alias'}]};
-  const ctx={$,window:{},BridgeHost:{isNativeApp:()=>true},t:key=>key,api:async()=>report};vm.createContext(ctx);
+  let copied;
+  const ctx={$,toast(){},window:{BridgeClipboard:{copyWithFeedback:get=>copied=get()}},BridgeHost:{isNativeApp:()=>true},
+    el:(tag,cls,text)=>Object.assign(node(),{tag,cls,textContent:text}),t:key=>key,api:async()=>report};vm.createContext(ctx);
   vm.runInContext(extract("let sessionDiagnosticsText='';","$('archived').onchange"),ctx);
   $('open-session-diagnostics').onclick();await new Promise(setImmediate);
-  assert.match($('session-diagnostics-summary').textContent,/CLI: 2/);
-  assert.match($('session-diagnostics-summary').textContent,/remote-1|远端电脑 1/);
-  assert.doesNotMatch($('session-diagnostics-summary').textContent,/secret|\/secret/);
+  $('session-diagnostics-copy').onclick();
+  assert.match(copied,/CLI: 2/);
+  assert.match(copied,/远端电脑 1/);
+  assert.doesNotMatch(copied,/secret|\/secret| · /);
+  assert.equal($('session-diagnostics-status').textContent,'1 台电脑需要检查');
+  assert.equal($('session-diagnostics-summary').children[0].dataset.state,'error');
+  assert.doesNotMatch(JSON.stringify($('session-diagnostics-summary')),/secret/);
   assert.equal($('session-diagnostics-export').hidden,true);
-  assert.equal($('session-diagnostics-export-note').hidden,false);
   let prevented=false;$('session-diagnostics-export').onclick({preventDefault(){prevented=true;},currentTarget:{href:'#'}});
   assert.equal(prevented,true);
   ctx.window.BridgeMobileCapabilities={diagnosticsExport:true};$('open-session-diagnostics').onclick();await new Promise(setImmediate);

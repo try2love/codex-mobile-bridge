@@ -91,6 +91,13 @@ test('phone selection retains choices through a space warning and resumes verifi
     await expect(dialog.getByRole('status')).toContainText('部分接入读取失败');
     await dialog.getByRole('tab',{name:'Codex (1)',exact:true}).click();
     await expect(dialog.locator('input[type=checkbox]')).toBeChecked();
+    await dialog.getByRole('button',{name:'取消本组全选'}).click();
+    await expect(dialog.locator('.local-transfer-count')).toHaveText('已选择 1 个');
+    await expect(dialog.locator('input[type=checkbox]')).not.toBeChecked();
+    await dialog.getByRole('button',{name:'全选当前 Agent'}).click();
+    await expect(dialog.locator('.local-transfer-count')).toHaveText('已选择 2 个');
+    await expect(dialog.getByRole('button',{name:'最小化'})).toHaveCount(0);
+    expect(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1)).toBe(true);
     await page.screenshot({path:info.outputPath('transfer-selection.png')});
 
     await dialog.getByRole('button', {name: '查看下载量', exact: true}).click();
@@ -112,6 +119,10 @@ test('phone selection retains choices through a space warning and resumes verifi
     prepared=true;
     const restoredDialog=page.locator('.local-transfer-dialog');
     await expect(restoredDialog.getByText('预计最多下载', {exact: true})).toBeVisible();
+    await expect(restoredDialog.getByText('本机可用空间')).toBeVisible();
+    await expect(restoredDialog.getByText('当前网络')).toBeVisible();
+    await expect(restoredDialog.locator('.local-transfer-sizes dd').first()).toHaveText('2');
+    await page.screenshot({path:info.outputPath('transfer-confirm.png')});
     expect(manifestPosts).toBe(1);
     await restoredDialog.getByRole('button',{name:'最小化',exact:true}).click();
     await expect(preparing).toContainText('准备完成，等待开始');

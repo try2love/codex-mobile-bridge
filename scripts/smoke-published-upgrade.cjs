@@ -7,11 +7,11 @@ const {spawn,execFileSync}=require('node:child_process'),net=require('node:net')
 const {createHash,createPublicKey,randomUUID}=require('node:crypto');
 const {pairPhone,verifyPhone,userAgent}=require('./smoke-phone.cjs');
 const {runWorker}=require('../desktop/shared/controller.cjs');
-const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',preview224P4Version='2.2.4-preview.4',preview224P5Version='2.2.4-preview.5',candidateVersion=require('../package.json').version;
+const oldVersion='2.2.1',preview4Version='2.2.2-preview.4',previousStableVersion='2.2.3',previousPreviewVersion='2.2.3-preview.3',currentPreviewVersion='2.2.3-preview.4',preview224Version='2.2.4-preview.1',preview224P2Version='2.2.4-preview.2',preview224P3Version='2.2.4-preview.3',preview224P4Version='2.2.4-preview.4',preview224P5Version='2.2.4-preview.5',withdrawnVersion='2.2.4',candidateVersion=require('../package.json').version;
 const preview224Versions=[preview224Version,preview224P2Version,preview224P3Version,preview224P4Version,preview224P5Version];
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function baselinePolicy(version,platform=process.platform){
-  if(version===previousStableVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
+  if(version===previousStableVersion||version===withdrawnVersion)return {state:'current',includeCandidate:false,previewDiscoveryTested:false};
   if([previousPreviewVersion,currentPreviewVersion,...preview224Versions].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true,stableChannelRejected:true};
   assert.ok([oldVersion,'2.2.2-preview.1','2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version),'Unknown official baseline');
   if(['2.2.2-preview.2','2.2.2-preview.3',preview4Version,previousPreviewVersion].includes(version))return {state:'current',includeCandidate:false,previewDiscoveryTested:false,channelDiscoveryTested:true};
@@ -33,12 +33,12 @@ async function until(fn,label,timeout=45000){
 }
 function acceptanceBaselines(scope='all'){
   assert.ok(['all','previous-preview','current-preview'].includes(scope),'Unknown acceptance baseline scope');
-  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3'],[preview224P4Version,'preview-224-4'],[preview224P5Version,'preview-224-5']];
+  const rows=[[oldVersion,'old'],['2.2.2-preview.1','preview1'],['2.2.2-preview.2','preview2'],['2.2.2-preview.3','preview3'],[preview4Version,'preview4'],[previousStableVersion,'previous-stable'],[previousPreviewVersion,'previous-preview'],[currentPreviewVersion,'current-preview'],[preview224Version,'preview-224-1'],[preview224P2Version,'preview-224-2'],[preview224P3Version,'preview-224-3'],[preview224P4Version,'preview-224-4'],[preview224P5Version,'preview-224-5'],[withdrawnVersion,'withdrawn-224']];
   return scope==='all'?rows:rows.filter(row=>row[1]===scope);
 }
 function phonePolicy(baseline,phase){
-  // Preview 4 and 5 already enrolled the device key. Reapproval would mask a lost binding.
-  const fromHttp=![preview224P4Version,preview224P5Version].includes(baseline);
+  // Preview 4, Preview 5 and the withdrawn stable already enrolled the device key. Reapproval would mask a lost binding.
+  const fromHttp=![preview224P4Version,preview224P5Version,withdrawnVersion].includes(baseline);
   return {legacy:phase==='returned-stable'||phase==='previous-stable-return'||(phase==='baseline'&&fromHttp),
     approveOriginal:phase==='candidate'&&fromHttp};
 }
@@ -666,7 +666,7 @@ async function main(){
         });
         await verifyData('baseline',{seed:true});
         let upgradedByOriginalUpdater;
-        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion,...preview224Versions].includes(baseline)&&process.platform!=='linux'){
+        if(['2.2.2-preview.3',preview4Version,previousStableVersion,previousPreviewVersion,currentPreviewVersion,...preview224Versions,withdrawnVersion].includes(baseline)&&process.platform!=='linux'){
           upgradedByOriginalUpdater=await upgradeThroughOriginalUpdater(files,data,work,directory,worker,baseline);
         }else{await worker('stop');await install(candidateArchive,target,work,'candidate',baseline===candidateVersion);}
         await useRuntime();await verifyVersion(candidateVersion);

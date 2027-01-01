@@ -357,6 +357,7 @@ values.put("请填写完整的 HTTPS 网关地址，或局域网 HTTP 地址，�
   values.put("在聊天中开启“提醒”，任务完成或需要你处理时，会记录在这里。","Enable chat notifications to see completed tasks and requests that need your attention here.");
   values.put("任务提醒","Task notification");
   values.put("查看聊天  ↗","View chat  ↗");
+  values.put("查看额度  ↗","View quota  ↗");
   values.put("聊天链接无效","Invalid chat link");
   values.put("设置","Settings");
   values.put("启用系统后台推送","Enable system push");

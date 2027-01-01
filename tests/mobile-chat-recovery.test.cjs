@@ -136,6 +136,21 @@ test('after online proof, a failed first page restores the current subscription 
   }
 });
 
+test('only a freshly authorized subscription may reuse the recovered cursor',async()=>{
+ for(const initial of [1,undefined]){
+  const f=offlineFixture(),calls=[];
+  f.context.browserNavigation.read=()=>({id:'test',provider:'codex',host:'local'});
+  f.context.sessionUrl=()=>'/sync';
+  const api=f.context.api;
+  f.context.api=async path=>path.startsWith('/sync')?{index:[]}:{...await api(path),initialUpdates:initial};
+  f.context.chatTimeline={syncTarget:{},abort:new AbortController(),cancelWatch(){},
+   async syncRead(){return {updateCursor:'resumed'};},async mergeSyncRecent(){calls.push('merge');},
+   syncUpdates(){calls.push('watch');},wakeSync(cursor){calls.push(cursor);}};
+  await f.offline();assert.equal(await f.window.BridgeHotOffline.reconnect(),true);
+  assert.deepEqual(calls,['merge','watch',initial?'resumed':undefined]);
+ }
+});
+
 test('a suspended proof cannot block or overwrite the new foreground connection',async()=>{
   const f=offlineFixture();await f.offline();let finish;
   const old=f.context.api;f.context.api=()=>new Promise(resolve=>finish=resolve);
@@ -172,4 +187,39 @@ test('explicit password fallback consumes only its flag and does not log out an 
     showLogin:()=>calls.push('login'),enter:async()=>calls.push('enter'),$(){throw Error('unexpected UI');}};
   await runInNewContext(source.slice(begin,end)+';start()',context);
   assert.deepEqual(calls,['/#chat~local','/api/auth','login']);assert.equal(context.csrf,'token');
+});
+
+test('a verified hot resume opens the listener before reading and retains a concurrent edit',async()=>{
+ for(const changed of [false,true]){
+  const f=offlineFixture(),w=f.window,order=[];
+  f.context.crypto=require('node:crypto').webcrypto;
+  const Type=runInNewContext(['sync-transport','timeline-sync'].map(name=>readFileSync('web/features/chat/'+name+'.js','utf8')).join('\n')+';ChatTimelineSync',f.context);
+  w.BridgeChatSyncCache.sessionEvents=true;
+  f.context.browserNavigation.read=()=>({id:'test',provider:'codex',host:'local'});
+  f.context.sessionUrl=()=>'/sync';
+  const api=f.context.api;
+  f.context.api=async path=>{if(path.startsWith('/sync')){order.push('proof');return {index:[]};}return {...await api(path),initialUpdates:1};};
+  const target={updates:{kind:'session'}},host=f.context.chatTimeline={syncTarget:target,abort:new AbortController(),active:()=>true};
+  const sync=host.sync=new Type({host,target});
+  sync.enabled=true;
+  w.BridgeUpdates.canFollow=()=>true;
+  w.BridgeUpdates.listen=(spec,callback,options)=>{
+   assert.ok(spec.follow);assert.ok(options.immediate);order.push('watch');
+   void callback({cursor:changed?'stream.2':'stream.1'});return ()=>{};
+  };
+  sync.read=async mode=>{order.push(mode);return {index:[],updateCursor:'stream.2'};};
+  sync.mergeRecent=page=>{sync.value=page;};
+  const range={start:'first',end:'last'};
+  sync.ranges.set(range.start,range);sync.accept=()=>{};
+  Object.assign(host,{cancelWatch:()=>sync.cancelWatch(),syncUpdates:()=>sync.updates(),wakeSync:c=>sync.resume(c),
+   async syncRead(){order.push('manual');return {index:[],updateCursor:target.follow?'stream.1':undefined};},
+   mergeSyncRecent:page=>sync.mergeRecent(page)});
+  await f.offline();assert.equal(await w.BridgeHotOffline.reconnect(),true);
+  await tick();
+  assert.deepEqual(order.slice(0,3),['proof','watch','manual']);
+  assert.equal(order.filter(x=>x==='recent').length,changed?1:0);
+  assert.ok(order.includes('range'));
+  assert.equal(sync.value.updateCursor,changed?'stream.2':'stream.1');
+  sync.dispose();
+ }
 });
