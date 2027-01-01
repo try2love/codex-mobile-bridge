@@ -9,7 +9,7 @@ from bisect import bisect_right
 
 
 _STRING = re.compile(rb'["\\\x00-\x1f]')
-_ESCAPED = re.compile(rb'(?:\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])|[\x20-\x21\x23-\x5b\x5d-\x7e]'
+_ESCAPED = re.compile(rb'(?:\\(?:u[0-9A-Fa-f]{4}|["\\/bfnrt])|[\x20-\x21\x23-\x5b\x5d-\x7e]+'
                       rb'|[\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3})+')
 _NUMBER = re.compile(rb'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?\Z')
 _SPACE = b' \r\n\t'

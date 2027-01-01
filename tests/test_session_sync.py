@@ -1594,6 +1594,37 @@ class CodexProviderSyncTests(unittest.TestCase):
             self.assertEqual(reads[-1], (1, 40))
             self.assertEqual(len(recent(turnLimit=2)['turns']), 2)
 
+    def test_moving_reply_does_not_keep_an_unreachable_prefix_locked(self):
+        from bridge.app.service import LiveSession
+        from bridge.features.sessions.request_timing import SessionTiming
+        for source in ('native-index', ''):
+            calls = []
+            def history(thread, *, turn_limit, item_limit):
+                calls.append((turn_limit, item_limit))
+                self.assertLess(len(calls), 4, 'a newer tail cannot extend the history prefix')
+                turn = raw_example()[-1]
+                turn['items'][-1]['text'] = 'answer-' + str(len(calls))
+                return {'id': thread, 'turns': [turn], 'historyReadSource': source,
+                        'turnsPagination': {'hasLoadedOldest': False}}
+            session = LiveSession(test_bridge.THREAD)
+            with self.subTest(source=source), patch.object(self.bridge, 'session', return_value=session), \
+                    patch.object(self.bridge.store, 'history', side_effect=history):
+                timing = SessionTiming('sync')
+                try:
+                    page = self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
+                finally:
+                    timing.finish(timing.started, time.monotonic())
+                self.assertIn(f'history_reads=2 index_reads={2 if source else 0} history_stalled=1', timing.fields())
+                self.assertNotIn('answer-', timing.fields())
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(page['rows'][-1]['text'], 'answer-2')
+                self.assertTrue(page['hasMore'])
+                self.assertEqual((session.sync_history_turn_limit, session.sync_history_item_limit), calls[0])
+                retry = self.bridge.timeline_read(session.id, 'sync', sync_mode='recent')
+                self.assertEqual(retry['rows'][-1]['text'], 'answer-3')
+                self.assertEqual(calls[-1], calls[1])
+                self.assertEqual((session.sync_history_turn_limit, session.sync_history_item_limit), calls[0])
+
     def test_growing_item_index_never_multiplies_rollout_turn_budget(self):
         calls = []
         def history(thread, *, turn_limit, item_limit):

@@ -34,7 +34,7 @@ from bridge.clients.codex.cli_session import CliSessions
 from bridge.clients.codex import cli_predictions
 from bridge.features.sessions import integrity
 from bridge.features.sessions.suggestions import SuggestionCache, prompt_default
-from bridge.features.sessions.request_timing import session_phase
+from bridge.features.sessions.request_timing import record_history_read, session_phase
 from bridge.features.sessions.identity import same_cwd
 from bridge.clients.desktop_app import DesktopApp
 from bridge.clients.codex.transport import ipc_endpoint
@@ -5890,7 +5890,14 @@ class Bridge:
                     item_limit = session.sync_recent_item_limit
         if mode == 'watch':
             return revision
-        expanding = False
+        # Track how far back each source actually reached. A moving reply can
+        # change every snapshot without revealing a single earlier item.
+        edges = {}
+        if not refresh:
+            with session.condition:
+                prior = session.history_state
+                if prior:
+                    edges[prior.get('historyReadSource')] = self._history_edge(prior)
         while True:
             if refresh:
                 session_phase('history_read')
@@ -5905,17 +5912,21 @@ class Bridge:
                     break
                 session_phase('history_project')
                 with session.condition:
-                    session.sync_history_turn_limit = max(session.sync_history_turn_limit, saved_limit)
-                    session.sync_history_item_limit = max(session.sync_history_item_limit, item_limit)
-                    if adaptive and saved.get('historyReadSource') in ('native-index', 'native-index-retained'):
-                        session.sync_recent_item_limit = item_limit
                     if session.history_state != saved:
                         session.set_history(saved)
-                    elif expanding:
-                        # A partial native source may have reached its own read boundary.
-                        # A larger request returning the same snapshot cannot extend it.
-                        break
                     session.sync_history_revision = revision
+                    source = saved.get('historyReadSource')
+                    edge = self._history_edge(saved)
+                    indexed = source in ('native-index', 'native-index-retained')
+                    stalled = edges.get(source) == edge
+                    record_history_read(indexed, stalled)
+                    if stalled:
+                        break
+                    edges[source] = edge
+                    session.sync_history_turn_limit = saved_limit
+                    session.sync_history_item_limit = item_limit
+                    if adaptive and indexed:
+                        session.sync_recent_item_limit = item_limit
             with session.condition:
                 view = session.timeline_view(True, sync_history=True)
                 projection, view = history_sync.projection_for_read(session.sync_timeline, view, mode, options)
@@ -5945,8 +5956,17 @@ class Bridge:
                     item_limit += max(100, item_limit)
                 elif source:
                     saved_limit += max(2, saved_limit)
-                expanding = refresh = True
+                refresh = True
         return revision
+
+    @staticmethod
+    def _history_edge(saved):
+        turns = ordered_turns(saved)
+        head = turns[0] if turns else {}
+        items = head.get('items') or []
+        partial = head.get('_itemsComplete') is False
+        first = (items[0].get('id') or len(items)) if partial and items else None
+        return head.get('turnId') or head.get('id'), partial, first
 
     def _sync_source(self, session, mode, options):
         if mode in ('recent', 'watch') and isinstance(self.store, RemoteStore):
