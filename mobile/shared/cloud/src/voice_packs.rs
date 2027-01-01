@@ -7,6 +7,8 @@ mod download;
 mod engine;
 mod profile;
 #[cfg(any(test, cmb_tts))]
+mod prompt;
+#[cfg(any(test, cmb_tts))]
 mod spoken;
 mod tempo;
 mod transfer;

@@ -1,6 +1,6 @@
 //! A single warm CPU reader, shared between previews and conversation turns.
 //! Only native players receive the generated WAV. Never send it to the page.
-use super::{catalog::BASES, profile::{self, Profile, Reference}, valid_id};
+use super::{catalog::BASES, profile::{self, Profile, Reference}, prompt, spoken::Lexicon, valid_id};
 use anyhow::{Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
@@ -18,7 +18,8 @@ unsafe extern "C" {
     fn cmb_reader_create(kind: i32, model: *const c_char, tokens: *const c_char, lexicon: *const c_char,
         voices: *const c_char, rules: *const c_char, decoder: *const c_char, vocoder: *const c_char) -> *mut c_void;
     fn cmb_reader_phrase(reader: *mut c_void, text: *const c_char, speaker: i32, reference: *const f32,
-        length: i32, rate: i32, words: *const c_char, samples: *mut i16, capacity: i32, sample_rate: *mut i32) -> i32;
+        length: i32, rate: i32, phones: *const *const c_char, counts: *const i32,
+        samples: *mut i16, capacity: i32, sample_rate: *mut i32) -> i32;
     fn cmb_reader_destroy(reader: *mut c_void);
 }
 
@@ -28,11 +29,55 @@ struct Prepared {
     samples: Zeroizing<Vec<i16>>,
 }
 
+struct Voice {
+    clip: Reference,
+    phones: Vec<CString>,
+    prefix: Option<prompt::Prefix>,
+    words: Lexicon,
+}
+
+impl Voice {
+    fn open(dir: &Path, bytes: &[u8], caption: &str) -> Result<Self> {
+        let words = Lexicon::open(dir)?;
+        let phones = words.phones(caption, usize::MAX)?.pop().unwrap_or_default();
+        ensure!(!phones.is_empty());
+        let clip = profile::wave(bytes)?;
+        let prefix = prompt::aligned(&clip.samples, clip.rate as usize, &phones);
+        Ok(Self { clip, phones, prefix, words })
+    }
+
+    fn render(&self, handle: *mut c_void, text: &str, samples: &mut [i16], rate: &mut i32) -> Result<usize> {
+        let mut phrase = text.to_owned();
+        if phrase.ends_with(char::is_alphanumeric) { phrase.push('。'); }
+        let short = self.prefix.as_ref().filter(|_| prompt::can_shorten(text));
+        let count = short.map_or(self.clip.samples.len(), |p| p.samples);
+        let prompt = short.map_or(&self.phones, |p| &p.phones);
+        // The decoder estimates output frames from the reference cadence.
+        // Split a slow voice earlier, before allocating the model's tensors.
+        let limit = (prompt.len() * self.clip.rate as usize * 6 / count).min(72);
+        ensure!(limit > 0);
+        let mut len = 0;
+        for part in self.words.phones(&phrase, limit)? {
+            let phones: Vec<_> = prompt.iter().chain(&part).map(|p| p.as_ptr()).collect();
+            let counts = [prompt.len() as i32, part.len() as i32];
+            let out = &mut samples[len..];
+            let n = unsafe {
+                cmb_reader_phrase(handle, c"tokens".as_ptr(), 0, self.clip.samples.as_ptr(),
+                    count as i32, self.clip.rate, phones.as_ptr(), counts.as_ptr(),
+                    out.as_mut_ptr(), out.len() as i32, rate)
+            };
+            ensure!(n > 0);
+            len += n as usize;
+        }
+        Ok(len)
+    }
+}
+
 struct Reader {
     prepared: VecDeque<Arc<Prepared>>,
     handle: *mut c_void,
     key: PathBuf,
-    reference: Option<(Reference, CString, super::spoken::Lexicon)>,
+    reference: Option<Voice>,
     last_use: Instant,
 }
 
@@ -97,21 +142,13 @@ impl Reader {
                 bank.flush()?;
                 ensure!(bank.metadata()?.len() == super::SPEAKERS.len() as u64 * bytes.len() as u64);
             } else {
-                // The native tokenizer merges lexicons at open. Preserve the
-                // verified dictionaries and the original caption text.
-                let extra = dir.join(".phrases");
-                if extra.exists() { fs::remove_file(&extra)?; }
-                let mut file = fs::File::create_new(&extra)?;
-                temporary = Some(TemporaryFile(extra));
-                file.write_all(include_bytes!("../../voice/zh-phrases.txt"))?;
-                let words = super::spoken::Lexicon::open(&dir.join("lexicon-en-us.txt"))?;
-                reference = Some((profile::wave(&bytes)?, CString::new(words.expand(&p.words))?, words));
+                reference = Some(Voice::open(&dir, &bytes, &p.words)?);
             }
         }
         let (kind, model, dictionaries, rules) = match base {
             "chaowen" => (1,"zh_CN-chaowen-medium.onnx","lexicon.txt","phone.fst,date.fst,number.fst"),
             "kokoro" => (2,"model.int8.onnx","lexicon-us-en.txt,lexicon-zh.txt","phone-zh.fst,date-zh.fst,number-zh.fst"),
-            "zipvoice" if reference.is_some() => (3,"encoder.int8.onnx","lexicon.txt,lexicon-en-us.txt,.phrases",""),
+            "zipvoice" if reference.is_some() => (3,"encoder.int8.onnx","",""),
             _ => bail!("base"),
         };
         let path = |names: &str| -> Result<CString> {
@@ -138,24 +175,17 @@ impl Reader {
         }
         let mut samples = vec![0i16; 24000*36];
         let mut rate = 0;
-        let (pcm, n, hz, words) = match &self.reference {
-            Some((clip, words, _)) => (clip.samples.as_ptr(), clip.samples.len() as i32, clip.rate, words.as_ptr()),
-            None => (std::ptr::null(), 0, 0, std::ptr::null()),
-        };
-        let spoken = self.reference.as_ref().map(|(_, _, lexicon)| {
-            let mut phrase = lexicon.expand(text);
-            // Leave a release at abrupt phrase boundaries, e.g. a bare ID.
-            if phrase.ends_with(char::is_alphanumeric) { phrase.push('。'); }
-            phrase
-        });
-        let input = spoken.as_deref().unwrap_or(text);
-        let len = unsafe {
-            cmb_reader_phrase(self.handle, CString::new(input)?.as_ptr(), speaker, pcm, n, hz, words,
-                samples.as_mut_ptr(), samples.len() as i32, &mut rate)
+        let len = if let Some(voice) = &self.reference {
+            voice.render(self.handle, text, &mut samples, &mut rate)?
+        } else {
+            unsafe {
+                cmb_reader_phrase(self.handle, CString::new(text)?.as_ptr(), speaker, std::ptr::null(), 0, 0,
+                    std::ptr::null(), std::ptr::null(), samples.as_mut_ptr(), samples.len() as i32, &mut rate) as usize
+            }
         };
         self.last_use = Instant::now();
         ensure!(len > 0 && (16000..=48000).contains(&rate));
-        samples.truncate(len as usize);
+        samples.truncate(len);
         ensure!(samples.iter().any(|x| x.unsigned_abs() > 4));
         if self.reference.is_some() {
             super::spoken::finish_clause(&mut samples, rate as usize, text);

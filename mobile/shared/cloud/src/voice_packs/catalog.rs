@@ -2,7 +2,7 @@
 //! The network and side-loaded paths publish exactly the same files.
 use anyhow::{Result, ensure};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use ring::digest;
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -41,9 +41,17 @@ pub(super) fn size(path: &Path) -> Option<usize> {
 }
 
 fn hash(file: &mut impl Read) -> Result<String> {
-    let mut digest = Sha256::new();
-    io::copy(file, &mut digest)?;
-    Ok(format!("{:x}", digest.finalize()))
+    let mut sha = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let n = match file.read(&mut buffer) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 { break; }
+        sha.update(&buffer[..n]);
+    }
+    Ok(sha.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 impl Asset {
@@ -182,6 +190,13 @@ impl Base {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reads_every_byte_in_a_partial_final_block() {
+        use sha2::{Digest, Sha256};
+        let bytes = vec![47; 65537];
+        assert_eq!(hash(&mut bytes.as_slice()).unwrap(), format!("{:x}", Sha256::digest(&bytes)));
+    }
+
     #[test]
     fn pinned_sources_and_redirects_only() {
         for base in BASES.values() {

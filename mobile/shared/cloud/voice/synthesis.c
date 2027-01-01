@@ -35,7 +35,6 @@ const SherpaOnnxOfflineTts *cmb_reader_create(int kind, const char *model,
         config.model.zipvoice.decoder = decoder;
         config.model.zipvoice.vocoder = vocoder;
         config.model.zipvoice.tokens = tokens;
-        config.model.zipvoice.lexicon = lexicon;
         break;
     default:
         return NULL;
@@ -44,7 +43,8 @@ const SherpaOnnxOfflineTts *cmb_reader_create(int kind, const char *model,
 }
 
 int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
-        int speaker, const float *reference, int length, int rate, const char *words,
+        int speaker, const float *reference, int length, int rate,
+        const char *const *phones, const int32_t *counts,
         int16_t *samples, int capacity, int *sample_rate) {
     if (!reader || speaker < 0 || (speaker && speaker >= SherpaOnnxOfflineTtsNumSpeakers(reader)))
         return 0;
@@ -56,11 +56,16 @@ int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
         config.reference_audio = reference;
         config.reference_audio_len = length;
         config.reference_sample_rate = rate;
-        config.reference_text = words;
-        // Distilled ZipVoice repeats the reference computation for each chunk.
-        // Keep short clauses together without increasing its long-sentence cap.
+        // The API still requires a nonempty caption. In token mode the two
+        // sequences contain the actual reference and target pronunciations.
+        config.reference_text = text;
+        config.tokens = phones;
+        config.tokens_lens = counts;
+        config.tokens_num_sentences = 2;
+        // In token mode this threshold counts phones, not Chinese characters.
+        // Match the previous 15-character minimum without halving the steps.
         config.num_steps = 2;
-        config.extra = "{\"min_words_in_sentence\":15}";
+        config.extra = "{\"min_words_in_sentence\":30,\"guidance_scale\":2.0}";
     }
     const SherpaOnnxGeneratedAudio *audio =
         SherpaOnnxOfflineTtsGenerateWithConfig(reader, text, &config, NULL, NULL);

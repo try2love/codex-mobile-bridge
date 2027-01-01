@@ -1,11 +1,16 @@
 //! ZipVoice only speaks tokens present in its two pronunciation dictionaries.
 //! Expand at the engine boundary so storage, captions and highlighting keep
 //! the original text and other engines keep their own normalization rules.
-use std::{collections::HashSet, fs::File, io::{self, BufRead, BufReader}, path::Path};
+use std::{collections::HashMap, ffi::CString, fs, io, path::Path};
 
-// Reuse the verified bilingual dictionary. Only keep word hashes, not a
-// second copy of pronunciations or one allocation per word.
-pub(super) struct Lexicon(HashSet<u64>);
+// ZipVoice accepts phonemes directly. Index the verified text once instead
+// of building a second dictionary with one allocation per phoneme at startup.
+#[derive(Default)]
+pub(super) struct Lexicon {
+    data: String,
+    offsets: HashMap<Box<str>, usize>,
+    longest: usize,
+}
 
 // Reference voices can finish on a non-zero sample with no release at all.
 // Smooth the join and count existing quiet samples toward the breathing pause.
@@ -29,24 +34,95 @@ pub(super) fn finish_clause(samples: &mut Vec<i16>, rate: usize, text: &str) {
     samples.resize(samples.len() + target - quiet, 0);
 }
 
-fn word_id(word: &str) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut key = DefaultHasher::new();
-    word.hash(&mut key);
-    key.finish()
-}
-
 impl Lexicon {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
-        let mut words = HashSet::new();
-        for line in BufReader::new(File::open(path)?).lines() {
-            if let Some((word, _)) = line?.split_once(" || ") {
-                if word.bytes().all(|c| c.is_ascii_lowercase()) {
-                    words.insert(word_id(word));
-                }
+    pub(super) fn open(dir: &Path) -> io::Result<Self> {
+        let mut lex = Self::default();
+        lex.add(&fs::read_to_string(dir.join("lexicon-en-us.txt"))?, " || ");
+        lex.add(&fs::read_to_string(dir.join("lexicon.txt"))?, " ");
+        lex.add(include_str!("../../voice/zh-phrases.txt"), " ");
+        Ok(lex)
+    }
+
+    fn add(&mut self, data: &str, separator: &str) {
+        self.offsets.reserve(data.lines().count());
+        self.data.reserve(data.len());
+        for line in data.lines().filter(|s| !s.starts_with('#')) {
+            let Some((word, phones)) = line.split_once(separator) else { continue };
+            if word.is_empty() || phones.is_empty() { continue; }
+            self.longest = self.longest.max(word.len());
+            self.offsets.insert(word.to_ascii_lowercase().into(), self.data.len());
+            self.data.push_str(phones);
+            self.data.push('\n');
+        }
+    }
+
+    // Match the longest phrase, without taking the start of an English word.
+    fn lookup(&self, rest: &str) -> Option<(usize, &str)> {
+        let prefix = &rest[..rest.floor_char_boundary(self.longest)];
+        for (start, last) in prefix.char_indices().rev() {
+            let end = start + last.len_utf8();
+            if last.is_ascii_alphabetic() && rest[end..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                continue;
+            }
+            if let Some(&index) = self.offsets.get(&rest[..end]) {
+                return Some((end, self.data[index..].split_once('\n')?.0));
             }
         }
-        Ok(Self(words))
+        None
+    }
+
+    // The pack uses Pinyin syllables (e.g. ao3) and IPA code points (e.g. iː).
+    fn append(part: &mut Vec<CString>, phones: &str) -> io::Result<()> {
+        for phone in phones.split_ascii_whitespace() {
+            if phone.ends_with(|c: char| c.is_ascii_alphanumeric()) {
+                part.push(CString::new(phone)?);
+            } else {
+                for ch in phone.chars() { part.push(CString::new(ch.to_string())?); }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn phones(&self, text: &str, limit: usize) -> io::Result<Vec<Vec<CString>>> {
+        let input = self.expand(text);
+        let word_spaces = input.bytes().any(|b| b.is_ascii_alphabetic());
+        let mut rest = input.as_str();
+        let mut parts = Vec::new();
+        let mut part = Vec::new();
+        let mut pause = 0;
+        while let Some(c) = rest.chars().next() {
+            let mut consumed = c.len_utf8();
+            let punct = match c {
+                '，' | '、' | '：' | ':' | ',' => ",",
+                '；' | ';' => ";",
+                '。' | '.' => ".",
+                '！' | '!' => "!",
+                '？' | '?' => "?",
+                '…' => ".",
+                _ => "",
+            };
+            if !punct.is_empty() && pause != part.len() {
+                part.push(CString::new(punct)?);
+                pause = part.len();
+            } else if word_spaces && c == ' ' && pause != part.len() {
+                part.push(CString::new(" ")?);
+            } else if c.is_alphanumeric() && let Some((bytes, phones)) = self.lookup(rest) {
+                consumed = bytes;
+                let before = part.len();
+                Self::append(&mut part, phones)?;
+                // The native token API has no word cap, including for expanded numbers.
+                if part.len() > limit && before != 0 {
+                    let cut = if pause >= limit.div_ceil(2) { pause } else { before };
+                    let tail = part.split_off(cut);
+                    if part.last().is_some_and(|p| p.as_bytes() == b" ") { part.pop(); }
+                    parts.push(std::mem::replace(&mut part, tail));
+                    pause = 0;
+                }
+            }
+            rest = &rest[consumed..];
+        }
+        if !part.is_empty() { parts.push(part); }
+        Ok(parts)
     }
 
     fn english(&self, word: &str) -> String {
@@ -54,7 +130,7 @@ impl Lexicon {
         if word.len() <= 4 && word.bytes().all(|b| b.is_ascii_uppercase()) {
             return lower.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
         }
-        if self.0.contains(&word_id(&lower)) { return lower; }
+        if self.offsets.contains_key(lower.as_str()) { return lower; }
         // Split camelCase and acronyms at case boundaries. For a word
         // the installed dictionary cannot say, read the letters instead.
         let bytes = word.as_bytes();
@@ -188,6 +264,30 @@ fn english(n:usize) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn match_phrases_and_ipa_without_splitting_words() {
+        let mut words = Lexicon::default();
+        words.add("行 x0 ing2\n行长 x0 ing2 zh0 ang3", " ");
+        words.add("行长 h0 ang2 zh0 ang3", " ");
+        words.add("a || ˈ e ɪ\nan || æ n\natom || æ t ə m\ni || aɪ\nam || ə m\ni am || aɪ æ m", " || ");
+        let parts = words.phones("行长，I am an atom。", 9).unwrap();
+        let tokens: Vec<Vec<_>> = parts.iter().map(|part| part.iter().map(|p| p.to_str().unwrap()).collect()).collect();
+        assert_eq!(tokens, [vec!["h0","ang2","zh0","ang3",","], vec!["a","ɪ","æ","m"," ","æ","n"], vec!["æ","t","ə","m","."]]);
+    }
+    #[test]
+    fn punctuation_runs_never_form_a_sentence_or_displace_digits() {
+        let mut words = Lexicon::default();
+        words.add("零 l0 ing2\n一 y0 i1\n二 er4", " ");
+        let parts = words.phones("……0012！！！。。。。0012", 8).unwrap();
+        let tokens: Vec<_> = parts.iter().flatten().map(|p| p.to_str().unwrap()).collect();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(tokens, ["l0","ing2","l0","ing2",",","y0","i1","er4","!",
+            "l0","ing2","l0","ing2",",","y0","i1","er4"]);
+        assert!(words.phones("…！？", 8).unwrap().is_empty());
+        let long = words.phones(&"01".repeat(18), 12).unwrap();
+        assert_eq!(long.iter().map(Vec::len).sum::<usize>(), 72);
+        assert!(long.iter().all(|part| part.len() <= 12));
+    }
+    #[test]
     fn punctuation_releases_once_and_word_splits_do_not_add_silence() {
         let mut samples = vec![4000; 2400];
         finish_clause(&mut samples, 24000, "继续");
@@ -206,7 +306,8 @@ mod tests {
     }
     #[test]
     fn speak_mixed_text_without_swallowing_unknown_words_or_numbers() {
-        let words = Lexicon(["open", "ai", "api", "hello", "v"].map(word_id).into());
+        let mut words = Lexicon::default();
+        words.add("open || o\nai || a\napi || a\nhello || h\nv || v", " || ");
         assert_eq!(words.expand("完成８０％，35.60 元"),"完成百分之八十，三十五点六零 元");
         assert_eq!(words.expand("2027年10月，1,008条"),"二零二七年十月，一千零八条");
         assert_eq!(words.expand("OpenAI API 2027"), "open a i a p i two thousand twenty seven");
