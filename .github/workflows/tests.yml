@@ -3,7 +3,8 @@ name: Python tests
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    # Android-only maintenance tag uses android-226.yml.
+    tags: ['v*', '!v2.2.6']
   pull_request:
   workflow_dispatch:
     inputs:

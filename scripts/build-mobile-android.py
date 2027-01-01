@@ -2,13 +2,13 @@
 """Build an APK with an existing signing key and project-local JDK/SDK."""
 import hashlib
 import argparse
-import json
 import os
 import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from build_dependencies import verify
 
@@ -107,7 +107,10 @@ if not re.search(
 del dump, annotations
 out = options.output_dir.resolve()
 out.mkdir(parents=True,exist_ok=True)
-version = json.loads((ROOT/'package.json').read_text())['version']
+version = ET.parse(manifest).getroot().attrib['{http://schemas.android.com/apk/res/android}versionName']
+if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)?', version):
+    raise SystemExit('Invalid Android versionName')
+run(sys.executable, '-B', ROOT/'scripts/verify-android-web.py', work/'aligned.apk')
 apk = out/('Codex-Mobile-Bridge-'+version+'-Android.apk')
 run(build_tools/'apksigner','sign','--ks',key,'--ks-pass','env:'+options.store_pass_env,'--out',apk,work/'aligned.apk')
 run(build_tools/'apksigner','verify','--verbose',apk)

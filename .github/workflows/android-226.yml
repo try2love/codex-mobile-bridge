@@ -1,0 +1,27 @@
+name: Android 2.2.6 maintenance
+on:
+  push:
+    tags: ['v2.2.6']
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test mobile/tests/*.test.cjs
+      - run: python3 scripts/test-mobile-releases.py
+      - run: bash scripts/ci-android-build.sh
+      - name: Check packaged Android resources and version
+        run: |
+          apk=.tmp/native-ci/android/Codex-Mobile-Bridge-2.2.6-Android.apk
+          python3 -B scripts/verify-android-web.py "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$apk" > .tmp/native-ci/badging.txt
+          grep -F "package: name='io.github.try2love.codexbridge.previewchannel' versionCode='180' versionName='2.2.6'" .tmp/native-ci/badging.txt
