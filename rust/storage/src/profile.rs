@@ -275,6 +275,12 @@ struct DirectoryOwner {
     _file: File,
     writing: AtomicBool,
 }
+impl Drop for DirectoryOwner {
+    fn drop(&mut self) {
+        // A forked child can retain this open description until exec closes it.
+        let _ = self._file.unlock();
+    }
+}
 
 /// Keeps the external directory lease and, for shared owners, a single writer.
 pub struct DirectoryLock {
@@ -285,6 +291,9 @@ pub struct DirectoryLock {
 }
 impl Drop for DirectoryLock {
     fn drop(&mut self) {
+        if let Some(file) = &self._file {
+            let _ = file.unlock();
+        }
         if self.writing
             && let Some(owner) = &self.owner
         {
@@ -504,6 +513,44 @@ fn default_local_access() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn short_lived_directory_lock_releases_inherited_open_description() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = Directory::open(root.path().join("profile"))?;
+        let guard = directory.lock()?;
+        let inherited = guard._file.as_ref().unwrap().try_clone()?;
+        assert!(directory.lock().is_err());
+        drop(guard);
+        let next = directory.lock()?;
+        drop(inherited);
+        assert!(directory.lock().is_err());
+        drop(next);
+        directory.lock()?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_lease_releases_inherited_description_after_last_writer() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = Directory::open(root.path().join("profile"))?.into_owned()?;
+        let outsider = Directory::open(directory.root())?;
+        let runtime = directory.runtime_lock()?;
+        let inherited = runtime.owner.as_ref().unwrap()._file.try_clone()?;
+        let writer = directory.lock()?;
+        drop(runtime);
+        assert!(outsider.lock().is_err());
+        drop(writer);
+        let next = outsider.lock()?;
+        drop(inherited);
+        assert!(directory.lock().is_err());
+        drop(next);
+        directory.lock()?;
+        Ok(())
+    }
+
     #[test]
     fn clones_share_late_runtime_ownership_and_preserve_single_writer() -> Result<()> {
         let root = tempfile::tempdir()?;
