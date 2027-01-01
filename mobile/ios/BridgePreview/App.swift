@@ -2911,13 +2911,13 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 completionHandler(voiceLibrary?.command(value, tapped: tapped) == true ? "queued" : nil)
                 return
             }
-            let accepted = replyReader.command(value) { [weak self, weak webView] id, status in
+            let accepted = replyReader.command(value) { [weak self, weak webView] id, status, position, duration in
                 guard let self, let webView, self.web === webView, self.offlineForeground, self.pageReady,
                       self.clipboardToken == token, self.offlineDocument == document,
                       let page = webView.url, GatewayURL.same(page, self.documentAddress),
                       GatewayURL.apiPath(page, self.documentAddress) == "/" else { return }
                 // Token is a UUID, id is decimal and status comes from the native delegate.
-                webView.evaluateJavaScript("window.BridgeDeviceReading?.receive('\(token)','\(id)','\(status)')")
+                webView.evaluateJavaScript("window.BridgeDeviceReading?.receive('\(token)','\(id)','\(status)',\(position),\(duration))")
             }
             completionHandler(accepted ? "queued" : nil)
             return
@@ -4447,11 +4447,11 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                           let command = input["command"] as? [String:Any] else { return }
                     if command["op"] as? String != "library",
                        let data = try? JSONSerialization.data(withJSONObject: command) {
-                        let ok = self.replyReader.command(String(decoding: data, as: UTF8.self)) { [weak self, weak reader] key, state in
+                        let ok = self.replyReader.command(String(decoding: data, as: UTF8.self)) { [weak self, weak reader] key, state, position, duration in
                             guard let self, let reader, self.offlineReader === reader, self.offlineForeground,
                                   self.readingSession == sessionId else { return }
-                            reader.callAsyncJavaScript("window.BridgeOfflineReading?.receive(key,state)",
-                                arguments: ["key":key,"state":state], in: nil, in: .page) { _ in }
+                            reader.callAsyncJavaScript("window.BridgeOfflineReading?.receive(key,state,position,duration)",
+                                arguments: ["key":key,"state":state,"position":position,"duration":duration], in: nil, in: .page) { _ in }
                         }
                         result = ["status":ok ? "queued" : "error"]
                     }

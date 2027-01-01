@@ -1505,6 +1505,47 @@ test('reply speaker shares playback, scrubbing, speed and stop across agents',as
   await expect(player).toHaveCount(0);
 });
 
+test('reading highlights the rendered answer by word, ignores markup and clears stale callbacks',async({page})=>{
+  await openAgent(page,'deepseek',{completed:true});
+  await page.evaluate(()=>{
+    const f=agentFixture;
+    f.messages=f.messages.map(row=>row.id==='answer'?{...row,version:'2',
+      text:'**你好** Hello 28！\n\n~~~\nHello 28\n~~~\n\n**你好** Hello 28！'}:row);
+    f.view.renderMessages(f.messages);
+    window.readingClocks=[];
+    window.BridgeDeviceReading={play(text,lang,rate,finish,clock){
+      readingClocks.push({clock,finish,text});
+      return Object.assign(()=>{},{waiting:true});
+    }};
+  });
+  const chat=page.locator('[data-agent-fixture]');
+  await chat.locator('.message-speak').last().click();
+  await expect.poll(()=>page.evaluate(()=>readingClocks.length)).toBe(1);
+  const state=()=>page.evaluate(()=>{
+    if (!CSS.highlights || !window.Highlight) return document.querySelector('.reading-highlight > span')?'overlay':'';
+    const range=Array.from(CSS.highlights.get('bridge-reading')||[])[0];
+    if (!range) return '';
+    const parent=range.startContainer.parentElement.closest('p');
+    return [range.toString(),Array.from(parent.parentNode.querySelectorAll('p')).indexOf(parent)];
+  });
+  expect(await state()).toEqual('');
+  await page.evaluate(()=>readingClocks[0].clock(0,6));
+  expect([['你',0],'overlay']).toContainEqual(await state());
+  await page.evaluate(()=>readingClocks[0].clock(4.8,6));
+  expect([['28',0],'overlay']).toContainEqual(await state());
+  await page.evaluate(()=>readingClocks[0].finish('end'));
+  await expect.poll(()=>page.evaluate(()=>readingClocks.length)).toBe(2);
+  await page.evaluate(()=>{
+    readingClocks[1].clock.ready(6000);
+    readingClocks[1].clock.boundary(3);
+    readingClocks[0].clock.boundary(0);
+  });
+  expect([['Hello',1],'overlay']).toContainEqual(await state());
+  await chat.getByRole('button',{name:'停止朗读'}).click();
+  await page.evaluate(()=>readingClocks[1].clock(1,6));
+  expect(await state()).toEqual('');
+});
+
 test('mobile reader negotiates timed controls and ignores stale or unauthorized callbacks',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{

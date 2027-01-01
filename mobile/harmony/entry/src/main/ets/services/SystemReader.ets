@@ -31,7 +31,7 @@ export class SystemReader {
     }
   }
 
-  command(raw: string, valid: () => boolean, emit: (id: string, status: string) => void): boolean {
+  command(raw: string, valid: () => boolean, emit: (id: string, status: string, duration: number) => void): boolean {
     if (raw.length > 4096) { return false; }
     let request: ReadRequest;
     try { request = JSON.parse(raw) as ReadRequest; } catch { return false; }
@@ -52,7 +52,7 @@ export class SystemReader {
       this.playing = '';
       this.pack?.stop();
       this.idle = setTimeout(() => this.close(), 15000);
-      emit(request.id, status);
+      emit(request.id, status, 0);
     };
     const context = this.context;
     if (context && typeof request.voice === 'string' && request.voice.startsWith('pack:')) {
@@ -60,7 +60,7 @@ export class SystemReader {
       this.pack.speak(context,request.voice,request.text,request.rate,current,(kind: string, data: string) => {
         if (!current()) { return; }
         if (kind === 'ready') {
-          emit(request.id, 'ready');
+          emit(request.id, 'ready', Number(data));
           if (request.next) { this.pack?.prepare(context,request.next); }
         } else { finish(data === 'unavailable' ? 'noVoice' : kind); }
       }).catch(() => finish('error'));

@@ -1,3 +1,18 @@
+::highlight(bridge-reading) {
+  background-color: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+.reading-highlight {
+  position: relative;
+  display: block;
+  height: 0;
+  pointer-events: none;
+}
+.reading-highlight > span {
+  position: absolute;
+  background: var(--accent);
+  opacity: .28;
+  border-radius: 3px;
+}
 .reading-strip {
   margin: 0 2px 6px;
   padding: 0 8px 4px;

@@ -61,7 +61,8 @@
       },
       receive(id,status,position,duration){
         if(id!==playback?.id)return;
-        if(status==='ready'){playback.clock?.ready?.();return;}
+        if(status==='ready'){playback.clock?.ready?.(duration);return;}
+        if(status==='boundary'){playback.clock?.boundary?.(position);return;}
         if(status==='time'){
           if(Number.isFinite(position)&&Number.isFinite(duration)&&position>=0&&duration>0)
             playback.clock?.(Math.min(position,duration)/1000,duration/1000);

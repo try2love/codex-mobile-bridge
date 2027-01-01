@@ -8,11 +8,11 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
         speech.delegate = self
         return speech
     }()
-    private var current: (id: String, phrase: AVSpeechUtterance, finish: (String, String) -> Void)?
+    private var current: (id: String, phrase: AVSpeechUtterance, finish: (String, String, Int, Int) -> Void)?
 
     private var player: AVAudioPlayer?
     private var render: Task<Void, Never>?
-    private var pack: (id: String, finish: (String, String) -> Void)?
+    private var pack: (id: String, finish: (String, String, Int, Int) -> Void)?
 
     func stop() {
         render?.cancel()
@@ -25,7 +25,7 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
         engine.stopSpeaking(at: .immediate)
     }
 
-    func command(_ request: String, finish: @escaping (String, String) -> Void) -> Bool {
+    func command(_ request: String, finish: @escaping (String, String, Int, Int) -> Void) -> Bool {
         guard request.utf8.count <= 4096,
               let args = try? JSONSerialization.jsonObject(with: Data(request.utf8)) as? [String: Any],
               let id = args["id"] as? String, id.range(of: "^[0-9]{1,20}$", options: .regularExpression) != nil,
@@ -48,13 +48,13 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
                 guard let self, !Task.isCancelled, self.pack?.id == id else { return }
                 guard let wav, let audio = try? AVAudioPlayer(data: wav) else {
                     self.stop()
-                    finish(id, "noVoice")
+                    finish(id, "noVoice", 0, 0)
                     return
                 }
                 self.player = audio
                 audio.delegate = self
-                guard audio.play() else { self.stop(); finish(id, "error"); return }
-                finish(id, "ready")
+                guard audio.play() else { self.stop(); finish(id, "error", 0, 0); return }
+                finish(id, "ready", 0, Int(audio.duration * 1000))
                 if !next.isEmpty {
                     Task.detached(priority: .utility) {
                         _ = OfflineVoice.library(["op":"prepare","voice":voice,"text":next])
@@ -71,7 +71,7 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
                 ?? available.first(where: { $0.language.prefix(2) == language.prefix(2) })
                 ?? available.first(where: { $0.language == AVSpeechSynthesisVoice.currentLanguageCode() })
         else {
-            finish(id, "noVoice")
+            finish(id, "noVoice", 0, 0)
             return true
         }
         let phrase = AVSpeechUtterance(string: text)
@@ -87,7 +87,7 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
         Task { @MainActor [weak self] in
             guard let self, let active = self.player, ObjectIdentifier(active) == key, let item = self.pack else { return }
             self.stop()
-            item.finish(item.id, flag ? "end" : "error")
+            item.finish(item.id, flag ? "end" : "error", 0, 0)
         }
     }
 
@@ -98,7 +98,16 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
     private func complete(_ phrase: ObjectIdentifier, _ status: String) {
         guard let item = current, ObjectIdentifier(item.phrase) == phrase else { return }
         current = nil
-        item.finish(item.id, status)
+        item.finish(item.id, status, 0, 0)
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
+                                      willSpeakRangeOfSpeechString range: NSRange, utterance: AVSpeechUtterance) {
+        let key = ObjectIdentifier(utterance)
+        Task { @MainActor [weak self] in
+            guard let item = self?.current, ObjectIdentifier(item.phrase) == key else { return }
+            item.finish(item.id, "boundary", range.location, 0)
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {

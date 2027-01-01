@@ -301,6 +301,6 @@ export class PackPlayer {
       return audio.AudioDataCallbackResult.VALID;
     });
     await output.start();
-    if (current()) { this.prepareVoice = voice; emit('ready',''); }
+    if (current()) { this.prepareVoice = voice; emit('ready', String(Math.round((wav.length - 44) * 500 / hz))); }
   }
 }

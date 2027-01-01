@@ -35,14 +35,14 @@ const ReadAloudText = (() => {
   }
 
   // Small units make pause, skips and rate changes predictable even for engines without seeking.
-  function split(text) {
+  function split(text, pack = false) {
     const parts = [];
     for (const line of paragraphs(text)) {
       const sentences = line.replace(/\.(?=\s|$)/g, '.\n').match(/[^。！？!?\n]+[。！？!?]*/gu) || [];
       for (const sentence of sentences) {
         const chinese = /[\u3400-\u9fff]/.test(sentence);
         const chars = Array.from(sentence.trim());
-        const limit = chinese ? 38 : 114;
+        const limit = chinese || (pack && /[\d０-９]{5}|[A-Z]{10}/.test(sentence)) ? 38 : 114;
         for (let start = 0; start < chars.length;) {
           let end = Math.min(start + limit, chars.length);
           // A natural first breath keeps latency down on long, comma-heavy answers.
@@ -52,7 +52,8 @@ const ReadAloudText = (() => {
           if (pause < end) end = pause + 1;
           else if (chars.length > end) {
             let pos = end - 1;
-            while (pos >= start && !/[\s.,，;；:：、]/.test(chars[pos])) pos--;
+            while (pos >= start && (!/[\s.,，;；:：、]/.test(chars[pos]) ||
+              /[\d０-９]/.test(chars[pos-1]) && /[\d０-９]/.test(chars[pos+1]))) pos--;
             if (pos > start + limit / 3) end = pos + 1;
           }
           const value = chars.slice(start, end).join('').trim();
@@ -88,7 +89,7 @@ const ReadAloudText = (() => {
   }
 
   function forVoice(text, voice, english) {
-    const parts = split(text);
+    const parts = split(text, voice?.startsWith('pack:user:'));
     if (voice?.startsWith('system:')) return parts.flatMap(byLanguage).map(part=>({...part,voice}));
     if (voice !== 'pack:chaowen') return parts.map(part => ({...part,voice}));
     return parts.flatMap(byLanguage).map(part => ({...part,voice:part.lang === 'en-US' ? english : voice}));
@@ -164,6 +165,9 @@ const BridgeReadAloud = (() => {
       utterance.voice = voice;
       utterance.lang = voice.lang;
       utterance.rate = speed;
+      utterance.onboundary = event => {
+        if (!stopped && event.name === 'word') clock?.boundary?.(event.charIndex);
+      };
       utterance.onend = () => { if (!stopped) done('end'); };
       utterance.onerror = () => { if (!stopped) done('error'); };
       synth.speak(utterance);
@@ -212,10 +216,97 @@ const BridgeReadAloud = (() => {
     return button;
   }
 
+  // Map spoken phrases back to the rendered answer once. Markdown, code blocks
+  // and whitespace can differ, and repeated phrases must advance in order.
+  function readingRanges(body, parts) {
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const spans = [];
+    let text = '';
+    for (let node; (node = walker.nextNode());) {
+      if (node.parentElement.closest('pre,table,button,[aria-hidden="true"],[hidden]')) continue;
+      for (const chunk of node.data.matchAll(/\S+/gu)) {
+        spans.push({node, offset:chunk.index - text.length, start:text.length});
+        text += chunk[0];
+      }
+    }
+    let from = 0, span = 0;
+    function at(i) {
+      while (span + 1 < spans.length && spans[span + 1].start <= i) span++;
+      return spans[span];
+    }
+    return parts.map(({text:phrase}) => {
+      const plain = phrase.replace(/\s/g, '');
+      const start = text.indexOf(plain, from);
+      if (!plain || start < 0) return [];
+      from = start + plain.length;
+      const words = [];
+      let weight = 0, cursor = start;
+      for (const match of phrase.matchAll(/[a-zA-Z]+(?:['’][a-zA-Z]+)*|[\d０-９]+(?:[.:：．,][\d０-９]+)*[%％]?|\S/gu)) {
+        const value = match[0], end = cursor + value.length;
+        if (/[\p{L}\p{N}]/u.test(value)) {
+          const a = at(cursor), b = at(end-1);
+          words.push({a:a.node, first:a.offset+cursor, b:b.node, last:b.offset+end, index:match.index, weight});
+        }
+        weight += /^[a-z]/i.test(value) ? Math.max(1, value.length / 3) :
+          Array.from(value).length + (/[%％]$/.test(value) ? 2 : 0);
+        cursor = end;
+      }
+      for (const word of words) word.weight /= weight;
+      return words;
+    });
+  }
+
+  class ReadingCursor {
+    clear() {
+      if (this.mark) CSS.highlights.delete('bridge-reading');
+      this.overlay?.remove();
+      this.word = this.mark = this.overlay = null;
+    }
+    update(reader, fraction) {
+      if (this.parts !== reader.parts || !this.body?.isConnected || this.word && !this.word.a.isConnected) {
+        this.clear();
+        const row = reader.root.querySelector('.message.assistant[data-key="' + CSS.escape(String(reader.id)) + '"]');
+        this.body = row?.querySelector('.message-body');
+        if (!this.body) return;
+        this.parts = reader.parts;
+        this.ranges = readingRanges(this.body, reader.parts);
+      }
+      const word = this.ranges[reader.index]?.findLast(w => reader.boundary == null ?
+        w.weight <= fraction : w.index <= reader.boundary);
+      if (word === this.word) return;
+      this.clear();
+      if (!word || !word.a.isConnected || !word.b.isConnected ||
+          word.first > word.a.length || word.last > word.b.length) return;
+      const range = document.createRange();
+      range.setStart(word.a, word.first);
+      range.setEnd(word.b, word.last);
+      this.word = word;
+      if (CSS.highlights && window.Highlight) {
+        this.mark = new Highlight(range);
+        CSS.highlights.set('bridge-reading', this.mark);
+      } else {
+        // Older web views lack custom highlights. Do not replace selection
+        // or wrap text nodes inside the Markdown renderer.
+        const layer = this.overlay = document.createElement('span');
+        layer.className = 'reading-highlight';
+        layer.setAttribute('aria-hidden', 'true');
+        this.body.after(layer);
+        const origin = layer.getBoundingClientRect();
+        for (const rect of range.getClientRects()) {
+          const box = document.createElement('span');
+          Object.assign(box.style, {left:(rect.left-origin.left)+'px', top:(rect.top-origin.top)+'px',
+            width:rect.width+'px', height:rect.height+'px'});
+          layer.append(box);
+        }
+      }
+    }
+  }
+
   class Reading {
     constructor(root, id) {
       this.root = root;
       this.id = id;
+      this.cursor = new ReadingCursor();
       this.index = 0;
       this.generation = 0;
       this.parts = [];
@@ -336,6 +427,9 @@ const BridgeReadAloud = (() => {
       return this.base + (this.media ?? Math.min(part.seconds, this.elapsed() * this.playRate));
     }
     progress(seconds = this.position()) {
+      if (this.started != null && !this.waiting && !this.dragging && !this.paused) {
+        this.cursor.update(this, (seconds - this.base) / this.parts[this.index].seconds);
+      }
       const format = value => Math.floor(value/60) + ':' + String(Math.floor(value%60)).padStart(2,'0');
       // The left clock counts listening time. Only the remaining time depends
       // on the new rate. Durations are estimates until audio has been prepared.
@@ -398,6 +492,7 @@ const BridgeReadAloud = (() => {
       if (!this.current() || this.index >= this.parts.length) return this.stop();
       const part = this.parts[this.index];
       this.media = this.offset * part.seconds;
+      this.boundary = null;
       this.playRate = rate;
       this.progress();
       if (this.paused) return;
@@ -416,9 +511,16 @@ const BridgeReadAloud = (() => {
         this.progress();
       };
       // Untimed players signal when the first audio actually starts.
-      clock.ready = () => {
+      clock.boundary = position => {
+        if (generation !== this.generation || this.dragging || !Number.isInteger(position) ||
+            position < 0 || position >= part.text.length || !this.current()) return;
+        this.boundary = position;
+        this.progress();
+      };
+      clock.ready = duration => {
         if (generation !== this.generation || this.started != null || this.dragging || this.paused) return;
         if (!this.current()) return this.stop();
+        if (Number.isFinite(duration) && duration > 0) this.duration(part, duration / 1000 * this.playRate);
         this.waiting = false;
         if (this.offset) {
           this.offset = 0;
@@ -431,7 +533,7 @@ const BridgeReadAloud = (() => {
         this.tick = setInterval(() => {
           if (!this.current()) return this.stop();
           this.progress();
-        }, 240);
+        }, 120);
       };
       const finish = result => {
         if (generation !== this.generation || this.dragging) return;
@@ -462,7 +564,7 @@ const BridgeReadAloud = (() => {
         this.waiting = this.cancelSpeech?.waiting;
         if (this.waiting) this.progress();
         if (this.cancelSpeech?.control) {
-          if (!this.batched && this.index === 0) {
+          if (!part.voice?.startsWith('pack:') && !this.batched && this.index === 0) {
             this.parts = batchPhrases(this.parts);
             this.batched = true;
           }
@@ -481,6 +583,7 @@ const BridgeReadAloud = (() => {
     }
     stop() {
       this.cancel();
+      this.cursor.clear();
       this.watch?.disconnect();
       this.strip?.remove();
       if (active === this) {

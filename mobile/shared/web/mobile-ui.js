@@ -688,7 +688,8 @@
     },
     receive(secret, id, status, position, duration) {
       if (token !== secret || !pending || pending.id !== id) return;
-      if (status === 'ready') { pending.clock?.ready?.(); return; }
+      if (status === 'ready') { pending.clock?.ready?.(duration); return; }
+      if (status === 'boundary') { pending.clock?.boundary?.(position); return; }
       if (status === 'time') {
         if (Number.isFinite(position) && Number.isFinite(duration) && duration > 0 && position >= 0) {
           pending.clock?.(Math.min(position, duration) / 1000, duration / 1000);
