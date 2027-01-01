@@ -2,19 +2,21 @@ use crate::app_server::{AppServerClient, AppServerError};
 use anyhow::{Context, Result, ensure};
 use bridge_domain::RuntimeOwnerIdentity;
 #[cfg(any(windows, target_os = "linux"))]
-use bridge_domain::{CanonicalPath, DaemonProcessIdentity, PathFlavor, RuntimeSocketIdentity};
+use bridge_domain::RuntimeSocketIdentity;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use bridge_domain::{CanonicalPath, DaemonProcessIdentity, PathFlavor};
 use std::collections::BTreeMap;
 #[cfg(windows)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod hosted;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum LocalEndpoint {
     Native,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Hosted(Box<RuntimeOwnerIdentity>),
 }
 
@@ -52,7 +54,8 @@ impl LocalRuntime {
     pub fn supports_live_source(home: &Path, source: bridge_domain::Source) -> bool {
         match source {
             bridge_domain::Source::Desktop => {
-                cfg!(windows) && home.join("bridge-rust-hosted/active.json").exists()
+                cfg!(any(windows, target_os = "linux", target_os = "macos"))
+                    && home.join("bridge-rust-hosted/active.json").exists()
             }
             bridge_domain::Source::Cli | bridge_domain::Source::Ide => {
                 Self::supports_live_session(home)
@@ -83,11 +86,11 @@ impl LocalRuntime {
         source: bridge_domain::Source,
     ) -> Result<Self> {
         if source == bridge_domain::Source::Desktop {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             {
                 return hosted::discover(home.as_ref());
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
             {
                 anyhow::bail!("此平台尚未开放 Hosted Desktop 接入");
             }
@@ -102,11 +105,11 @@ impl LocalRuntime {
         Self::discover(home)
     }
     pub fn is_hosted(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             matches!(self.endpoint, LocalEndpoint::Hosted(_))
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             false
         }
@@ -128,7 +131,7 @@ impl LocalRuntime {
         &self,
         connect_timeout: Duration,
     ) -> Result<ConnectedRuntime, AppServerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let LocalEndpoint::Hosted(expected) = &self.endpoint {
             return hosted::connect(self, expected, connect_timeout).await;
         }
@@ -138,6 +141,9 @@ impl LocalRuntime {
 
     /// Keep the same desktop index provenance as the short-lived App creator.
     pub async fn connect_app_creator(&self) -> Result<ConnectedRuntime, AppServerError> {
+        if self.is_hosted() {
+            return self.connect_existing(Duration::from_secs(5)).await;
+        }
         self.connect_named(
             Duration::from_secs(5),
             crate::app_server_stdio::APP_SERVER_CLIENT_NAME,
@@ -287,7 +293,7 @@ impl LocalRuntime {
         client: &AppServerClient,
         expected: &RuntimeOwnerIdentity,
     ) -> Result<(), AppServerError> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let LocalEndpoint::Hosted(selected) = &self.endpoint {
             return hosted::verify(self, client, selected, expected);
         }
@@ -896,7 +902,7 @@ mod tests {
         std::fs::write(home.join("bridge-rust-hosted/active.json"), b"{}").unwrap();
         assert_eq!(
             LocalRuntime::supports_live_source(home, Source::Desktop),
-            cfg!(windows)
+            cfg!(any(windows, target_os = "linux", target_os = "macos"))
         );
         assert!(LocalRuntime::discover_for_source(home, Source::Desktop).is_err());
     }

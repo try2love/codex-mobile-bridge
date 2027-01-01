@@ -88,6 +88,27 @@ fn register(registration: &mut Registration, version: &str, payload: &str) -> Re
     })
 }
 
+fn automatic_receipt(registration: &mut Registration) -> Result<Receipt> {
+    if let Ok(receipt) = registration.check_current() {
+        return Ok(receipt.clone());
+    }
+    ensure!(
+        matches!(registration.version.as_str(), "2.2.2" | "2.2.3" | "2.2.5"),
+        CHANGED
+    );
+    let baseline: Build = serde_json::from_str(include_str!("baseline-2.2.5.json"))?;
+    if baseline.check(&registration.directory).is_ok() {
+        require_stopped(&baseline, &registration.directory)?;
+        return registration.adopt_verified(&baseline);
+    }
+    ensure!(registration.receipt.is_none(), CHANGED);
+    Ok(Receipt {
+        directory: registration.directory.clone(),
+        current: legacy::baseline(registration)?,
+        backups: Vec::new(),
+        pending: None,
+    })
+}
 fn prepare(
     registration: &mut Registration,
     mut receipt: Receipt,
@@ -198,7 +219,15 @@ pub(super) fn run() -> Result<()> {
     // NSIS holds the product mutex for this process's entire lifetime.
     match action.as_str() {
         "register" => return register(&mut registration, version, payload),
-        "upgrade" | "migrate" => {
+        "upgrade" | "migrate" | "auto-upgrade" => {
+            if action == "auto-upgrade"
+                && registration
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.pending.is_some())
+            {
+                return exchange(&mut registration, payload);
+            }
             let receipt = if action == "migrate" {
                 Receipt {
                     directory: registration.directory.clone(),
@@ -206,9 +235,15 @@ pub(super) fn run() -> Result<()> {
                     backups: Vec::new(),
                     pending: None,
                 }
+            } else if action == "auto-upgrade" {
+                automatic_receipt(&mut registration)?
             } else {
                 registration.check_current()?.clone()
             };
+            if action == "auto-upgrade" && receipt.current.payload == *payload {
+                ensure!(receipt.current.version == *version, CHANGED);
+                return Ok(());
+            }
             let exe = env::current_exe()?;
             let source = exe.parent().context(CHANGED)?.join("payload");
             prepare(

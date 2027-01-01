@@ -47,7 +47,7 @@ pub(super) fn service(root: &Path) -> Result<String> {
 }
 
 // Match the existing account file lock, including the session lock suffix.
-fn account_lock(root: &Path) -> Result<File> {
+pub(super) fn account_lock(root: &Path) -> Result<File> {
     let path = root.join("cloud-account.lock.lock");
     let mut options = File::options();
     options.read(true).write(true).create(true).truncate(false);
@@ -70,18 +70,18 @@ fn account_lock(root: &Path) -> Result<File> {
 }
 
 #[derive(Deserialize, Serialize)]
-struct Credential {
-    origin: String,
-    account_id: String,
-    gateway_id: String,
-    device_token: String,
-    access_token: String,
-    refresh_token: String,
-    access_deadline: f64,
+pub(super) struct Credential {
+    pub origin: String,
+    pub account_id: String,
+    pub gateway_id: String,
+    pub device_token: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub access_deadline: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    refresh_request_id: Option<Uuid>,
+    pub refresh_request_id: Option<Uuid>,
     #[serde(flatten)]
-    other: std::collections::BTreeMap<String, Value>,
+    pub other: std::collections::BTreeMap<String, Value>,
 }
 
 impl Drop for Credential {
@@ -113,8 +113,72 @@ pub struct Session {
     original: Zeroizing<String>,
 }
 
+pub(super) fn read_secret(root: &Path, id: &str) -> Result<Option<Zeroizing<String>>> {
+    native::read_optional(root, id)
+}
+pub(super) fn write_secret(
+    root: &Path,
+    id: &str,
+    previous: Option<&str>,
+    next: &str,
+) -> Result<()> {
+    native::write(root, id, previous, next)
+}
 fn valid_token(token: &str) -> bool {
     (1..=4096).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
+}
+pub struct GatewayCredential {
+    pub origin: String,
+    pub account_id: Uuid,
+    pub gateway_id: Uuid,
+    pub device_token: Zeroizing<String>,
+    pub control_private: Zeroizing<String>,
+    pub preview_private: Zeroizing<String>,
+}
+pub fn gateway_credential(root: &Path, id: &str, generation: u64) -> Result<GatewayCredential> {
+    let identity = directory_identity(root)?.context("云账号资料目录已变化")?;
+    let _lock = account_lock(root)?;
+    let (data, _) = registry(root)?;
+    let profile = data.profiles.get(id).context("云账号已变化")?;
+    ensure!(
+        !profile.enrollment_pending
+            && profile.connection_enabled
+            && profile.config.enabled
+            && profile.connection_generation == generation,
+        "云账号连接已变化"
+    );
+    let raw = native::read(root, id)?;
+    let mut credential: Credential = serde_json::from_str(&raw)?;
+    ensure!(
+        credential.origin == profile.config.origin
+            && credential.account_id == profile.config.account_id
+            && credential.gateway_id == profile.config.gateway_id
+            && valid_token(&credential.device_token),
+        "云设备身份不匹配"
+    );
+    verify_directory_after_write(root, identity)?;
+    Ok(GatewayCredential {
+        origin: credential.origin.clone(),
+        account_id: Uuid::parse_str(&credential.account_id)?,
+        gateway_id: Uuid::parse_str(&credential.gateway_id)?,
+        device_token: Zeroizing::new(std::mem::take(&mut credential.device_token)),
+        control_private: Zeroizing::new(
+            credential
+                .other
+                .get("control_private")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+        preview_private: Zeroizing::new(
+            credential
+                .other
+                .get("preview_private")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        ),
+    })
 }
 
 impl ExpiryCheck {

@@ -65,6 +65,18 @@ $options = "/S /currentuser /D=$install"
 $null = New-Item -ItemType Directory -Path $install
 $foreign = Join-Path $install 'user-file.txt'
 [IO.File]::WriteAllText($foreign, 'keep')
+$runningProbe = Join-Path $stage ("cmb-fixture-$id.exe")
+Add-Type -TypeDefinition 'public static class BridgeInstallerProbe { public static void Main() { System.Threading.Thread.Sleep(120000); } }' -OutputAssembly $runningProbe -OutputType ConsoleApplication
+$runningProcess = Start-Process -FilePath $runningProbe -WindowStyle Hidden -PassThru
+try {
+    Invoke-Fixture $setup $options 24
+    if ($runningProcess.HasExited -or [IO.File]::ReadAllText($foreign) -cne 'keep') {
+        throw 'Setup changed the running fixture or its unrecognized installation.'
+    }
+} finally {
+    if (-not $runningProcess.HasExited) { $runningProcess.Kill(); $runningProcess.WaitForExit() }
+    $runningProcess.Dispose()
+}
 Invoke-Fixture $setup $options 28
 if ((Test-Path -LiteralPath $registered) -or [IO.File]::ReadAllText($foreign) -cne 'keep') {
     throw 'Setup changed a nonempty directory.'

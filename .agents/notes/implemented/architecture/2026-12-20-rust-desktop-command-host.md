@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[桌面重新承载网关与原生会话](../../proposed/architecture/2027-01-01-rust-desktop-gateway.md)承接本轮同进程网关、跨平台 Hosted 初始化和 Windows 交付。下文保留本篇独立理由与原验收范围；当前扩展能力和现场验收缺口见该记录。
+
 ## Problem
 
 用户明确要求桌面程序退出就是整体退出，桌面版不再运行自己的 Gateway 服务，也不使用本机命名管道或 Unix 套接字。此前“同进程桌面 Gateway”决定仍让 Tauri 绑定 HTTP listener，并把手机、网页、配对、设备和网络入口继续放在桌面进程内；这与新的入口边界相冲突。共享网页仍需要 HTTP、SSE 和 WebSocket，因此不能把它们伪装成 Tauri 命令或在桌面保留一个隐形服务。

@@ -26,14 +26,17 @@ mkdir -p "$output"
 source "$root/scripts/package-rust-product.sh"
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
 TAURI_CONFIG="$product_config" \
-  cargo build --locked --release --target "$target" --target-dir "$target_dir" -p bridge-desktop -p bridge-remote
+  cargo build --locked --release --target "$target" --target-dir "$target_dir" -p bridge-desktop -p bridge-remote -p bridge-codex
 binary="$target_dir/$target/release/bridge-desktop"
 helper="$target_dir/$target/release/bridge-remote"
-for candidate in "$binary" "$helper"; do
+hosted="$target_dir/$target/release/bridge-codex-hosted"
+for candidate in "$binary" "$helper" "$hosted"; do
   [[ -f $candidate && -x $candidate && ! -L $candidate ]] || { echo "Missing Rust executable: $candidate" >&2; exit 1; }
   [[ $(lipo -archs "$candidate") == "$machine" ]] || { echo "Expected a native $machine Mach-O binary." >&2; exit 1; }
 done
 verify_desktop_identity "$binary"
+cargo run --locked --release -p bridge-tools --bin build-vnt
+[[ $(lipo -archs dist/vnt/bridge-vnt) == "$machine" ]] || { echo 'Expected a native VNT helper.' >&2; exit 1; }
 stage=$(mktemp -d "$output/.package.XXXXXXXX")
 cleanup() {
   status=$?
@@ -46,6 +49,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 install -m 755 "$binary" "$app/Contents/MacOS/Codex Mobile Bridge"
 install -m 644 LICENSE NOTICE README.md "$app/Contents/Resources/"
 bash scripts/package-rust-helper.sh "$helper" "$app/Contents/Resources/remote/bridge-remote-macos-$arch"
+bash scripts/package-rust-helper.sh "$hosted" "$app/Contents/Resources/codex/bridge-codex-hosted-macos-$arch" hosted
+cloud_dir="$app/Contents/Resources/vnt"
+mkdir -p "$cloud_dir"
+install -m 755 dist/vnt/bridge-vnt "$cloud_dir/"
+install -m 644 dist/vnt/{VNT-Apache-2.0.txt,Bridge-VNT-LICENSE.txt,bridge-vnt-source.tar.gz} "$cloud_dir/"
+shasum -a 256 "$cloud_dir/bridge-vnt" | cut -d' ' -f1 > "$cloud_dir/bridge-vnt.sha256"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

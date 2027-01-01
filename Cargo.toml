@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "rust/application", "rust/cli", "rust/claude", "rust/codex", "rust/desktop", "rust/domain",
+    "rust/application", "rust/cli", "rust/claude", "rust/cloud-protocol", "rust/codex", "rust/desktop", "rust/domain",
     "rust/dsh-package", "rust/gateway", "rust/model-catalog", "rust/network", "rust/platform", "rust/providers", "rust/relay",
     "rust/remote", "rust/storage", "rust/tools", "rust/transport", "rust/zcode",
 ]
@@ -14,6 +14,7 @@ publish = false
 
 [workspace.dependencies]
 bridge-domain = { path = "rust/domain" }
+bridge-cloud-protocol = { path = "rust/cloud-protocol" }
 bridge-dsh-package = { path = "rust/dsh-package" }
 bridge-model-catalog = { path = "rust/model-catalog" }
 bridge-app = { path = "rust/application" }

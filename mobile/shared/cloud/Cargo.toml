@@ -8,6 +8,7 @@ publish = false
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+bridge-cloud-protocol = { path = "../../../rust/cloud-protocol" }
 bridge-vnt = { path = "../../../native/bridge-vnt" }
 anyhow = "*"
 base64 = "*"

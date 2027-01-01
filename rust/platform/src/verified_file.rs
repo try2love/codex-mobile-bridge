@@ -156,7 +156,8 @@ mod tests {
     #[test]
     fn opens_regular_file_without_following_the_file_or_parent_directory() -> io::Result<()> {
         let temp = tempfile::tempdir()?;
-        let directory = temp.path().join("data");
+        let root = temp.path().canonicalize()?;
+        let directory = root.join("data");
         std::fs::create_dir(&directory)?;
         let target = directory.join("telemetry.json");
         std::fs::write(&target, br#"{"deviceMid":"fixture"}"#)?;
@@ -169,10 +170,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
-            let outside = temp.path().join("outside");
+            let outside = root.join("outside");
             std::fs::create_dir(&outside)?;
             std::fs::write(outside.join("telemetry.json"), b"outside")?;
-            let linked_parent = temp.path().join("linked-parent");
+            let linked_parent = root.join("linked-parent");
             symlink(&outside, &linked_parent)?;
             assert!(open_readonly_file_nofollow(&linked_parent.join("telemetry.json")).is_err());
 

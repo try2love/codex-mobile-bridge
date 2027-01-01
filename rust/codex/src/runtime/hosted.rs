@@ -1,9 +1,16 @@
 use super::*;
+#[cfg(unix)]
+use crate::hosted::unix::HostedEndpoint;
+#[cfg(windows)]
 use crate::hosted::windows::HostedEndpoint;
 use bridge_domain::{HostedProcessIdentity, HostedRuntimeIdentity, RuntimeEndpointIdentity};
+#[cfg(unix)]
+use bridge_platform::codex_hosted_unix::UnixProcess;
+#[cfg(windows)]
 use bridge_platform::{HostedProcess, ProcessSnapshot};
 
 const INVALID: &str = "无法核验原 App 的同一 Hosted writer";
+#[cfg(windows)]
 fn process(value: &ProcessSnapshot) -> Result<DaemonProcessIdentity, AppServerError> {
     Ok(DaemonProcessIdentity {
         pid: value.pid,
@@ -12,11 +19,43 @@ fn process(value: &ProcessSnapshot) -> Result<DaemonProcessIdentity, AppServerEr
         user_identity: value.user_sid.clone(),
     })
 }
+#[cfg(windows)]
 fn ancestor(value: &HostedProcess) -> Result<HostedProcessIdentity, AppServerError> {
     Ok(HostedProcessIdentity {
         process: process(&value.process)?,
         parent_pid: value.parent_pid,
     })
+}
+#[cfg(unix)]
+fn process(value: &UnixProcess) -> Result<DaemonProcessIdentity, AppServerError> {
+    Ok(DaemonProcessIdentity {
+        pid: value.pid,
+        creation_token: value.start_token.to_string(),
+        image: canonical_path(&value.image_path)?,
+        user_identity: format!("uid:{}:{}", value.uid, value.process_domain),
+    })
+}
+#[cfg(unix)]
+fn ancestor(value: &UnixProcess) -> Result<HostedProcessIdentity, AppServerError> {
+    Ok(HostedProcessIdentity {
+        process: process(value)?,
+        parent_pid: value.parent_pid,
+    })
+}
+fn canonical_path(path: &Path) -> Result<CanonicalPath, AppServerError> {
+    #[cfg(windows)]
+    {
+        canonical_windows_path(path)
+    }
+    #[cfg(unix)]
+    {
+        CanonicalPath::new(
+            path.to_str()
+                .ok_or_else(|| AppServerError::NotSent(INVALID.into()))?,
+            PathFlavor::Posix,
+        )
+        .map_err(|_| AppServerError::NotSent(INVALID.into()))
+    }
 }
 fn owner(endpoint: &HostedEndpoint) -> Result<RuntimeOwnerIdentity, AppServerError> {
     endpoint
@@ -24,22 +63,42 @@ fn owner(endpoint: &HostedEndpoint) -> Result<RuntimeOwnerIdentity, AppServerErr
         .map_err(|_| AppServerError::NotSent(INVALID.into()))?;
     let identity = endpoint.identity();
     let chain = endpoint.processes();
-    let native = process(&chain.native.process)?;
+    #[cfg(windows)]
+    let (native, app, host, adapter, native_parent_pid, pipe_name) = (
+        process(&chain.native.process)?,
+        ancestor(&chain.app)?,
+        chain.host.as_ref().map(ancestor).transpose()?,
+        ancestor(&chain.adapter)?,
+        chain.native.parent_pid,
+        endpoint.pipe_name().to_owned(),
+    );
+    #[cfg(unix)]
+    let (native, app, host, adapter, native_parent_pid, pipe_name) = (
+        process(&chain.native)?,
+        ancestor(&chain.app)?,
+        chain.host.as_ref().map(ancestor).transpose()?,
+        ancestor(&chain.adapter)?,
+        chain.native.parent_pid,
+        endpoint
+            .pipe_name()
+            .map_err(|_| AppServerError::NotSent(INVALID.into()))?
+            .to_owned(),
+    );
     let owner = RuntimeOwnerIdentity {
-        codex_home: canonical_windows_path(&identity.home)?,
+        codex_home: canonical_path(&identity.home)?,
         selected_executable: native.image.clone(),
         selected_version: identity.version.clone(),
         daemon: native,
         socket: RuntimeEndpointIdentity::Hosted {
             hosted: Box::new(HostedRuntimeIdentity {
                 generation: identity.generation,
-                record_path: canonical_windows_path(&endpoint.record_path())?,
-                pipe_name: endpoint.pipe_name().to_owned(),
+                record_path: canonical_path(&endpoint.record_path())?,
+                pipe_name,
                 home_object_id: endpoint.home_identity().object_id.clone(),
-                app: ancestor(&chain.app)?,
-                host: chain.host.as_ref().map(ancestor).transpose()?,
-                adapter: ancestor(&chain.adapter)?,
-                native_parent_pid: chain.native.parent_pid,
+                app,
+                host,
+                adapter,
+                native_parent_pid,
             }),
         },
     };
@@ -61,12 +120,19 @@ pub(super) fn discover(home: &Path) -> Result<LocalRuntime> {
     })
 }
 fn chain_executable(endpoint: &HostedEndpoint) -> Result<PathBuf> {
-    Ok(endpoint
-        .processes()
-        .native
-        .process
-        .image_path
-        .canonicalize()?)
+    #[cfg(windows)]
+    {
+        Ok(endpoint
+            .processes()
+            .native
+            .process
+            .image_path
+            .canonicalize()?)
+    }
+    #[cfg(unix)]
+    {
+        Ok(endpoint.processes().native.image_path.canonicalize()?)
+    }
 }
 fn current(
     runtime: &LocalRuntime,

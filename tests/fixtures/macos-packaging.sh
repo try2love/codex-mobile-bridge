@@ -26,10 +26,20 @@ TOOL
 cat > "$fixture/tools/cargo" <<'TOOL'
 #!/bin/bash
 set -euo pipefail
+if [[ $1 == run ]]; then
+  [[ $* == 'run --locked --release -p bridge-tools --bin build-vnt' ]]
+  mkdir -p dist/vnt
+  printf 'VNT fixture\n' > dist/vnt/bridge-vnt
+  chmod 755 dist/vnt/bridge-vnt
+  printf 'VNT license\n' > dist/vnt/VNT-Apache-2.0.txt
+  printf 'Bridge license\n' > dist/vnt/Bridge-VNT-LICENSE.txt
+  tar -czf dist/vnt/bridge-vnt-source.tar.gz Cargo.toml
+  exit 0
+fi
 [[ $TAURI_CONFIG == *'"identifier":"io.github.try2love.codexmobilebridge"'* ]]
 [[ $* == *"--target $TARGET "* && $* == *'-p bridge-desktop -p bridge-remote'* ]]
 mkdir -p "$CARGO_TARGET_DIR/$TARGET/release"
-for binary in bridge-desktop bridge-remote; do
+for binary in bridge-desktop bridge-remote bridge-codex-hosted; do
   printf '%s %s\n' "$binary" "$MACHINE" > "$CARGO_TARGET_DIR/$TARGET/release/$binary"
   chmod 755 "$CARGO_TARGET_DIR/$TARGET/release/$binary"
 done
@@ -56,6 +66,12 @@ digest=$(shasum -a 256 < "$helper" | cut -d ' ' -f 1)
 grep -Fq "\"sha256\": \"$digest\"" "$helper.manifest.json"
 grep -Fq '"platform": "macos"' "$helper.manifest.json"
 grep -Fq "\"architecture\": \"$CPU\"" "$helper.manifest.json"
+hosted="$5/Contents/Resources/codex/bridge-codex-hosted-macos-$ARCH/bridge-codex-hosted"
+[[ -x $hosted ]]
+digest=$(shasum -a 256 < "$hosted" | cut -d' ' -f1)
+grep -Fq "\"sha256\": \"$digest\"" "$hosted.manifest.json"
+grep -Fq '"protocol": "cmb-codex-hosted/1"' "$hosted.manifest.json"
+grep -Fq "\"architecture\": \"$CPU\"" "$hosted.manifest.json"
 printf 'synthetic archive %s\n' "$MACHINE" > "$6"
 TOOL
 chmod 755 "$fixture/tools/"*
@@ -73,6 +89,8 @@ for machine in x86_64 arm64; do
   [[ $app == "$root/dist/rust-macos"/unpacked-????????/'Codex Mobile Bridge.app' ]]
   [[ -x "$app/Contents/MacOS/Codex Mobile Bridge" && -f "$app/Contents/Info.plist" ]]
   [[ -x "$app/Contents/Resources/remote/bridge-remote-macos-$ARCH/bridge-remote" ]]
+  [[ -x "$app/Contents/Resources/codex/bridge-codex-hosted-macos-$ARCH/bridge-codex-hosted" ]]
+  [[ -x "$app/Contents/Resources/vnt/bridge-vnt" && -f "$app/Contents/Resources/vnt/bridge-vnt-source.tar.gz" ]]
   archive="bridge-desktop-macos-$ARCH.zip"
   (
     cd "$root/dist/rust-macos"

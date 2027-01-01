@@ -112,7 +112,7 @@ impl Console {
         let (reviews, receipts) = (self.native_accounts.clone(), self.receipts.clone());
         #[cfg(windows)]
         let initialization = self.codex_initialization.clone();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let home = home.to_owned();
         spawn_blocking(move || {
             let target = scope(&profiles, &entry)?;
@@ -142,9 +142,10 @@ impl Console {
             append_archive(&mut snapshot, archive)?;
             #[cfg(windows)]
             reviews.codex_summary(&profiles, &entry, target, &receipts, choices, &mut snapshot);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if entry == "desktop" {
                 snapshot["desktopRuntime"] = super::codex_hosted::snapshot(&home);
+                #[cfg(windows)]
                 if let Ok(initialization) = initialization.lock() {
                     initialization.project(&mut snapshot["desktopRuntime"]);
                 }

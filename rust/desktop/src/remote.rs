@@ -202,6 +202,11 @@ impl RemoteAccess {
     pub fn unavailable() -> Self {
         Self::new(None)
     }
+    pub fn gateway_factory(&self) -> Option<Arc<SshRemoteLibraryFactory>> {
+        self.helper
+            .as_ref()
+            .map(|helper| Arc::new(SshRemoteLibraryFactory::from_artifact(helper.clone())))
+    }
 
     fn new(helper: Option<HelperArtifact>) -> Self {
         Self {

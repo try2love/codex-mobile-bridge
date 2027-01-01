@@ -13,7 +13,11 @@ mod client_accounts;
 mod cloud;
 #[cfg(windows)]
 mod codex_hosted;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "desktop/codex_hosted_unix.rs"]
+mod codex_hosted;
 pub(crate) mod dsh;
+mod gateway;
 #[cfg(windows)]
 pub(crate) mod wsl_import;
 mod zcode_relay;
@@ -152,6 +156,7 @@ impl LegacyWslReview {
 
 struct Console {
     directory: Directory,
+    gateway: Arc<Mutex<gateway::State>>,
     updates: crate::updates::Updates,
     default_home: PathBuf,
     legacy_data_dir: Option<PathBuf>,
@@ -194,6 +199,7 @@ struct Console {
 
 #[derive(Clone)]
 struct ConsoleShutdown {
+    gateway: Arc<Mutex<gateway::State>>,
     #[cfg(all(windows, target_arch = "x86_64"))]
     claude_desktop: claude_desktop::Panel,
     #[cfg(windows)]
@@ -664,6 +670,7 @@ fn default_skill_limit() -> u16 {
 
 impl Console {
     fn new(directory: Directory, default_home: PathBuf) -> Result<Self> {
+        let directory = directory.into_owned()?;
         let mut history_cursor_key = [0; 32];
         history_cursor_key[..16].copy_from_slice(Uuid::new_v4().as_bytes());
         history_cursor_key[16..].copy_from_slice(Uuid::new_v4().as_bytes());
@@ -672,6 +679,7 @@ impl Console {
         let native_accounts = client_accounts::native::Reviews::open(&directory)?;
         Ok(Self {
             directory,
+            gateway: Arc::default(),
             updates: crate::updates::Updates::new()?,
             default_home,
             legacy_data_dir: None,
@@ -715,6 +723,7 @@ impl Console {
 
     fn shutdown_handle(&self) -> ConsoleShutdown {
         ConsoleShutdown {
+            gateway: Arc::clone(&self.gateway),
             #[cfg(all(windows, target_arch = "x86_64"))]
             claude_desktop: self.claude_desktop.clone(),
             #[cfg(windows)]
@@ -773,7 +782,7 @@ impl Console {
             .get("notificationStatus")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        Ok(json!({
+        let mut value = json!({
             "dataDir":self.directory.root(),"desktopServiceMode":"cli-only","runtime":{"running":false,"available":false},"urls":[],"origins":[],"notificationUrls":[],
             "networkInterfaces":[],"networkStatus":{},"externalStatus":{},"cloudflared":{"available":false,"path":""},
             "credentialsAvailable":false,"devicesAvailable":false,"credentialMigrations":[],"notifications":notification_value,"notificationStatus":notification_status,
@@ -784,7 +793,9 @@ impl Console {
                 "autoStart":false,"codexBin":"",
                 "codexHome":home,"port":profile.as_ref().map_or(8787,|value|value.port)},
             "loginStartup":login_startup_snapshot()?,"update":self.updates.snapshot(),"quickTunnel":{}
-        }))
+        });
+        gateway::snapshot(self, &mut value).await?;
+        Ok(value)
     }
 
     async fn test_notification(&self, value: Value) -> Result<Value> {
@@ -2318,15 +2329,9 @@ impl Console {
     }
 
     async fn local_runtime(home: PathBuf, source: Source) -> Result<LocalRuntime> {
-        tokio::task::spawn_blocking(move || {
-            if cfg!(windows) {
-                LocalRuntime::discover_for_source(home, source)
-            } else {
-                LocalRuntime::discover(home)
-            }
-        })
-        .await
-        .context("Codex 原生运行时发现任务失败")?
+        tokio::task::spawn_blocking(move || LocalRuntime::discover_for_source(home, source))
+            .await
+            .context("Codex 原生运行时发现任务失败")?
     }
 
     async fn codex_creator(&self, source: Source) -> Result<OwnerSession> {
@@ -2334,10 +2339,7 @@ impl Console {
         self.native_accounts.check_codex_selection()?;
         let runtime = Self::local_runtime(self.selected_codex_home()?, source).await?;
         let connection = match source {
-            #[cfg(windows)]
             Source::Desktop => runtime.connect_existing(Duration::from_secs(5)).await,
-            #[cfg(not(windows))]
-            Source::Desktop => runtime.connect_app_creator().await,
             Source::Cli => runtime.connect_cli_creator().await,
             _ => bail!("此来源未开放创建"),
         }
@@ -3948,7 +3950,7 @@ impl Console {
         let directory = self.directory.clone();
         let legacy = self.legacy_data_dir.clone();
         let home = self.default_home.parent().map(Path::to_owned);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let codex_home = self
             .local_profiles()
             .account_home("desktop")
@@ -3956,9 +3958,9 @@ impl Console {
             .map(|identity| PathBuf::from(identity.canonical_path));
         let inventory = tokio::task::spawn_blocking(move || {
             let mut inventory = crate::client_inventory::snapshot(&directory, legacy.as_deref());
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if let Some(home) = codex_home {
-                codex_hosted::project(&mut inventory, &home);
+                codex_hosted::project(&mut inventory, &home, &directory);
             }
             if let Some(home) = home {
                 crate::client_inventory::include_antigravity(&mut inventory, &home);
@@ -3994,6 +3996,19 @@ impl Console {
         }
         let operation = value["operation"].as_str();
         let program_change = matches!(operation, Some("set-application" | "scan-codex"));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if program_change {
+            ensure!(
+                !self.receipts.has_pending_codex_writes()?,
+                "请先核对未完成的 Codex 操作"
+            );
+            let profiles = self.local_profiles();
+            let scope = api_accounts::scope(&profiles, "desktop")?;
+            ensure!(
+                self.receipts.pending_codex_launch(scope)?.is_none(),
+                "请先核对未完成的 Codex 启动"
+            );
+        }
         let write = if program_change || matches!(operation, Some("save" | "remove")) {
             Some(self.acquire_write_gate().await)
         } else {
@@ -4464,27 +4479,59 @@ impl Console {
                     .action(directory, app.as_ref(), action, value)
                     .await
             }
-            "start" | "stop" => {
-                bail!("桌面版不提供 Gateway 服务；服务模式仅由 Linux bridge-cli 提供")
+            "start" | "stop" | "pairing" | "devices" => gateway::action(self, action, value).await,
+            "logs" => {
+                let path = directory.root().join("gateway.log");
+                let text = match std::fs::read_to_string(path) {
+                    Ok(text) => text
+                        .lines()
+                        .rev()
+                        .take(200)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(error) => return Err(error.into()),
+                };
+                Ok(json!({"text":text}))
             }
-            "logs" => Ok(json!({"text":""})),
             "startupSettings" => {
-                let enabled = take_login_startup_setting(&mut value)?
-                    .context("需要设置本机桌面的登录启动状态")?;
+                let enabled = take_login_startup_setting(&mut value)?;
+                let auto_start = value
+                    .as_object_mut()
+                    .context("启动设置无效")?
+                    .remove("autoStart")
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()?;
                 ensure!(
                     value.as_object().is_some_and(|fields| fields.is_empty()),
                     "登录启动设置含未知字段"
                 );
+                ensure!(
+                    enabled.is_some() || auto_start.is_some(),
+                    "启动设置不能为空"
+                );
                 let _write = self.acquire_write_gate().await;
+                let _gateway = self.gateway.lock().await;
+                let directory = self.directory.clone();
                 tokio::task::spawn_blocking(move || {
-                    apply_login_startup(enabled)?;
-                    Ok(json!({"autoStart":false,"loginStartup":login_startup_snapshot()?}))
+                    if let Some(auto_start) = auto_start {
+                        let mut profile = directory.read().context("请先设置登录密码")?;
+                        profile.auto_start = auto_start;
+                        directory.save(&profile)?;
+                    }
+                    if let Some(enabled) = enabled {
+                        apply_login_startup(enabled)?;
+                    }
+                    let automatic = directory.configured() && directory.read()?.auto_start;
+                    Ok(json!({"autoStart":automatic,"loginStartup":login_startup_snapshot()?}))
                 })
                 .await?
             }
-            "pairing" | "devices" => bail!("桌面版不提供 HTTP Gateway 或手机配对"),
             "accounts" => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 if value["action"] == "initializeDesktopRuntime" {
                     return self.codex_hosted_initialize(value).await;
                 }
@@ -4492,7 +4539,7 @@ impl Console {
                 if value["action"] == "cancelDesktopRuntimeInitialization" {
                     return self.codex_hosted_cancel_initialize(value).await;
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 if value["action"] == "releaseDesktopRuntime" {
                     return self.codex_hosted_release(value).await;
                 }
@@ -4683,28 +4730,10 @@ impl Console {
                 }
                 Ok(value)
             }
-            "save" => {
-                let write = self.acquire_write_gate().await;
-                let login_startup = take_login_startup_setting(&mut value)?;
-                if login_startup.is_some() {
-                    let startup = login_startup_snapshot()?;
-                    ensure!(startup["supported"] == true, "当前桌面包不支持登录启动");
-                }
-                let profiles = self.local_profiles();
-                tokio::task::spawn_blocking(move || {
-                    let _write = write;
-                    save(&profiles, value)?;
-                    if let Some(enabled) = login_startup {
-                        apply_login_startup(enabled)?;
-                    }
-                    Ok::<_, anyhow::Error>(())
-                })
-                .await??;
-                self.snapshot().await
-            }
-            "networkSettings" => {
-                bail!("桌面版不提供 HTTP Gateway；网络服务配置仅适用于 Linux bridge-cli")
-            }
+            "save" => gateway::save(self, value).await,
+            "networkSettings" => gateway::network(self, value).await,
+            "changePassword" => gateway::password(self, value).await,
+            "authSettings" => gateway::auth(self, value).await,
             #[cfg(windows)]
             "desktopSessions"
                 if matches!(
@@ -4740,11 +4769,11 @@ impl Console {
                 self.claude_desktop_action(value).await
             }
             "desktopSessions" if value["action"] == "toggle-client" => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 {
                     return self.codex_hosted_toggle(value).await;
                 }
-                #[cfg(not(windows))]
+                #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
                 {
                     codex_entry_toggle(&value)?;
                     bail!("桌面版不提供 Gateway 客户端接入控制")
@@ -4795,6 +4824,19 @@ impl Console {
                 let target = value.as_str().context("地址无效")?;
                 if target == "data" {
                     open::that(directory.root())?;
+                } else if self
+                    .gateway
+                    .lock()
+                    .await
+                    .running
+                    .as_ref()
+                    .is_some_and(|gateway| {
+                        gateway.status()["urls"]
+                            .as_array()
+                            .is_some_and(|urls| urls.iter().any(|url| url == target))
+                    })
+                {
+                    open::that(target)?;
                 } else if let Some(url) =
                     desktop_external_url(target, &directory.desktop_language()?)
                 {
@@ -5261,7 +5303,12 @@ fn save(profiles: &ClientProfiles, value: Value) -> Result<()> {
     profile.codex_home = home;
     profile.username = auth["username"].as_str().context("用户名无效")?.into();
     profile.session_hours = serde_json::from_value(auth["sessionHours"].clone())?;
-    profile.auto_start = false;
+    if let Some(enabled) = preferences.get("autoStart") {
+        profile.auto_start = enabled.as_bool().context("自动启动设置无效")?;
+    }
+    if let Some(port) = preferences.get("port") {
+        profile.port = serde_json::from_value(port.clone())?;
+    }
     directory.save_checked_then(
         &profile,
         || {
@@ -5816,6 +5863,7 @@ async fn zcode_login_complete(
 impl ConsoleShutdown {
     async fn shutdown(&self) -> Result<()> {
         self.lifecycle.close().await;
+        let gateway = self.gateway.lock().await.stop().await;
         #[cfg(all(windows, target_arch = "x86_64"))]
         self.claude_desktop.shutdown().await;
         #[cfg(windows)]
@@ -5837,6 +5885,9 @@ impl ConsoleShutdown {
         }
         self.claude_remote.drain(&mut tasks).await;
         let mut failures = Vec::new();
+        if let Err(error) = gateway {
+            failures.push(error.to_string());
+        }
         #[cfg(windows)]
         if let Err(error) = harness {
             failures.push(error.to_string());
@@ -5910,13 +5961,33 @@ pub fn run() -> Result<()> {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            let directory = Directory::open(rust_profile_root(&app.path().local_data_dir()?))?;
-            let legacy_data_dir = load_legacy_profile(&directory, &app.path().config_dir()?)?;
+            #[cfg(feature = "native-fixtures")]
+            let fixture_root = std::env::var_os("CMB_DESKTOP_TEST_ROOT").map(PathBuf::from);
+            #[cfg(not(feature = "native-fixtures"))]
+            let fixture_root: Option<PathBuf> = None;
+            if let Some(root) = &fixture_root
+                && !root.is_absolute()
+            {
+                return Err(anyhow::anyhow!("原生测试资料目录必须是绝对路径").into());
+            }
+            let profile_root = fixture_root
+                .as_ref()
+                .map(|root| root.join("profile"))
+                .unwrap_or(rust_profile_root(&app.path().local_data_dir()?));
+            let default_home = fixture_root
+                .as_ref()
+                .map(|root| root.join("codex"))
+                .unwrap_or(app.path().home_dir()?.join(".codex"));
+            let directory = Directory::open(profile_root)?;
+            let legacy_data_dir = if fixture_root.is_some() {
+                None
+            } else {
+                load_legacy_profile(&directory, &app.path().config_dir()?)?
+            };
             let english = directory
                 .desktop_language()
                 .is_ok_and(|language| language == "en");
-            let mut console =
-                Console::new(directory.clone(), app.path().home_dir()?.join(".codex"))?;
+            let mut console = Console::new(directory.clone(), default_home)?;
             console.set_remote_access(RemoteAccess::for_executable(&std::env::current_exe()?));
             console.set_legacy_data_dir(legacy_data_dir);
             console.set_live_event_app(app.handle().clone());
@@ -5925,6 +5996,19 @@ pub fn run() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("桌面关闭状态不可用"))? =
                 Some(console.shutdown_handle());
             app.manage(console);
+            if directory.configured() && directory.read()?.auto_start {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let console = handle.state::<Console>();
+                    if let Err(error) = console
+                        .lifecycle
+                        .run(console.action("start", Value::Null))
+                        .await
+                    {
+                        eprintln!("网关自动启动失败：{error:#}");
+                    }
+                });
+            }
             tray::install(app, english)?;
             let arguments = std::env::args_os().collect::<Vec<_>>();
             let startup = login_startup_snapshot()?;
@@ -6626,7 +6710,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configured_snapshot_declares_cli_only_service_mode() -> Result<()> {
+    async fn configured_snapshot_declares_embedded_gateway_availability() -> Result<()> {
         let root = tempfile::tempdir()?;
         let directory = Directory::open(root.path().join("profile"))?;
         directory.save(&Profile::new(
@@ -6639,7 +6723,7 @@ mod tests {
         let snapshot = console.snapshot().await?;
         assert_eq!(snapshot["desktopServiceMode"], "cli-only");
         assert_eq!(snapshot["runtime"]["running"], false);
-        assert_eq!(snapshot["runtime"]["available"], false);
+        assert_eq!(snapshot["runtime"]["available"], true);
         assert_eq!(snapshot["urls"], json!([]));
         assert_eq!(snapshot["devicesAvailable"], false);
         Ok(())
@@ -6870,7 +6954,7 @@ mod tests {
             .action("devices", json!({"action":"usage","id":"a".repeat(64)}))
             .await
             .expect_err("desktop does not provide a gateway device API");
-        assert!(error.to_string().contains("桌面版不提供 HTTP Gateway"));
+        assert!(error.to_string().contains("请先启动网关"));
         Ok(())
     }
 
@@ -9339,7 +9423,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_has_no_gateway_start_stop_or_listener() -> Result<()> {
+    async fn desktop_gateway_reports_port_conflicts_and_can_retry() -> Result<()> {
         let root = tempfile::tempdir()?;
         let codex_home = root.path().join("codex");
         std::fs::create_dir(&codex_home)?;
@@ -9351,17 +9435,16 @@ mod tests {
 
         let snapshot = console.snapshot().await?;
         assert_eq!(snapshot["desktopServiceMode"], "cli-only");
-        assert_eq!(snapshot["runtime"]["available"], false);
+        assert_eq!(snapshot["runtime"]["available"], true);
         assert_eq!(snapshot["urls"], json!([]));
-        for action in ["start", "stop"] {
-            let error = console
-                .action(action, Value::Null)
-                .await
-                .expect_err("Tauri must not start a Gateway listener");
-            assert!(error.to_string().contains("仅由 Linux bridge-cli 提供"));
-        }
-        assert!(!console.directory.root().join("gateway.log").exists());
-        assert_eq!(reserved.local_addr()?.port(), port);
+        assert_eq!(snapshot["runtime"]["portOccupied"], true);
+        assert!(console.action("start", Value::Null).await.is_err());
+        assert_eq!(console.snapshot().await?["runtime"]["running"], false);
+        drop(reserved);
+        console.action("start", Value::Null).await?;
+        assert_eq!(console.snapshot().await?["runtime"]["running"], true);
+        console.action("stop", Value::Null).await?;
+        let _released = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))?;
         Ok(())
     }
 
@@ -9430,7 +9513,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_save_never_enables_gateway_autostart() -> Result<()> {
+    fn desktop_save_persists_explicit_gateway_autostart() -> Result<()> {
         let root = tempfile::tempdir()?;
         let codex_home = root.path().join("codex");
         std::fs::create_dir(&codex_home)?;
@@ -9458,7 +9541,7 @@ mod tests {
         let mut input = input;
         input["preferences"]["autoStart"] = json!(true);
         save(&profiles, input)?;
-        assert!(!directory.read()?.auto_start);
+        assert!(directory.read()?.auto_start);
         Ok(())
     }
 

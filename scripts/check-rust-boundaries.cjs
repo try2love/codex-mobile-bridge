@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '..');
 const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version=1', '--no-deps'], {cwd: root}));
 const allowed = {
   'bridge-domain': [],
+  'bridge-cloud-protocol': [],
   'bridge-network': [],
   'bridge-relay': [],
   'bridge-dsh-package': [],
@@ -22,11 +23,12 @@ const allowed = {
   'bridge-providers': ['bridge-claude', 'bridge-domain', 'bridge-dsh-package', 'bridge-platform'],
   'bridge-transport': ['bridge-domain', 'bridge-app', 'bridge-network'],
   'bridge-remote': ['bridge-domain', 'bridge-app', 'bridge-claude', 'bridge-codex', 'bridge-transport', 'bridge-model-catalog', 'bridge-platform', 'bridge-providers'],
-  'bridge-gateway': ['bridge-domain', 'bridge-app', 'bridge-network', 'bridge-storage', 'bridge-codex', 'bridge-zcode', 'bridge-providers', 'bridge-platform'],
-  'bridge-desktop': ['bridge-app', 'bridge-codex', 'bridge-domain', 'bridge-dsh-package', 'bridge-model-catalog', 'bridge-providers', 'bridge-storage', 'bridge-transport', 'bridge-platform', 'bridge-zcode'],
+  'bridge-gateway': ['bridge-domain', 'bridge-cloud-protocol', 'bridge-app', 'bridge-network', 'bridge-storage', 'bridge-codex', 'bridge-zcode', 'bridge-providers', 'bridge-platform'],
+  'bridge-desktop': ['bridge-app', 'bridge-codex', 'bridge-domain', 'bridge-dsh-package', 'bridge-gateway', 'bridge-model-catalog', 'bridge-providers', 'bridge-storage', 'bridge-transport', 'bridge-platform', 'bridge-zcode'],
 };
 const external = {
   'bridge-domain': ['serde', 'uuid'],
+  'bridge-cloud-protocol': ['anyhow', 'base64', 'sha2', 'snow', 'url', 'uuid', 'zeroize'],
   'bridge-dsh-package': ['anyhow', 'flate2', 'hex', 'same-file', 'serde_json', 'sha2', 'tar', 'tempfile', 'zip'],
   'bridge-network': ['serde', 'serde_json', 'url'],
   'bridge-relay': ['anyhow', 'axum', 'base64', 'flate2', 'futures-util', 'hex', 'rand', 'rusqlite', 'serde', 'serde_json', 'sha2', 'subtle', 'tokio', 'tokio-stream', 'tokio-util'],
@@ -36,7 +38,7 @@ const external = {
   'bridge-claude': ['anyhow', 'base64', 'semver', 'serde', 'serde_json', 'sha2', 'time', 'tokio', 'uuid'],
   'bridge-zcode': ['base64', 'futures-util', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tokio', 'tokio-tungstenite', 'url', 'uuid', 'zeroize'],
   'bridge-providers': ['anyhow', 'base64', 'hex', 'hmac', 'libc', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tempfile', 'time', 'tokio', 'tokio-util', 'url', 'uuid', 'zeroize'],
-  'bridge-desktop': ['anyhow', 'aws-lc-rs', 'base64', 'hex', 'open', 'reqwest', 'serde', 'serde_json', 'sha2', 'tauri', 'tauri-build', 'tauri-plugin-dialog', 'tempfile', 'tokio', 'uuid', 'windows-sys', 'zeroize'],
+  'bridge-desktop': ['anyhow', 'aws-lc-rs', 'base64', 'hex', 'open', 'qrcode', 'reqwest', 'serde', 'serde_json', 'sha2', 'tauri', 'tauri-build', 'tauri-plugin-dialog', 'tempfile', 'tokio', 'uuid', 'windows-sys', 'zeroize'],
   'bridge-tools': ['anyhow', 'base64', 'flate2', 'hex', 'quick-xml', 'regex', 'serde', 'serde_json', 'sha2', 'tempfile', 'tokio', 'toml', 'url', 'uuid'],
 };
 assert.deepEqual(metadata.packages.map(pkg => pkg.name).sort(), Object.keys(allowed).sort(), 'Unclassified workspace package');
@@ -86,7 +88,8 @@ assert.doesNotMatch(cliTree, /^(?:bridge-desktop|tauri(?:-\S+)?|wry|gtk|webkit2g
 const relayTree = execFileSync('cargo', ['tree', '--locked', '-p', 'bridge-relay', '--edges', 'normal,build', '--prefix', 'none'], {cwd: root, encoding: 'utf8'});
 assert.doesNotMatch(relayTree, /^(?:bridge-desktop|bridge-gateway|tauri(?:-\S+)?|wry|gtk|webkit2gtk|tray-icon|gio) /m, 'The shared relay service must remain headless and independent of desktop or local gateway crates');
 const desktopTree = execFileSync('cargo', ['tree', '--locked', '-p', 'bridge-desktop', '--edges', 'normal,build', '--prefix', 'none'], {cwd: root, encoding: 'utf8'});
-assert.doesNotMatch(desktopTree, /^(?:bridge-gateway|bridge-relay|bridge-remote|axum) /m, 'The desktop command host must not link a Gateway, Relay, remote helper executable, or HTTP server');
+assert.ok(graph.get('bridge-desktop').has('bridge-gateway'), 'The desktop must own the embedded Gateway');
+assert.doesNotMatch(desktopTree, /^(?:bridge-relay|bridge-remote) /m, 'The desktop must keep the Relay and remote helper executables independent');
 assert.ok(graph.get('bridge-desktop').has('bridge-transport'), 'The desktop may use typed SSH helper transport without linking a Gateway');
 const rustTree = execFileSync('cargo', ['tree', '--locked', '--workspace', '--edges', 'normal,build', '--prefix', 'none'], {cwd: root, encoding: 'utf8'});
 assert.doesNotMatch(
@@ -163,10 +166,8 @@ for (const file of desktopFrontendFiles()) {
 }
 
 const desktopGatewayMarkers = [
-  /\bbridge_gateway\b/,
-  /\bRunningGateway\b/,
   /\baxum::/,
-  /\b(?:TcpListener|TcpSocket)\b/,
+  /\btokio::net::(?:TcpListener|TcpSocket)\b/,
 ];
 for (const file of rustSourceFiles(path.join(root, 'rust', 'desktop'))) {
   const source = fs.readFileSync(file, 'utf8').replace(/\n#\[cfg\(test\)\]\s*mod tests\s*\{[\s\S]*$/g, '\n');

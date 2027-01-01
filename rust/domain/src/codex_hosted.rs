@@ -58,6 +58,27 @@ pub struct HostedRuntimeIdentity {
     pub adapter: HostedProcessIdentity,
     pub native_parent_pid: u32,
 }
+fn helper_image_belongs_to_app(app: &CanonicalPath, helper: &CanonicalPath) -> bool {
+    if app == helper {
+        return true;
+    }
+    if app.flavor() != PathFlavor::Posix || helper.flavor() != PathFlavor::Posix {
+        return false;
+    }
+    let Some((bundle, executable)) = app.as_str().rsplit_once("/Contents/MacOS/") else {
+        return false;
+    };
+    bundle.ends_with(".app")
+        && !executable.is_empty()
+        && !executable.contains('/')
+        && helper
+            .as_str()
+            .strip_prefix(&format!("{bundle}/Contents/Frameworks/"))
+            .and_then(|relative| relative.rsplit_once(".app/Contents/MacOS/"))
+            .is_some_and(|(bundle, image)| {
+                !bundle.is_empty() && !image.is_empty() && !image.contains('/')
+            })
+}
 impl HostedRuntimeIdentity {
     pub(crate) fn validate(
         &self,
@@ -67,27 +88,46 @@ impl HostedRuntimeIdentity {
             IdentityValidationError("invalid Hosted runtime process or endpoint identity");
         let home = &runtime.codex_home;
         self.record_path.validate()?;
-        if home.flavor() != PathFlavor::Windows
-            || runtime.daemon.image.flavor() != PathFlavor::Windows
+        let record = match home.flavor() {
+            PathFlavor::Windows => format!(
+                "{}\\bridge-rust-hosted\\active.json",
+                home.as_str().trim_end_matches('\\')
+            ),
+            PathFlavor::Posix => format!(
+                "{}/bridge-rust-hosted/active.json",
+                home.as_str().trim_end_matches('/')
+            ),
+        };
+        if runtime.daemon.image.flavor() != home.flavor()
             || self.generation.is_nil()
             || self.home_object_id.trim().is_empty()
             || self.home_object_id.chars().any(char::is_control)
             || !self.record_path.is_descendant_of(home)
-            || self.record_path.as_str()
-                != format!(
-                    "{}\\bridge-rust-hosted\\active.json",
-                    home.as_str().trim_end_matches('\\')
-                )
+            || self.record_path.as_str() != record
         {
             return Err(invalid);
         }
-        let prefix = r"\\.\pipe\cmb-codex-hosted-";
+        let prefix = match home.flavor() {
+            PathFlavor::Windows => r"\\.\pipe\cmb-codex-hosted-".to_owned(),
+            PathFlavor::Posix => format!(
+                "{}/bridge-rust-hosted/control-",
+                home.as_str().trim_end_matches('/')
+            ),
+        };
+        let suffix = if home.flavor() == PathFlavor::Posix {
+            ".sock"
+        } else {
+            ""
+        };
         let pipe = self
             .pipe_name
-            .strip_prefix(prefix)
+            .strip_prefix(&prefix)
+            .and_then(|s| s.strip_suffix(suffix))
             .and_then(|s| Uuid::parse_str(s).ok())
             .filter(|id| !id.is_nil());
-        if pipe.is_none_or(|id| self.pipe_name != format!("{prefix}{id}")) {
+        if pipe.is_none_or(|id| self.pipe_name != format!("{prefix}{id}{suffix}"))
+            || (home.flavor() == PathFlavor::Posix && self.pipe_name.len() >= 100)
+        {
             return Err(invalid);
         }
         let parent = self.host.as_ref().unwrap_or(&self.app);
@@ -95,7 +135,7 @@ impl HostedRuntimeIdentity {
             || self.adapter.parent_pid != parent.process.pid
             || self.host.as_ref().is_some_and(|host| {
                 host.parent_pid != self.app.process.pid
-                    || host.process.image != self.app.process.image
+                    || !helper_image_belongs_to_app(&self.app.process.image, &host.process.image)
             })
         {
             return Err(invalid);
@@ -106,7 +146,7 @@ impl HostedRuntimeIdentity {
             .chain(self.host.iter())
         {
             process.process.validate()?;
-            if process.process.image.flavor() != PathFlavor::Windows
+            if process.process.image.flavor() != home.flavor()
                 || process.process.user_identity != runtime.daemon.user_identity
                 || process.parent_pid == 0
                 || pids.contains(&process.process.pid)

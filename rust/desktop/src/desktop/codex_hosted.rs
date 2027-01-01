@@ -76,7 +76,7 @@ pub(super) fn snapshot(home: &Path) -> Value {
     })
 }
 
-pub(super) fn project(inventory: &mut Value, home: &Path) {
+pub(super) fn project(inventory: &mut Value, home: &Path, _directory: &bridge_storage::Directory) {
     let runtime = snapshot(home);
     let Some(rows) = inventory["clients"].as_array_mut() else {
         return;

@@ -60,11 +60,21 @@
   ${ElseIf} $R1 == "--bridge-recover"
   ${OrIf} $R1 == "/S --bridge-recover"
     StrCpy $R5 "recover"
+  ${ElseIf} $R1 == "--bridge-auto-upgrade"
+  ${OrIf} $R1 == "/S --bridge-auto-upgrade"
+    StrCpy $R5 "auto-upgrade"
+  ${ElseIf} $R1 == ""
+    ReadRegStr $R2 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ReadRegStr $R3 HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString
+    ${If} $R2 != ""
+    ${OrIf} $R3 != ""
+      StrCpy $R5 "auto-upgrade"
+    ${EndIf}
   ${EndIf}
   ${If} $R5 != ""
     ${IfNot} ${Silent}
       ${If} $R5 == "migrate"
-        MessageBox MB_OKCANCEL|MB_DEFBUTTON2 "Migrate Codex Mobile Bridge to the Rust desktop?$\r$\nClose the desktop app and stop its gateway first. The new desktop uses a separate profile and does not host a gateway. Setup keeps the original files for rollback." IDOK cmb_confirmed
+        MessageBox MB_OKCANCEL|MB_DEFBUTTON2 "Migrate Codex Mobile Bridge to the Rust desktop?$\r$\nClose the desktop app and stop its gateway first. The new desktop uses a separate profile and supports its embedded gateway. Setup keeps the original files for rollback." IDOK cmb_confirmed
         SetErrorLevel 34
         Quit
       ${EndIf}
@@ -77,6 +87,7 @@
     SetOutPath "$PLUGINSDIR"
     ${If} $R5 == "upgrade"
     ${OrIf} $R5 == "migrate"
+    ${OrIf} $R5 == "auto-upgrade"
       File "/oname=$PLUGINSDIR\app-64.7z" "${APP_64}"
       SetOutPath "$PLUGINSDIR\payload"
       Nsis7z::Extract "$PLUGINSDIR\app-64.7z"
@@ -117,10 +128,11 @@
 !macro CmbCheckInstallPath
   !insertmacro CmbCheckInstallBranch "resources\remote\bridge-remote-linux-x64"
   !insertmacro CmbCheckInstallBranch "resources\codex\bridge-codex-hosted-windows-x64"
+  !insertmacro CmbCheckInstallBranch "resources\vnt"
 !macroend
 
 !macro customCheckAppRunning
-  ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R1
+  ${nsProcess::FindProcess} "${CMB_RUNNING_EXE}" $R1
   ${nsProcess::Unload}
   ; nsProcess 603 means no matching process. All other results stop setup.
   ${If} $R1 != 603
@@ -189,6 +201,11 @@
   Delete "$INSTDIR\resources\remote\bridge-remote-linux-x64\bridge-remote.manifest.json"
   Delete "$INSTDIR\resources\codex\bridge-codex-hosted-windows-x64\bridge-codex-hosted.exe"
   Delete "$INSTDIR\resources\codex\bridge-codex-hosted-windows-x64\bridge-codex-hosted.manifest.json"
+  Delete "$INSTDIR\resources\vnt\bridge-vnt.exe"
+  Delete "$INSTDIR\resources\vnt\bridge-vnt.sha256"
+  Delete "$INSTDIR\resources\vnt\VNT-Apache-2.0.txt"
+  Delete "$INSTDIR\resources\vnt\Bridge-VNT-LICENSE.txt"
+  Delete "$INSTDIR\resources\vnt\bridge-vnt-source.tar.gz"
   ${If} ${Errors}
     !insertmacro CmbStop 31 "Unable to remove the program files. Close the app and retry."
   ${EndIf}
@@ -201,6 +218,7 @@
   RMDir "$INSTDIR\resources\remote"
   RMDir "$INSTDIR\resources\codex\bridge-codex-hosted-windows-x64"
   RMDir "$INSTDIR\resources\codex"
+  RMDir "$INSTDIR\resources\vnt"
   RMDir "$INSTDIR\resources"
   RMDir "$INSTDIR"
 !macroend

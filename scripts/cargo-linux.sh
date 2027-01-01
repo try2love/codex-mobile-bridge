@@ -54,7 +54,7 @@ if [[ ! -f .cmb-build-copy ]]; then
 fi
 [[ $(cat .cmb-build-copy) == "$source_root" ]] || exit 1
 inputs=(Cargo.toml Cargo.lock rust web desktop relay/web package.json LICENSE NOTICE)
-if [[ $1 == package-linux && ${2:-} == cli ]]; then
+if [[ $1 == package-linux && ( ${2:-} == cli || ${2:-} == desktop ) ]]; then
   inputs+=(native/bridge-vnt)
 fi
 # bridge-tools reads the production sources as test fixtures. Keep signing

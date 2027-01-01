@@ -7,6 +7,10 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc, Mutex, Weak,
+    atomic::{AtomicBool, Ordering},
+};
 use subtle::ConstantTimeEq;
 
 pub fn secret() -> String {
@@ -108,6 +112,8 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
     pub port: u16,
+    #[serde(default = "default_local_access")]
+    pub local_access: bool,
     #[serde(default = "default_codex_enabled")]
     pub codex_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +142,7 @@ impl Profile {
         let mut profile = Self {
             codex_home: home,
             port,
+            local_access: true,
             codex_enabled: true,
             zcode_history_identity: None,
             antigravity_history_identity: None,
@@ -168,6 +175,7 @@ impl Profile {
         let profile = Self {
             codex_home: legacy.home,
             port: legacy.port,
+            local_access: true,
             codex_enabled: true,
             zcode_history_identity: None,
             antigravity_history_identity: None,
@@ -212,7 +220,7 @@ impl Profile {
         hex::encode(digest.finalize())
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(self.codex_home.is_absolute(), "请使用绝对路径");
         if let Some(addresses) = &self.lan_interfaces {
             ensure!(
@@ -255,7 +263,35 @@ pub(crate) struct LegacyProfile {
 }
 
 #[derive(Clone)]
-pub struct Directory(PathBuf);
+pub struct Directory(PathBuf, Arc<DirectoryOwnership>);
+
+#[derive(Default)]
+struct DirectoryOwnership {
+    shared: AtomicBool,
+    runtime: Mutex<Weak<DirectoryOwner>>,
+}
+
+struct DirectoryOwner {
+    _file: File,
+    writing: AtomicBool,
+}
+
+/// Keeps the external directory lease and, for shared owners, a single writer.
+pub struct DirectoryLock {
+    root: PathBuf,
+    _file: Option<File>,
+    owner: Option<Arc<DirectoryOwner>>,
+    writing: bool,
+}
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        if self.writing
+            && let Some(owner) = &self.owner
+        {
+            owner.writing.store(false, Ordering::Release);
+        }
+    }
+}
 
 impl Directory {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
@@ -290,7 +326,7 @@ impl Directory {
                 && !root.join("config.json").try_exists()?,
             "拒绝与旧网关共享资料"
         );
-        Ok(Self(root))
+        Ok(Self(root, Arc::default()))
     }
 
     pub fn root(&self) -> &Path {
@@ -301,7 +337,20 @@ impl Directory {
         crate::registration_file::read_private_file(&self.0.join("lan-identity.pem"), 32 * 1024)
     }
 
-    pub fn lock(&self) -> Result<File> {
+    /// Shares one process-owned lease between the desktop and its embedded gateway.
+    pub fn into_owned(self) -> Result<Self> {
+        self.1.shared.store(true, Ordering::Release);
+        Ok(self)
+    }
+    fn shared_owner(&self) -> Result<Option<Arc<DirectoryOwner>>> {
+        Ok(self
+            .1
+            .runtime
+            .lock()
+            .map_err(|_| anyhow::anyhow!("资料目录所有权锁不可用"))?
+            .upgrade())
+    }
+    fn file_lock(&self) -> Result<File> {
         let lock = File::options()
             .read(true)
             .write(true)
@@ -310,6 +359,52 @@ impl Directory {
             .open(self.0.join("gateway.lock"))?;
         lock.try_lock().context("网关正在使用此目录")?;
         Ok(lock)
+    }
+    pub fn lock(&self) -> Result<DirectoryLock> {
+        let Some(owner) = self.shared_owner()? else {
+            return Ok(DirectoryLock {
+                root: self.0.clone(),
+                _file: Some(self.file_lock()?),
+                owner: None,
+                writing: false,
+            });
+        };
+        ensure!(
+            owner
+                .writing
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok(),
+            "资料目录正在保存设置，请稍后重试"
+        );
+        Ok(DirectoryLock {
+            root: self.0.clone(),
+            _file: None,
+            owner: Some(owner.clone()),
+            writing: true,
+        })
+    }
+    /// Runtime ownership keeps other processes out while shared writers use lock().
+    pub fn runtime_lock(&self) -> Result<DirectoryLock> {
+        if !self.1.shared.load(Ordering::Acquire) {
+            return self.lock();
+        }
+        let mut slot = self
+            .1
+            .runtime
+            .lock()
+            .map_err(|_| anyhow::anyhow!("资料目录所有权锁不可用"))?;
+        ensure!(slot.upgrade().is_none(), "网关正在使用此目录");
+        let owner = Arc::new(DirectoryOwner {
+            _file: self.file_lock()?,
+            writing: AtomicBool::new(false),
+        });
+        *slot = Arc::downgrade(&owner);
+        Ok(DirectoryLock {
+            root: self.0.clone(),
+            _file: None,
+            owner: Some(owner),
+            writing: false,
+        })
     }
 
     pub fn configured(&self) -> bool {
@@ -366,6 +461,21 @@ impl Directory {
     }
 
     pub fn save_runtime_profile(&self, profile: &Profile) -> Result<()> {
+        let _write = self.shared_owner()?.map(|_| self.lock()).transpose()?;
+        self.persist_runtime_profile(profile)
+    }
+    pub(crate) fn save_runtime_profile_with_lock(
+        &self,
+        profile: &Profile,
+        guard: &DirectoryLock,
+    ) -> Result<()> {
+        ensure!(
+            guard.root == self.0 && (guard._file.is_some() || guard.writing),
+            "配置写入缺少同目录写锁"
+        );
+        self.persist_runtime_profile(profile)
+    }
+    fn persist_runtime_profile(&self, profile: &Profile) -> Result<()> {
         profile.validate()?;
         let path = self.0.join("profile.json");
         let previous = fs::read(&path).context("无法读取当前网关配置")?;
@@ -387,10 +497,31 @@ impl Directory {
 fn default_codex_enabled() -> bool {
     true
 }
+fn default_local_access() -> bool {
+    true
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clones_share_late_runtime_ownership_and_preserve_single_writer() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = Directory::open(root.path().join("profile"))?;
+        let earlier_clone = directory.clone();
+        let owned = directory.into_owned()?;
+        Directory::open(owned.root())?.lock()?;
+        let runtime = owned.runtime_lock()?;
+        assert!(owned.runtime_lock().is_err());
+        let guard = earlier_clone.lock()?;
+        assert!(owned.lock().is_err());
+        assert!(Directory::open(owned.root())?.lock().is_err());
+        drop(guard);
+        owned.lock()?;
+        drop(runtime);
+        Directory::open(owned.root())?.lock()?;
+        Ok(())
+    }
 
     #[test]
     fn refuses_legacy_directory_and_concurrent_writers() -> Result<()> {

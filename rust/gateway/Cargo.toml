@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 bridge-domain.workspace = true
+bridge-cloud-protocol.workspace = true
 bridge-app.workspace = true
 bridge-network.workspace = true
 bridge-storage.workspace = true
@@ -20,7 +21,7 @@ aws-lc-rs = { version = "1", default-features = false }
 axum = { workspace = true, features = ["ws"] }
 futures-util = "0.3"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "http1"] }
+hyper = { version = "1", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = { version = "0.14.10", features = ["x509-parser"] }
 ring = "0.17"
@@ -47,18 +48,18 @@ url.workspace = true
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 tower = { version = "0.5", features = ["util"] }
 rustls-platform-verifier = "0.7"
+regex = "1"
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [build-dependencies]
 serde_json.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-cookie = "0.18"
-hyper = { version = "1", features = ["client", "http1"] }
-regex = "1"
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cookie = "0.18"
 
 [dev-dependencies]
 bridge-dsh-package.workspace = true

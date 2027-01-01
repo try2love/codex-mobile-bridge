@@ -63,6 +63,7 @@ $artifact = if ([string]::IsNullOrWhiteSpace($env:CARGO_BUILD_TARGET)) {
 }
 $hostedArtifact = Join-Path (Split-Path -Parent $artifact) 'bridge-codex-hosted.exe'
 $remoteHelperDirectory = Join-Path $root '.local\remote-helper\linux-x64'
+$vntDirectory = Join-Path $root 'dist\vnt'
 $readme = Join-Path $root 'docs\windows-rust.md'
 $package = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $productVersion = [string]$package.version
@@ -281,6 +282,8 @@ if (-not $SkipBuild) {
         if ($LASTEXITCODE -ne 0) {
             throw "Cargo build failed with exit code $LASTEXITCODE."
         }
+        & cargo run --locked --release -p bridge-tools --bin build-vnt --target-dir $target
+        if ($LASTEXITCODE -ne 0) { throw 'VNT component build failed.' }
         if ($Installer) {
             & cargo build --locked --release -p bridge-tools --bin windows-setup --target-dir $target
             if ($LASTEXITCODE -ne 0) { throw 'Windows installation transaction build failed.' }
@@ -346,8 +349,24 @@ try {
         'resources/remote/bridge-remote-linux-x64/bridge-remote',
         'resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json',
         'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe',
-        'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json'
+        'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json',
+        'resources/vnt/bridge-vnt.exe',
+        'resources/vnt/bridge-vnt.sha256',
+        'resources/vnt/VNT-Apache-2.0.txt',
+        'resources/vnt/Bridge-VNT-LICENSE.txt',
+        'resources/vnt/bridge-vnt-source.tar.gz'
     )
+    Assert-NoReparsePoint $vntDirectory
+    $vntPayload = Join-Path $payload 'resources\vnt'
+    $null = [IO.Directory]::CreateDirectory($vntPayload)
+    foreach ($name in @('bridge-vnt.exe','VNT-Apache-2.0.txt','Bridge-VNT-LICENSE.txt','bridge-vnt-source.tar.gz')) {
+        $source = Join-Path $vntDirectory $name
+        Assert-NoReparsePoint $source
+        Copy-Item -LiteralPath $source -Destination (Join-Path $vntPayload $name)
+    }
+    Assert-X64Executable (Join-Path $vntPayload 'bridge-vnt.exe')
+    [IO.File]::WriteAllText((Join-Path $vntPayload 'bridge-vnt.sha256'),
+        (Get-Sha256Hex (Join-Path $vntPayload 'bridge-vnt.exe')) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
     $files = @(
         foreach ($relative in $payloadFiles) {
             $path = Join-Path $payload ($relative.Replace('/', '\'))
@@ -359,7 +378,7 @@ try {
         }
     )
     $manifest = [ordered]@{
-        formatVersion = 7
+        formatVersion = 8
         product = 'Codex Mobile Bridge'
         version = $productVersion
         identifier = $productIdentifier
@@ -390,7 +409,7 @@ try {
         $setupName = "Codex-Mobile-Bridge-$productVersion-Windows-x64-Setup.exe"
         $setup = Join-Path $stage $setupName
         # Keep the preview transaction metadata in the ZIP only. The NSIS
-        # input is the same eight verified files in the same staging directory.
+        # input is the same verified payload in the same staging directory.
         Move-Item -LiteralPath (Join-Path $payload 'preview-manifest.json') -Destination $stage
         & node (Join-Path $PSScriptRoot 'package-rust-windows-installer.cjs') $stage
         if ($LASTEXITCODE -ne 0) { throw "Rust Windows installer build failed: $LASTEXITCODE" }

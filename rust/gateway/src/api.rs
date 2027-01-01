@@ -9644,6 +9644,28 @@ mod tests {
                 entry["name"] == "reference.txt" && entry["path"] == "reference.txt"
             })
         );
+        let (view_status, viewed) = api_request(
+            &fixture,
+            Method::GET,
+            &format!("/api/sessions/{thread}/workspace?host=local&scope=project&path=&hidden=true&search=&offset=0&sort=name-asc&view=1"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(view_status, StatusCode::OK, "{viewed}");
+        assert_eq!(viewed["canUpload"], false);
+        assert!(
+            viewed["entries"].as_array().unwrap().iter().any(|entry| {
+                entry["name"] == "reference.txt" && entry["path"] == "reference.txt"
+            })
+        );
+        let (unknown_status, _) = api_request(
+            &fixture,
+            Method::GET,
+            &format!("/api/sessions/{thread}/workspace?host=local&scope=project&view=1&unknown=1"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(unknown_status, StatusCode::BAD_REQUEST);
         let canonical_project = std::fs::canonicalize(root)
             .unwrap()
             .to_string_lossy()

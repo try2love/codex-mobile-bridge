@@ -468,7 +468,7 @@ harnessTest('Harness native control verifies rename, compact and independent tas
   await action(usage.getByRole('button',{name:'压缩上下文',exact:true}),'compact');
   await expect(usage).toBeHidden();
   await composer.locator('.context-usage:visible').click();
-  await expect(usage).toContainText('已用 Token · 128');
+  await expect(usage.locator('p').filter({hasText:'已用 Token'}).locator('strong')).toHaveText('128');
   await usage.getByRole('button',{name:'关闭',exact:true}).click();
   await page.getByRole('button',{name:'工作区',exact:true}).click();
   await page.locator('dialog[open] [data-workspace-tool="agents"]').click();

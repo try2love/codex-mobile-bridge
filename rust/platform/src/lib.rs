@@ -10,6 +10,8 @@ mod client_install;
 mod codex_hosted_files;
 #[cfg(windows)]
 mod codex_hosted_pipe;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod codex_hosted_unix;
 #[cfg(windows)]
 mod codex_launch_environment;
 #[cfg(any(windows, test))]

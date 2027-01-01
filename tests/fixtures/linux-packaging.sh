@@ -57,26 +57,30 @@ if [[ $1 == run ]]; then
   exit 0
 fi
 printf '%s\n' "$@" > "$CMB_FIXTURE_CARGO_LOG"
-target='' target_directory='' package=''
+target='' target_directory='' packages=()
 while (($#)); do
   case $1 in
     build|--release|--locked) shift ;;
     --target) target=$2; shift 2 ;;
     --target-dir) target_directory=$2; shift 2 ;;
-    -p) package=$2; shift 2 ;;
+    -p) packages+=("$2"); shift 2 ;;
     *) echo "Unexpected cargo argument: $1" >&2; exit 1 ;;
   esac
 done
-[[ $target == *-unknown-linux-gnu && $target_directory == /* && $package == bridge-* ]]
+[[ $target == *-unknown-linux-gnu && $target_directory == /* && ${#packages[@]} -gt 0 ]]
 [[ $CARGO_TARGET_DIR == "$target_directory" && $CARGO_BUILD_TARGET_DIR == "$target_directory" && $CARGO_BUILD_BUILD_DIR == "$target_directory" ]]
-output="$target_directory/$target/release/$package"
+for package in "${packages[@]}"; do
+[[ $package == bridge-* ]]
+artifact=$package
+[[ $package != bridge-codex ]] || artifact=bridge-codex-hosted
+output="$target_directory/$target/release/$artifact"
 mkdir -p "$(dirname "$output")"
 if [[ $package == bridge-desktop ]]; then
   [[ $TAURI_CONFIG == *'"identifier":"io.github.try2love.codexmobilebridge"'* ]]
   version=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<< "$TAURI_CONFIG")
   [[ -n $version ]]
 else
-  [[ -z ${TAURI_CONFIG:-} ]]
+  [[ -z ${TAURI_CONFIG:-} || " ${packages[*]} " == *' bridge-desktop '* ]]
   version='helper'
 fi
 cat > "$output" <<ARTIFACT
@@ -88,6 +92,7 @@ fi
 printf '%s\n' '$package fixture $target'
 ARTIFACT
 chmod 755 "$output"
+done
 TOOL
 cat > "$tools/readelf" <<'TOOL'
 #!/bin/bash
@@ -177,6 +182,11 @@ for architecture in x86_64 aarch64; do
     manifest="$helper_directory/bridge-remote.manifest.json"
     [[ -x $helper && -f $manifest ]]
     if [[ $variant == desktop ]]; then
+      hosted="$unpacked/$binary-linux-$archive_arch/resources/codex/bridge-codex-hosted-linux-$archive_arch/bridge-codex-hosted"
+      cmp "$hosted" "$root/relative-target/$target/release/bridge-codex-hosted"
+      [[ $(sha256sum "$hosted" | cut -d ' ' -f 1) == "$(sed -n 's/.*"sha256": "\([^"]*\)".*/\1/p' "$hosted.manifest.json")" ]]
+      grep -Fq '"protocol": "cmb-codex-hosted/1"' "$hosted.manifest.json"
+      grep -Fq "\"architecture\": \"$architecture\"" "$hosted.manifest.json"
       "${base[@]}" "CMB_FIXTURE_ARCH=$architecture" "CMB_FIXTURE_MACHINE=$machine" "CARGO_BUILD_TARGET=$target" \
         bash "$packager" desktop --unpacked > "$fixture/dir.log"
       payload=$(sed -n 's/^Linux desktop directory: //p' "$fixture/dir.log")

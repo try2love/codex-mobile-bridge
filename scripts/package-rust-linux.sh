@@ -83,6 +83,7 @@ name="$binary-linux-$arch"
 build=(cargo build --release --locked --target "$target" --target-dir "$CARGO_TARGET_DIR" -p "$binary")
 if [[ $1 == desktop ]]; then
   source "$root/scripts/package-rust-product.sh"
+  build+=(-p bridge-codex)
   TAURI_CONFIG="$product_config" "${build[@]}"
 else
   "${build[@]}"
@@ -96,10 +97,12 @@ if [[ $1 == cli || $1 == relay ]]; then
     exit 1
   fi
 fi
-if [[ $1 == cli ]]; then
+if [[ $1 == cli || $1 == desktop ]]; then
   cargo run --locked --release -p bridge-tools --bin build-vnt
   verify_elf dist/vnt/bridge-vnt
   verify_libraries dist/vnt/bridge-vnt >/dev/null
+fi
+if [[ $1 == cli ]]; then
   env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS PATH='' "$executable" --version
 elif [[ $1 == desktop ]]; then
   verify_desktop_identity "$executable"
@@ -111,7 +114,13 @@ trap '[[ $(realpath "$stage") == "$output"/.package.???????? ]] && rm -rf -- "$s
 mkdir "$stage/$name"
 install -m 755 "$executable" "$stage/$name/$binary"
 install -m 644 LICENSE NOTICE "$stage/$name/"
-if [[ $1 == cli ]]; then
+if [[ $1 == desktop ]]; then
+  hosted="$CARGO_TARGET_DIR/$target/release/bridge-codex-hosted"
+  verify_elf "$hosted"
+  verify_libraries "$hosted" >/dev/null
+  bash "$root/scripts/package-rust-helper.sh" "$hosted" "$stage/$name/resources/codex/bridge-codex-hosted-linux-$arch" hosted
+fi
+if [[ $1 == cli || $1 == desktop ]]; then
   cloud_dir="$stage/$name/resources/vnt"
   mkdir -p "$cloud_dir"
   install -m 755 dist/vnt/bridge-vnt "$cloud_dir/"

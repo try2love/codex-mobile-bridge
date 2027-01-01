@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[桌面重新承载网关与原生会话](../../proposed/architecture/2027-01-01-rust-desktop-gateway.md)承接本轮同进程网关、跨平台 Hosted 初始化和 Windows 交付。下文保留本篇独立理由与原验收范围；当前扩展能力和现场验收缺口见该记录。
+
 > 历史实现：本篇桌面同进程 Gateway 已被[Tauri 桌面仅作本机命令宿主](2026-12-20-rust-desktop-command-host.md)取代；当前 Tauri 不运行 Gateway、不提供 HTTP listener。下文桌面行为与验证只代表历史版本，Linux CLI 服务生命周期仍有效。
 
 ## Problem

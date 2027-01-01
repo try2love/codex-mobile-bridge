@@ -814,6 +814,21 @@ test('an occupied port ends the pending startup indication',async()=>{
   assert.equal(ui.gateway.failure.portOccupied,true);
 });
 
+test('a rejected start refreshes port conflicts and permits one explicit retry',async()=>{
+  const ui=await renderer();let starts=0;
+  ui.api.start=async()=>{starts++;ui.value.runtime.portOccupied=true;throw Error('Address in use');};
+  await ui.start();
+  assert.equal(starts,1);
+  assert.equal(ui.gateway.starting,false);
+  assert.equal(ui.gateway.failure.portOccupied,true);
+  assert.equal(ui.nodes.get('start').disabled,false);
+  ui.api.start=async()=>{starts++;ui.value.runtime={running:true,portOccupied:false};return {started:true};};
+  await ui.start();
+  assert.equal(starts,2);
+  assert.equal(ui.gateway.running,true);
+  assert.equal(ui.gateway.failure,null);
+});
+
 test('runtime polling preserves a newer save notification',async()=>{
   const ui=await renderer();await ui.start();
   await ui.nodes.get('settings').onsubmit({preventDefault(){}});

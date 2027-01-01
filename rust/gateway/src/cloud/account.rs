@@ -1,11 +1,19 @@
 //! The only serializable public value is the identity reviewed in the terminal.
-use super::{Device, PROTOCOL, exact_origin, response_json};
-use anyhow::{Context, Result, ensure};
+use super::exact_origin;
+#[cfg(any(target_os = "linux", test))]
+use super::{Device, PROTOCOL, response_json};
+#[cfg(any(target_os = "linux", test))]
+use anyhow::Context;
+use anyhow::{Result, ensure};
+#[cfg(any(target_os = "linux", test))]
 use aws_lc_rs::agreement::{PrivateKey, X25519};
+#[cfg(any(target_os = "linux", test))]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", test))]
 use serde_json::json;
 use uuid::Uuid;
+#[cfg(any(target_os = "linux", test))]
 use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +39,7 @@ impl CloudProfile {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(target_os = "linux", test))]
 pub(super) struct Credential {
     pub profile: CloudProfile,
     private_key: [u8; 32],
@@ -38,6 +47,7 @@ pub(super) struct Credential {
     pub access_token: String,
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl Drop for Credential {
     fn drop(&mut self) {
         self.private_key.zeroize();
@@ -46,6 +56,7 @@ impl Drop for Credential {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl Credential {
     pub fn new(profile: CloudProfile) -> Self {
         Self {
@@ -88,6 +99,7 @@ impl Credential {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(super) async fn login(
     client: &reqwest::Client,
     origin: &str,
@@ -134,6 +146,7 @@ pub(super) async fn login(
     Ok((profile, access))
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(super) async fn logout(client: &reqwest::Client, origin: &str, token: &str) -> Result<()> {
     let request = client
         .post(format!("{origin}/v1/auth/logout"))

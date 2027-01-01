@@ -30,7 +30,7 @@ test('Tauri reuses the original desktop overview structure without migration-onl
 
 test('Tauri disables unsupported Gateway actions without replacing original markup', () => {
   const renderer = read('desktop/shell/renderer.js');
-  assert.match(renderer, /const gatewayActionsAvailable=api.desktopServiceMode!=='cli-only'/);
+  assert.match(renderer, /const gatewayActionsAvailable=api.capabilities\?\.gateway\?\?api.desktopServiceMode!=='cli-only'/);
   assert.match(renderer, /!gatewayActionsAvailable||blocked/);
   assert.match(renderer, /!gatewayActionsAvailable||networkApplying/);
   assert.match(renderer, /!gatewayActionsAvailable||!running/);

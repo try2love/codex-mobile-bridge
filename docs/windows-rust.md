@@ -1,8 +1,8 @@
 # Windows Rust/Tauri 开发预览
 
-此预览用 Tauri 桌面程序替换本机已安装目录的启动入口，支持通过安装记录回滚。它不是签名发布包、NSIS 安装器或正式升级；预览不会迁移旧版账户、认证或绑定。继续保留旧版卸载注册和备份，**不要运行旧版卸载器**，以免它移除预览正在使用的安装目录。
+当前开发包使用 Tauri 桌面程序，复用已有资料目录和原版界面。ZIP 提供可恢复的预览事务；Setup 提供显式安装、升级、中断恢复和回滚。Windows 2.2.5 的异常安装登记仅在完整载荷和卸载器摘要符合已核验基线时修复。正式签名与线上更新链仍需单独验收；用户资料独立于程序备份保存。
 
-当前 Tauri UI 复用项目原有 desktop/ 与 web/ 前端。网关启停、端口修改、工作台跳转与文件传输阈值等服务项在桌面模式禁用。详情见[复用现有桌面界面](../.agents/notes/implemented/simplification/2026-12-22-rust-tauri-restore-original-desktop-ui.md)。
+当前 Tauri UI 复用项目原有 desktop/ 与 web/ 前端。概览的「启动网关」、工作台、网络设置、局域网配对和云账号连接由本进程管理；关闭主窗口、托盘退出和系统退出先释放网关。运行中修改端口或认证沿用原版重启确认，并重新核验资料目录与运行实例。Linux CLI 继续提供独立服务入口。实现与验收范围见[桌面网关计划](../.agents/notes/proposed/architecture/2027-01-01-rust-desktop-gateway.md)。
 
 默认 Codex 的原版账号页和客户端开关已接入 Rust 初始化。确认后优先复用已经核验的同一 App 连接；没有可复用连接而 App 仍运行时，先展示任务核验缺口；在电脑端检查并保存工作后，可再次确认正常退出和初始化。取消会撤销本次确认；已知任务、审批、未决写入或目标变化继续拒绝。只有原 App、renderer 与内置 writer 全部退出，才由选定安装的内置 CLI 建立连接。尚未配置的本机开关会先显示原版初始化确认，不启动 Gateway。停用只撤销 Bridge 接入和普通启动登记，当前 App 与任务继续运行；重新启用只登记后续普通启动。启动结果未知时保留回执，刷新或新 UUID 都不会再次启动；确认原 App 和内置原生进程均已退出后，还需一次新的初始化确认。Windows x64 已用官方 App 独立副本和内置 CLI 验证会话创建、发送、停止、审批重接、菜单正常退出和二次冷启动。同一专项使用合成 API 身份与回环模型。真实账号及实际用户升级仍待验收。详见[Hosted stdio 迁移](../.agents/notes/proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md)。
 
@@ -48,9 +48,9 @@ npm run build:windows
 powershell -ExecutionPolicy Bypass -File scripts/package-rust-windows.ps1
 ```
 
-`npm run build:windows:rust:installer` 生成 ZIP 和同批八个文件的 NSIS 安装候选，校验解包后的载荷并输出 SHA-256。载荷包括桌面 EXE、许可证与说明、Linux x64 SSH helper 及其清单，以及 `resources/codex/bridge-codex-hosted-windows-x64/` 中的 Rust Hosted EXE 与清单。Hosted 组件须匹配当前 Cargo 版本、固定协议、Windows x64 架构和 SHA-256；安装和卸载只处理明确列出的文件。候选 Setup 要求当前用户已安装 WebView2，首次安装目标目录必须为空。已有登记时须显式选择安装事务。`desktop.yml` 的 `rust-windows` 作业以 `-Installer` 调用相同的 Rust 脚本，将安装器、ZIP、候选清单和对应摘要上传为 `bridge-desktop-windows-x64-rust-build`，供 `rust-assembly` 核对。
+`npm run build:windows:rust:installer` 生成 ZIP 和同批载荷的 NSIS 安装候选，校验解包后的载荷并输出 SHA-256。载荷包括桌面 EXE、许可证与说明、Linux x64 SSH helper 及其清单、`resources/codex/bridge-codex-hosted-windows-x64/` 中的 Rust Hosted EXE 与清单，以及 `resources/vnt/` 的 VNT 助手、摘要、许可证与对应源码。Hosted 组件须匹配当前 Cargo 版本、固定协议、Windows x64 架构和 SHA-256；安装和卸载只处理明确列出的文件。候选 Setup 要求当前用户已安装 WebView2，首次安装目标目录必须为空。已有登记时须显式选择安装事务。`desktop.yml` 的 `rust-windows` 作业以 `-Installer` 调用相同的 Rust 脚本，将安装器、ZIP、候选清单和对应摘要上传为 `bridge-desktop-windows-x64-rust-build`，供 `rust-assembly` 核对。
 
-Windows Rust 候选构建从 `package.json` 读取 Tauri 产品版本与 `build.appId`，仅在 `cargo build` 子进程环境中临时用 `TAURI_CONFIG` 覆盖配置；构建后恢复调用者原有环境变量。`rust/desktop/build.rs` 也从 `package.json.version` 导出 `BRIDGE_PRODUCT_VERSION`，因此桌面 `update.current` 快照显示产品版本，而不是 Cargo crate 版本。Cargo workspace/crate 版本独立作为远端 helper 版本。新预览包使用 manifest v7，分别记录 `version`、`identifier` 与 `helperVersion`；安装器继续接受历史 v5 与 v6 manifest（v5 中 `version` 按旧契约解释为 helper 版本），新安装事务使用 v2 的 `productVersion`/`helperVersion` 字段。v5 manifest 未记录独立产品版本，因此从 v5 安装产生的 v2 transaction 只能把旧 `version` 同时记入两个字段。历史 transaction v1 仍按 `previewVersion` 校验旧 helper 并可恢复或回滚。此候选格式不接入正式更新器或正式发布链。 Rust jobs 还会生成 `rust-update-candidate.json` 及 SHA-256 sidecar，记录产品 identifier/version、Rust archive、平台架构和 `rust-preview-transaction-v2`。该 manifest 明确 `signed:false`、`updaterReady:false`，不由桌面 updater 消费，也不替代旧 `bridge-update.json`；正式签名、来源 attestation、安装器和历史升级验收完成前，Rust ZIP 不能作为应用内更新。
+Windows Rust 候选构建从 `package.json` 读取 Tauri 产品版本与 `build.appId`，仅在 `cargo build` 子进程环境中临时用 `TAURI_CONFIG` 覆盖配置；构建后恢复调用者原有环境变量。`rust/desktop/build.rs` 也从 `package.json.version` 导出 `BRIDGE_PRODUCT_VERSION`，因此桌面 `update.current` 快照显示产品版本，而不是 Cargo crate 版本。Cargo workspace/crate 版本独立作为远端 helper 版本。新预览包使用 manifest v8，分别记录 `version`、`identifier` 与 `helperVersion`；安装器继续接受历史 v5、v6 与 v7 manifest（v5 中 `version` 按旧契约解释为 helper 版本），新安装事务使用 v2 的 `productVersion`/`helperVersion` 字段。v5 manifest 未记录独立产品版本，因此从 v5 安装产生的 v2 transaction 只能把旧 `version` 同时记入两个字段。历史 transaction v1 仍按 `previewVersion` 校验旧 helper 并可恢复或回滚。此候选格式不接入正式更新器或正式发布链。 Rust jobs 还会生成 `rust-update-candidate.json` 及 SHA-256 sidecar，记录产品 identifier/version、Rust archive、平台架构和 `rust-preview-transaction-v2`。该 manifest 明确 `signed:false`、`updaterReady:false`，不由桌面 updater 消费，也不替代旧 `bridge-update.json`；正式签名、来源 attestation、安装器和历史升级验收完成前，Rust ZIP 不能作为应用内更新。
 
 Windows 本机归档命令也在暂存目录生成候选更新清单和它的摘要，与本次 ZIP 一同输出；重复打包会刷新已有清单。`-Unpacked` 只输出程序目录。生成失败或目标路径不合法时不替换原有归档，不需要再手动补跑清单生成器。
 

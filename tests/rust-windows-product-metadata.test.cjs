@@ -18,7 +18,7 @@ test('Windows Rust package separates product identity from Cargo helper version'
 
   const manifest = packager.match(/\$manifest\s*=\s*\[ordered\]@\{([\s\S]*?)\n\s*\}/);
   assert.ok(manifest, 'the package manifest is explicitly constructed');
-  assert.match(manifest[1], /formatVersion\s*=\s*7/);
+  assert.match(manifest[1], /formatVersion\s*=\s*8/);
   assert.match(manifest[1], /version\s*=\s*\$productVersion/);
   assert.match(manifest[1], /identifier\s*=\s*\$productIdentifier/);
   assert.match(manifest[1], /helperVersion\s*=\s*\$helperVersion/);

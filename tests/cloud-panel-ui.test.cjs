@@ -707,6 +707,24 @@ function multipleAccounts(readOnlyProfiles=false){
   };
 }
 
+test('native cloud requests bind the selected account generation and keep manual expiry retries explicit',async()=>{
+  const {ui,a,b,open,toggle}=multipleAccounts();
+  ui.context.window.bridgeDesktop.cloudGenerationBound=true;
+  await open(a.profile_id);
+  ui.calls.length=0;
+  await ui.node('refresh-entitlement').onclick();await ui.flush();
+  const expiry=ui.calls.find(call=>call.action==='entitlement');
+  assert.equal(expiry.profile_id,a.profile_id);
+  assert.equal(expiry.connection_generation,1);
+  assert.equal(expiry.manual,true);
+  await toggle(b.profile_id,false);
+  const change=ui.calls.find(call=>call.action==='set-enabled');
+  assert.equal(change.profile_id,b.profile_id);
+  assert.equal(change.connection_generation,1);
+  assert.equal(change.enabled,false);
+  assert.equal(a.connection_generation,1);
+});
+
 test('only a fresh live pairing notice opens the verified account once, without writing permissions',async()=>{
   const {ui,a,b,c,aggregate}=multipleAccounts();
   const start=ui.context.Date.now(),request={binding_id:'request-one',requested_at_ms:start,expires_at_ms:start+600000};

@@ -23,6 +23,7 @@ required-features = ["native-fixtures"]
 bridge-app.workspace = true
 bridge-codex.workspace = true
 bridge-domain.workspace = true
+bridge-gateway.workspace = true
 bridge-dsh-package.workspace = true
 bridge-model-catalog.workspace = true
 bridge-platform.workspace = true
@@ -41,6 +42,7 @@ tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-dialog = "2"
 tokio = { workspace = true, features = ["fs"] }
 open = "5"
+qrcode = { version = "0.15", default-features = false, features = ["std", "svg"] }
 sha2.workspace = true
 hex.workspace = true
 uuid.workspace = true
@@ -48,6 +50,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 http = "1"
+rcgen = "0.14"
+tokio-rustls = "0.26"
 rusqlite.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -55,4 +59,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Stora
 
 [target.'cfg(windows)'.dev-dependencies]
 time = { version = "0.3", features = ["formatting"] }
-windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Gdi", "Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_StationsAndDesktops", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Credentials", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_StationsAndDesktops", "Win32_System_Threading"] }

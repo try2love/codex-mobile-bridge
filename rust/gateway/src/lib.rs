@@ -2,10 +2,10 @@ mod accounts;
 mod api;
 mod assets;
 mod auth;
-#[cfg(any(target_os = "linux", test))]
 mod cloud;
+pub use cloud::{CloudConnection, CloudProfile};
 #[cfg(target_os = "linux")]
-pub use cloud::{CloudConnection, CloudEnrollment, CloudProfile, CloudRegistration};
+pub use cloud::{CloudEnrollment, CloudRegistration};
 mod creation;
 #[cfg(target_os = "linux")]
 mod harness;
@@ -25,6 +25,7 @@ mod updates;
 mod uploads;
 mod workspace;
 
+pub use auth::save_gateway_password;
 pub use auth::{AuthDevicesCommand, Pairing, PairingProof};
 pub use bridge_app::{RemoteLibraryFactory, WslRemoteLibraryFactory, WslRemoteWriterFactory};
 pub use bridge_domain::IpAccessPolicy;

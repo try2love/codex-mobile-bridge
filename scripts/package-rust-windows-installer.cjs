@@ -11,10 +11,13 @@ const root = path.resolve(__dirname, '..');
 const helper = 'resources/remote/bridge-remote-linux-x64/bridge-remote';
 const hosted = 'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted';
 const files = [product.build.productName + '.exe', 'LICENSE', 'NOTICE', 'README.md',
-  helper, helper + '.manifest.json', hosted + '.exe', hosted + '.manifest.json'];
+  helper, helper + '.manifest.json', hosted + '.exe', hosted + '.manifest.json',
+  'resources/vnt/bridge-vnt.exe', 'resources/vnt/bridge-vnt.sha256',
+  'resources/vnt/VNT-Apache-2.0.txt', 'resources/vnt/Bridge-VNT-LICENSE.txt',
+  'resources/vnt/bridge-vnt-source.tar.gz'];
 
 function checkPayload(directory, manifest, expectedVersion = product.version) {
-  assert.equal(manifest.formatVersion, 7);
+  assert.equal(manifest.formatVersion, 8);
   assert.equal(manifest.identifier, product.build.appId);
   assert.equal(manifest.version, expectedVersion);
   assert.equal(manifest.product, product.build.productName);
@@ -36,6 +39,9 @@ function checkPayload(directory, manifest, expectedVersion = product.version) {
     assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256, file.path);
   }
   assert.equal(manifest.files.find(file => file.path === files[0]).sha256, manifest.sha256);
+  const vnt = fs.readFileSync(path.join(directory, 'resources/vnt/bridge-vnt.exe'));
+  assert.equal(fs.readFileSync(path.join(directory, 'resources/vnt/bridge-vnt.sha256'), 'utf8').trim(),
+    createHash('sha256').update(vnt).digest('hex'));
   const component = JSON.parse(fs.readFileSync(path.join(directory, hosted + '.manifest.json'), 'utf8'));
   assert.deepEqual(Object.keys(component).sort(), ['formatVersion', 'version', 'protocol', 'platform',
     'architecture', 'executable', 'sha256', 'size'].sort());
@@ -67,6 +73,7 @@ function setupInclude(stage, manifest, fixtureId) {
   const guid = fixtureId || '36883bea-4af2-555e-ace9-54ede116018b';
   fs.writeFileSync(output, [
     '!define CMB_EXPECTED_GUID "' + guid + '"',
+    '!define CMB_RUNNING_EXE "' + (fixtureId ? 'cmb-fixture-' + fixtureId + '.exe' : '${APP_EXECUTABLE_FILENAME}') + '"',
     '!define CMB_PAYLOAD "' + fingerprint.digest('hex') + '"',
     '!define CMB_SETUP_TOOL "' + helper.replaceAll('$', () => '$$') + '"',
     source,
@@ -144,7 +151,7 @@ async function compileInstaller(stage, manifest, isolation) {
   const installed = path.join(stage, 'installed');
   extract(path.join(unpacked, '$PLUGINSDIR', 'app-64.7z'), installed);
   checkPayload(installed, manifest, version);
-  console.log('Verified all eight Rust payload files inside the x64 NSIS installer.');
+  console.log(`Verified all ${files.length} Rust payload files inside the x64 NSIS installer.`);
 }
 
 if (require.main === module) {

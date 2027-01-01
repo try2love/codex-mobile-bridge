@@ -11,10 +11,17 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use uuid::Uuid;
 
+mod management;
+mod mobile;
 mod session;
 #[cfg(test)]
 mod tests;
-pub use session::ExpiryCheck;
+mod web;
+pub use management::{AccountStore, Enrollment, Logout};
+pub use mobile::{MobileBinding, mobile_permission};
+pub use session::{ExpiryCheck, Session};
+pub use session::{GatewayCredential, gateway_credential};
+pub use web::{WebAccess, web_access};
 
 pub fn exact_origin(value: &str) -> Result<Url> {
     ensure!(
@@ -31,7 +38,7 @@ pub fn exact_origin(value: &str) -> Result<Url> {
     Ok(url)
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Config {
     origin: String,
@@ -57,15 +64,17 @@ impl Config {
     }
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Profile {
     config: Config,
     connection_enabled: bool,
     connection_generation: u64,
+    #[serde(default, skip_serializing_if = "enrollment_complete")]
+    enrollment_pending: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Registry {
     version: u8,
@@ -73,6 +82,9 @@ struct Registry {
     profiles: BTreeMap<String, Profile>,
 }
 
+fn enrollment_complete(pending: &bool) -> bool {
+    !pending
+}
 fn registry(root: &Path) -> Result<(Registry, bool)> {
     if let Some(bytes) = read_registration_file(&root.join("cloud-profiles.json"), 1024 * 1024)? {
         let data: Registry = serde_json::from_slice(&bytes)?;
@@ -95,6 +107,7 @@ fn registry(root: &Path) -> Result<(Registry, bool)> {
                     config,
                     connection_enabled: true,
                     connection_generation: 1,
+                    enrollment_pending: false,
                 },
             );
         }
@@ -206,14 +219,20 @@ pub fn status(root: &Path) -> Result<Value> {
         let config = &profile.config;
         let cached = cached(root, &id, &profile, single).unwrap_or_default();
         let migration = session::migration_required(root, &id)?;
+        let web = web::state(root, &id, &config.gateway_id);
         profiles.push(json!({
             "profile_id":id, "configured":true, "enabled":profile.connection_enabled,
             "origin":config.origin, "account_id":config.account_id, "gateway_id":config.gateway_id,
             "login":config.login, "connection_generation":profile.connection_generation,
-            "runtime":{"state":if profile.connection_enabled {"stopped"} else {"disabled"}},
+            "runtime":if profile.enrollment_pending {json!({"state":"unavailable","code":"login_required"})}else{json!({"state":if profile.connection_enabled {"stopped"} else {"disabled"}})},
+            "login_required":profile.enrollment_pending,
             "credentials_migration_required":migration,
             "entitlement":cached.as_ref().and_then(|value| value.value.as_ref()),
             "entitlement_error":cached.and_then(|value| value.error),
+            "web_access":match web {
+                Ok(state) => json!({"allowed":state.allowed,"revision":state.revision,"error":""}),
+                Err(_) => json!({"allowed":false,"revision":0,"error":"web_access_storage_error"}),
+            },
         }));
     }
     verify_directory(root, identity)?;

@@ -242,6 +242,10 @@ struct WorkspaceQuery {
     search: String,
     offset: usize,
     sort: Option<String>,
+    // The original workbench sends an opaque list-cache hint. Full listings
+    // remain valid when this gateway does not advertise a cached view version.
+    #[serde(rename = "view")]
+    _view: Option<String>,
 }
 
 async fn json_read(read: impl FnOnce() -> Result<Value, String> + Send + 'static) -> Response {

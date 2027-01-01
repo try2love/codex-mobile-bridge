@@ -190,6 +190,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge-cloud-protocol"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "sha2 0.10.9",
+ "snow",
+ "url",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "bridge-vnt"
 version = "0.1.0"
 dependencies = [
@@ -315,6 +328,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "bridge-cloud-protocol",
  "bridge-vnt",
  "bytes",
  "chacha20poly1305",
@@ -2103,6 +2117,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1_smol"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbfa15b3dddfee50a0fff136974b3e1bde555604ba463834a7eb7deb6417705d"
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2646,6 +2666,7 @@ dependencies = [
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
+ "sha1_smol",
  "wasm-bindgen",
 ]
 
@@ -3088,6 +3109,7 @@ version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13084392c5e4bc371903e2935a5eaeed24905a7511356b883835e18a78f6879"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

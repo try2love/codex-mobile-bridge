@@ -1917,7 +1917,8 @@ mod tests {
     #[test]
     fn inspects_local_directory_identity_and_rejects_symlinks() {
         let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("workspace");
+        let root = temp.path().canonicalize().unwrap();
+        let directory = root.join("workspace");
         std::fs::create_dir(&directory).unwrap();
         let first = inspect_local_directory(&directory).unwrap();
         let second = inspect_local_directory(&directory).unwrap();
@@ -1925,7 +1926,7 @@ mod tests {
         assert_eq!(first.canonical_path, directory.to_str().unwrap());
         assert!(first.object_id.starts_with("unix:"));
 
-        let link = temp.path().join("link");
+        let link = root.join("link");
         std::os::unix::fs::symlink(&directory, &link).unwrap();
         assert!(inspect_local_directory(Path::new(&link)).is_err());
     }

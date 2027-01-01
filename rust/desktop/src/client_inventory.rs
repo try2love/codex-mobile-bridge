@@ -7,6 +7,8 @@ use std::path::Path;
 
 #[cfg(windows)]
 pub(crate) mod paths;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod unix_paths;
 
 pub(super) fn legacy_settings(legacy: Option<&Path>) -> Result<Value> {
     let Some(bytes) = crate::zcode_mid::read_legacy_desktop_settings(legacy)? else {
@@ -169,7 +171,7 @@ pub fn snapshot(directory: &Directory, legacy: Option<&Path>) -> Value {
         "deepseekPlugin": plugin,
         "instanceError": error,
         "inventoryAvailable": snapshot.available,
-        "applicationPathsSupported": cfg!(windows) && snapshot.available,
+        "applicationPathsSupported": cfg!(any(target_os = "linux", target_os = "macos")) || (cfg!(windows) && snapshot.available),
         "gatewayRunning": false,
         "wslSupported": false,
         "wslManagementAvailable": false

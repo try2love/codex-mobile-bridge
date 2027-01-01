@@ -1,7 +1,7 @@
 'use strict';
 
 function DesktopMaintenance({ $, api, t, feedback, read, startupSaved, chooseDirectory }) {
-  const gateway = api.desktopServiceMode !== 'cli-only';
+  const gateway = api.capabilities?.gateway ?? api.desktopServiceMode !== 'cli-only';
   let generation = 0,
     transferRevision = 0,
     logRevision = 0,

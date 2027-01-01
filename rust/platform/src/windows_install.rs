@@ -26,7 +26,7 @@ use winreg::{
 pub const PRODUCT_GUID: &str = "36883bea-4af2-555e-ace9-54ede116018b";
 pub const EXECUTABLE: &str = "Codex Mobile Bridge.exe";
 pub const UNINSTALLER: &str = "Uninstall Codex Mobile Bridge.exe";
-pub const FILES: [&str; 8] = [
+pub const FILES: [&str; 13] = [
     EXECUTABLE,
     "LICENSE",
     "NOTICE",
@@ -35,6 +35,11 @@ pub const FILES: [&str; 8] = [
     "resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json",
     "resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe",
     "resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json",
+    "resources/vnt/bridge-vnt.exe",
+    "resources/vnt/bridge-vnt.sha256",
+    "resources/vnt/VNT-Apache-2.0.txt",
+    "resources/vnt/Bridge-VNT-LICENSE.txt",
+    "resources/vnt/bridge-vnt-source.tar.gz",
 ];
 const MARKER: &str = "BridgeRustInstallV1";
 const CHANGED: &str = "Windows 安装目录或登记已变化";
@@ -62,12 +67,13 @@ fn file_digest(root: &Path, name: &str) -> Result<[u8; 32]> {
 impl Build {
     pub fn inspect(root: &Path, version: &str) -> Result<Self> {
         let identity = directory_identity(root)?;
-        // Preserve the exact earlier Rust install for rollback. The new layout
-        // adds only the two Hosted files; user-owned additions still reject.
+        // Preserve the verified six-file and eight-file layouts for rollback.
         let hosted = directory_metadata(&root.join("resources/codex"))?.is_some();
+        let vnt = directory_metadata(&root.join("resources/vnt"))?.is_some();
+        ensure!(!vnt || hosted, CHANGED);
         for (directory, expected) in [
             ("", 6),
-            ("resources", if hosted { 2 } else { 1 }),
+            ("resources", 1 + usize::from(hosted) + usize::from(vnt)),
             ("resources/remote", 1),
             ("resources/remote/bridge-remote-linux-x64", 2),
         ] {
@@ -87,8 +93,25 @@ impl Build {
                 ensure!(entries.len() == expected, CHANGED);
             }
         }
+        if vnt {
+            let path = root.join("resources/vnt");
+            directory_identity(&path)?;
+            ensure!(
+                fs::read_dir(path)?
+                    .collect::<std::io::Result<Vec<_>>>()?
+                    .len()
+                    == 5,
+                CHANGED
+            );
+        }
         let mut payload = Sha256::new();
-        let files = if hosted { &FILES[..] } else { &FILES[..6] };
+        let files = if vnt {
+            &FILES[..]
+        } else if hosted {
+            &FILES[..8]
+        } else {
+            &FILES[..6]
+        };
         for name in files {
             payload.update(file_digest(root, name)?);
         }
@@ -247,11 +270,12 @@ impl Registration {
         // A crash between the two display writes leaves the incoming name
         // with the outgoing version. Earlier swaps only wrote DisplayVersion.
         let known_name = receipt.as_ref().is_some_and(|record| {
-            record
-                .backups
-                .iter()
-                .chain(record.pending.iter().map(|p| &p.incoming))
-                .any(|saved| name == display_name(&saved.build.version))
+            name == display_name(&record.current.version)
+                || record
+                    .backups
+                    .iter()
+                    .chain(record.pending.iter().map(|p| &p.incoming))
+                    .any(|saved| name == display_name(&saved.build.version))
         });
         ensure!(name == display_name(&version) || known_name, CHANGED);
         Ok(Self {
@@ -270,6 +294,30 @@ impl Registration {
             CHANGED
         );
         receipt.current.check(&self.directory)?;
+        Ok(receipt)
+    }
+    /// Completes registration only after the caller matches a reviewed package baseline.
+    pub fn adopt_verified(&mut self, build: &Build) -> Result<Receipt> {
+        ensure!(
+            self.receipt
+                .as_ref()
+                .is_none_or(|receipt| receipt.current == *build
+                    && receipt.backups.is_empty()
+                    && receipt.pending.is_none()),
+            CHANGED
+        );
+        self.recheck()?;
+        build.check(&self.directory)?;
+        let receipt = Receipt {
+            directory: self.directory.clone(),
+            current: build.clone(),
+            backups: Vec::new(),
+            pending: None,
+        };
+        // Publish the proof first so either display-field write can be recovered.
+        self.publish(receipt.clone())?;
+        self.set_display_version(&build.version)?;
+        self.check_current()?;
         Ok(receipt)
     }
 
@@ -368,6 +416,63 @@ mod payload_tests {
         fs::write(temp.path().join(FILES[7]), b"restored")?;
         fs::create_dir(temp.path().join("resources/user-data"))?;
         assert!(Build::inspect(temp.path(), "2.2.4").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn verified_registration_repair_is_exact_idempotent_and_recovers_partial_display_writes()
+    -> Result<()> {
+        struct Cleanup {
+            keys: (String, String),
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let user = RegKey::predef(HKEY_CURRENT_USER);
+                let _ = user.delete_subkey_all(&self.keys.0);
+                let _ = user.delete_subkey_all(&self.keys.1);
+            }
+        }
+        for files in [&FILES[..6], &FILES[..8], &FILES[..]] {
+            let temp = tempfile::tempdir()?;
+            let install = temp.path().join("isolated install");
+            populate(&install, files)?;
+            let reviewed = Build::inspect(&install, "2.2.5")?;
+            let guid = Uuid::new_v4();
+            let keys = Registration::keys(guid);
+            let _cleanup = Cleanup { keys: keys.clone() };
+            let user = RegKey::predef(HKEY_CURRENT_USER);
+            let (product, _) = user.create_subkey(&keys.0)?;
+            product.set_value("InstallLocation", &install.to_str().context(CHANGED)?)?;
+            let (uninstall, _) = user.create_subkey(&keys.1)?;
+            uninstall.set_value(
+                "UninstallString",
+                &format!(r#""{}" /currentuser"#, install.join(UNINSTALLER).display()),
+            )?;
+            uninstall.set_value("DisplayName", &display_name("2.2.3"))?;
+            uninstall.set_value("DisplayVersion", &"2.2.3")?;
+            let mut registration = Registration::open(guid)?;
+            assert!(registration.check_current().is_err());
+            let mut altered = reviewed.clone();
+            altered.uninstaller = "0".repeat(64);
+            assert!(registration.adopt_verified(&altered).is_err());
+            assert!(Registration::open(guid)?.receipt.is_none());
+            // The installer can resume after publishing its proof but before updating display metadata.
+            registration.publish(Receipt {
+                directory: install.clone(),
+                current: reviewed.clone(),
+                backups: vec![],
+                pending: None,
+            })?;
+            let receipt = registration.adopt_verified(&reviewed)?;
+            assert_eq!(receipt.current, reviewed);
+            assert_eq!(registration.version, "2.2.5");
+            assert_eq!(registration.display_name, display_name("2.2.5"));
+            registration.adopt_verified(&reviewed)?;
+            Registration::open(guid)?.check_current()?;
+            fs::write(install.join("unexpected.txt"), b"user-owned")?;
+            assert!(registration.adopt_verified(&reviewed).is_err());
+            assert_eq!(fs::read(install.join("unexpected.txt"))?, b"user-owned");
+        }
         Ok(())
     }
 }

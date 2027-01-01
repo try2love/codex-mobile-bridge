@@ -186,7 +186,7 @@ impl WslDistributionInventory for PlatformWslDistributionInventory {
 
 pub struct RunningGateway {
     entries: Vec<Arc<Gateway>>,
-    #[cfg(target_os = "linux")]
+    urls: Vec<String>,
     pub(crate) cloud_entry: Arc<Gateway>,
     shutdown: CancellationToken,
     task: Option<JoinHandle<Result<()>>>,
@@ -224,7 +224,7 @@ impl RunningGateway {
         wsl_remote_library_factory: Option<Arc<dyn WslRemoteLibraryFactory>>,
         wsl_remote_writer_factory: Option<Arc<dyn WslRemoteWriterFactory>>,
     ) -> Result<Self> {
-        let guard = directory.lock()?;
+        let guard = directory.runtime_lock()?;
         let profile = directory.read().context("请先设置登录密码")?;
         let display = DisplayPreferences::open(directory)?;
         let display_revision = display.snapshot().revision;
@@ -236,11 +236,19 @@ impl RunningGateway {
         let outlook = Arc::new(Mutex::new(crate::accounts::outlook::Outlook::open(
             directory,
         )));
-        let local = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, profile.port))
-            .await
-            .context("无法监听本机地址，请检查端口是否已被占用")?;
-        let port = local.local_addr()?.port();
-        let mut listeners = vec![local];
+        let mut listeners = Vec::new();
+        if profile.local_access {
+            listeners.push(
+                TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, profile.port))
+                    .await
+                    .context("无法监听本机地址，请检查端口是否已被占用")?,
+            );
+        }
+        let mut port = listeners
+            .first()
+            .map(TcpListener::local_addr)
+            .transpose()?
+            .map_or(profile.port, |address| address.port());
         if profile.lan {
             for row in crate::lan_interfaces()? {
                 if profile
@@ -248,11 +256,19 @@ impl RunningGateway {
                     .as_ref()
                     .is_none_or(|selected| selected.contains(&row.id))
                 {
-                    listeners.push(TcpListener::bind((row.id, port)).await?);
+                    let listener = TcpListener::bind((row.id, port)).await?;
+                    if port == 0 {
+                        port = listener.local_addr()?.port();
+                    }
+                    listeners.push(listener);
                 }
             }
-            ensure!(listeners.len() > 1, "所选局域网入口不可用");
+            ensure!(
+                listeners.len() > usize::from(profile.local_access),
+                "所选局域网入口不可用"
+            );
         }
+        let local_address = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
         let instance = Uuid::new_v4();
         // Issue every listener before publishing any of them. A failed bind or
         // certificate load must not leave a partial set of entry points alive.
@@ -384,23 +400,37 @@ impl RunningGateway {
                 harness: harness.clone(),
             })
         };
-        let entries = listeners
+        let served_entries = listeners
             .iter()
             .map(|listener| {
                 let address = listener.local_addr()?;
                 Ok(entry(address, address.ip().is_loopback()))
             })
             .collect::<Result<Vec<_>>>()?;
+        let urls = served_entries
+            .iter()
+            .map(|entry| entry.origin.clone())
+            .collect();
+        let mut entries = vec![entry(local_address, true)];
+        entries.extend(
+            served_entries
+                .iter()
+                .filter(|entry| !entry.local_management)
+                .cloned(),
+        );
         // The account-Web router has no public listener and never inherits loopback administration.
-        #[cfg(target_os = "linux")]
-        let cloud_entry = entry(listeners[0].local_addr()?, false);
+        let cloud_entry = entry(local_address, false);
         tokio::spawn(crate::notifications::delivery_worker(entries[0].clone()));
         tokio::spawn(crate::accounts::outlook::worker(entries[0].clone()));
         tokio::spawn(crate::notifications::completion_worker(entries[0].clone()));
         tokio::spawn(crate::notifications::deepseek_worker(entries[0].clone()));
         log(directory, "gateway ready")?;
         let mut http = JoinSet::new();
-        for ((listener, entry), tls) in listeners.into_iter().zip(&entries).zip(lan.listeners) {
+        for ((listener, entry), tls) in listeners
+            .into_iter()
+            .zip(&served_entries)
+            .zip(lan.listeners)
+        {
             if let Some(acceptor) = tls {
                 http.spawn(crate::lan::serve(listener, acceptor, entry.clone()));
                 continue;
@@ -433,7 +463,7 @@ impl RunningGateway {
         tokio::spawn(crate::notifications::system::worker(entries[0].clone()));
         Ok(Self {
             entries,
-            #[cfg(target_os = "linux")]
+            urls,
             cloud_entry,
             shutdown,
             task: Some(task),
@@ -473,7 +503,7 @@ impl RunningGateway {
             return json!({"running":false});
         }
         json!({"running":true,"pid":std::process::id(),"instanceId":self.instance(),
-            "url":self.entries[0].origin,"urls":self.entries.iter().map(|entry|&entry.origin).collect::<Vec<_>>()})
+            "url":self.urls.first(),"urls":self.urls})
     }
 
     pub async fn client_inventory(&self) -> Result<Value> {
@@ -625,7 +655,6 @@ impl RunningGateway {
             entry.terminals.shutdown().await;
         }
         self.shutdown.cancel();
-        #[cfg(target_os = "linux")]
         self.cloud_entry.claude_controls.shutdown().await;
         for entry in &self.entries {
             entry.claude_controls.shutdown().await;
@@ -654,6 +683,10 @@ async fn supervise(
     shutdown: CancellationToken,
 ) -> Result<()> {
     let _cancel = shutdown.clone().drop_guard();
+    if http.is_empty() {
+        shutdown.cancelled().await;
+        return Ok(());
+    }
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {},

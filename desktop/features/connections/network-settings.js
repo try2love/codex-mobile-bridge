@@ -90,6 +90,7 @@ async function applyNetwork(edit,dialog){
     if(dialog)dialog.close();
     if(['origins','cloudflared'].includes(edit.setting))delete $(edit.setting).dataset.saved;
     snapshot=await api.snapshot();
+    if(result.restartError)throw Error(t(result.restartError));
   }catch(error){
     showError(error);
     try{snapshot=await api.snapshot();}catch{/* Keep the last verified snapshot until polling resumes. */}

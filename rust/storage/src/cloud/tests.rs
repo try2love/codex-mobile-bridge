@@ -224,6 +224,261 @@ fn rejects_stale_generation_or_untrusted_origins_before_vault_access() -> Result
     Ok(())
 }
 
+#[test]
+fn web_grants_preserve_saved_scope_and_reject_stale_or_damaged_records() -> Result<()> {
+    let (dir, id, config) = fixture()?;
+    let root = dir.path();
+    assert_eq!(web_access(root, &id, 7)?, WebAccess::default());
+    let accounts = AccountStore::open(root)?;
+    assert!(AccountStore::open(root).is_err());
+    assert!(accounts.set_web_access(&id, 6, 0, true).is_err());
+    let permitted = accounts.set_web_access(&id, 7, 0, true)?;
+    assert_eq!(
+        permitted,
+        WebAccess {
+            allowed: true,
+            revision: 1
+        }
+    );
+    assert!(accounts.set_web_access(&id, 7, 0, false).is_err());
+    assert_eq!(web_access(root, &id, 7)?, permitted);
+    let file = root.join("cloud-web-access.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    assert_eq!(
+        saved[format!("{id}:{}", config["gateway_id"].as_str().unwrap())]["allowed"],
+        true
+    );
+    let other = Uuid::new_v4().to_string();
+    assert_eq!(web::state(root, &id, &other)?, WebAccess::default());
+    assert_eq!(
+        accounts.set_web_access(&id, 7, 1, false)?,
+        WebAccess {
+            allowed: false,
+            revision: 2
+        }
+    );
+    for damaged in [
+        "{",
+        "[]",
+        r#"{"unknown":{"allowed":true,"revision":9007199254740992}}"#,
+    ] {
+        fs::write(&file, damaged)?;
+        assert!(web_access(root, &id, 7).is_err());
+        assert!(accounts.set_web_access(&id, 7, 2, true).is_err());
+        let view = status(root)?;
+        assert_eq!(view["profiles"][0]["web_access"]["allowed"], false);
+        assert_eq!(
+            view["profiles"][0]["web_access"]["error"],
+            "web_access_storage_error"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn mobile_pairing_needs_local_approval_and_uncertain_or_revoked_access_stays_closed() -> Result<()>
+{
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (dir, id, config) = fixture()?;
+    let root = dir.path();
+    let mut accounts = AccountStore::open(root)?;
+    accounts.set_enabled(&id, 7, true)?;
+    let mut binding = MobileBinding {
+        id: Uuid::new_v4(),
+        gateway_id: Uuid::parse_str(config["gateway_id"].as_str().unwrap())?,
+        installation_id: Uuid::new_v4(),
+        gateway_public_key: STANDARD.encode([9; 32]),
+        mobile_public_key: STANDARD.encode([7; 32]),
+        status: "pending".into(),
+        access_revision: 0,
+        device_revoked: false,
+        device_name: "Phone".into(),
+        mobile_online: true,
+        replaces_binding_id: String::new(),
+    };
+    assert!(
+        accounts
+            .begin_mobile_access(&id, 8, &binding, true, 0, false)
+            .is_err()
+    );
+    let proof = accounts.mobile_proof(
+        &id,
+        8,
+        &binding,
+        &STANDARD.encode([5; 32]),
+        "Synthetic phone",
+        "synthetic safety code",
+    )?;
+    let repeated = accounts.mobile_proof(
+        &id,
+        8,
+        &binding,
+        &STANDARD.encode([5; 32]),
+        "Synthetic phone",
+        "synthetic safety code",
+    )?;
+    assert_eq!(proof["scan_token"], repeated["scan_token"]);
+    assert!(
+        accounts
+            .mobile_proof(
+                &id,
+                8,
+                &binding,
+                &STANDARD.encode([6; 32]),
+                "Synthetic phone",
+                "other"
+            )
+            .is_err()
+    );
+    let view = accounts.mobile_directory(&id, 8, std::slice::from_ref(&binding))?;
+    assert_eq!(view["devices"][0]["proof_verified"], true);
+    assert_eq!(view["devices"][0]["allowed"], false);
+    let (_, operation) = accounts.begin_mobile_access(&id, 8, &binding, true, 0, true)?;
+    drop(accounts);
+    assert!(mobile_permission(root, &id, 8, &binding).is_err());
+    binding.status = "active".into();
+    binding.access_revision = 1;
+    let accounts = AccountStore::open(root)?;
+    accounts.finish_mobile_access(&id, 8, &binding, operation, true, 0)?;
+    drop(accounts);
+    assert!(mobile_permission(root, &id, 8, &binding).is_ok());
+    let accounts = AccountStore::open(root)?;
+    assert!(
+        accounts
+            .begin_mobile_access(&id, 8, &binding, false, 0, false)
+            .is_err()
+    );
+    let (_, closing) = accounts.begin_mobile_access(&id, 8, &binding, false, 1, false)?;
+    drop(accounts);
+    assert!(mobile_permission(root, &id, 8, &binding).is_err());
+    let accounts = AccountStore::open(root)?;
+    assert!(
+        accounts
+            .finish_mobile_access(&id, 8, &binding, operation, true, 0)
+            .is_err()
+    );
+    binding.status = "disabled".into();
+    binding.access_revision = 2;
+    accounts.finish_mobile_access(&id, 8, &binding, closing, false, 1)?;
+    assert_eq!(
+        accounts.mobile_directory(&id, 8, std::slice::from_ref(&binding))?["devices"][0]["allowed"],
+        false
+    );
+    let mut changed = binding.clone();
+    changed.mobile_public_key = STANDARD.encode([8; 32]);
+    assert!(
+        accounts
+            .begin_mobile_access(&id, 8, &changed, true, 2, false)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn account_enrollment_keeps_identity_and_keys_across_relogin_and_logout() -> Result<()> {
+    use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+    struct Cleanup(Vec<u16>);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            unsafe {
+                CredDeleteW(self.0.as_ptr(), CRED_TYPE_GENERIC, 0);
+            }
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let account = Uuid::new_v4();
+    let origin = "https://relay.example.test";
+    let id = hex::encode(Sha256::digest(format!("{origin}\0{account}")));
+    let _cleanup = Cleanup(
+        format!("{id}@{}", session::service(root)?)
+            .encode_utf16()
+            .chain([0])
+            .collect(),
+    );
+    let login = |access: &str| {
+        serde_json::to_vec(&json!({"account":{"id":account,"login":"fixture"},
+        "access_token":access,"refresh_token":"synthetic-refresh","expires_in":900}))
+    };
+    let mut store = AccountStore::open(root)?;
+    let first = store.reserve(origin, "fixture", &login("synthetic-access-1")?, None)?;
+    assert_eq!(first.profile_id, id);
+    assert!(!first.control_private.is_empty());
+    assert_eq!(status(root)?["profiles"][0]["enabled"], false);
+    assert!(store.set_enabled(&id, first.generation, true).is_err());
+    assert!(
+        store
+            .finish(&first, Uuid::new_v4(), account, &"d".repeat(43))
+            .is_err()
+    );
+    store.finish(&first, first.gateway_id, account, &"d".repeat(43))?;
+    drop(store);
+    let first_view = status(root)?;
+    let generation = first_view["profiles"][0]["connection_generation"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(first_view["profiles"][0]["web_access"]["allowed"], false);
+    let credentials = gateway_credential(root, &id, generation)?;
+    assert_eq!(credentials.gateway_id, first.gateway_id);
+    assert!(credentials.control_private.as_str() == first.control_private.as_str());
+    let mut store = AccountStore::open(root)?;
+    assert!(
+        store
+            .reserve(
+                origin,
+                "fixture",
+                &login("wrong-generation")?,
+                Some((&id, generation - 1))
+            )
+            .is_err()
+    );
+    let second = store.reserve(
+        origin,
+        "fixture",
+        &login("synthetic-access-2")?,
+        Some((&id, generation)),
+    )?;
+    assert_eq!(second.gateway_id, first.gateway_id);
+    assert!(second.control_private.as_str() == first.control_private.as_str());
+    assert!(second.previous_access.as_str() == "synthetic-access-1");
+    assert!(
+        store
+            .finish(&first, first.gateway_id, account, &"x".repeat(43))
+            .is_err()
+    );
+    store.finish(&second, second.gateway_id, account, &"e".repeat(43))?;
+    drop(store);
+    let generation = status(root)?["profiles"][0]["connection_generation"]
+        .as_u64()
+        .unwrap();
+    let mut store = AccountStore::open(root)?;
+    store.set_enabled(&id, generation, false)?;
+    drop(store);
+    assert!(gateway_credential(root, &id, generation).is_err());
+    let generation = status(root)?["profiles"][0]["connection_generation"]
+        .as_u64()
+        .unwrap();
+    let logout = AccountStore::open(root)?.logout(&id, generation)?;
+    assert!(logout.access_token.as_str() == "synthetic-access-2");
+    assert!(logout.credential_clear_error.is_none());
+    assert_eq!(status(root)?["profiles"], json!([]));
+    let raw = session::read_secret(root, &id)?.unwrap();
+    let cleared: Value = serde_json::from_str(&raw)?;
+    for name in ["access_token", "refresh_token", "device_token"] {
+        assert_eq!(cleared[name], "");
+    }
+    assert_eq!(cleared["control_private"], first.control_private.as_str());
+    for name in ["cloud-profiles.json", "cloud-account.lock.lock"] {
+        let content = fs::read_to_string(root.join(name))?;
+        assert!(
+            !content.contains("synthetic-access")
+                && !content.contains(first.control_private.as_str())
+        );
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_scoped_expiry_rotates_once_and_retains_device_authority() -> Result<()> {

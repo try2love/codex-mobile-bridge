@@ -1,7 +1,7 @@
 //! Only the foreground terminal handles the password. The worker receives
 //! reviewed identities, and reads the corresponding Linux Secret Service item.
 use super::{
-    Authority, Device,
+    Authority, CloudConnection, Device,
     account::{self, CloudProfile, Credential},
     connect,
 };
@@ -24,9 +24,8 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{io::AsyncWriteExt, process::Command, task::JoinHandle, time::timeout};
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 use tokio_rustls::rustls::ClientConfig;
-use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 fn client() -> Result<reqwest::Client> {
@@ -40,7 +39,7 @@ fn client() -> Result<reqwest::Client> {
 
 // Keep the checked file open through exec. The helper receives only the one
 // authorized VNT grant on stdin. No search through PATH or a user setting.
-fn packaged_helper(executable: &Path) -> Result<(File, PathBuf)> {
+pub(super) fn packaged_helper(executable: &Path) -> Result<(File, PathBuf)> {
     let base = executable.parent().context("缺少 CLI 安装目录")?;
     let root = base.join("resources/vnt");
     ensure!(root.canonicalize()? == root, "VNT 资源目录无效");
@@ -256,35 +255,6 @@ impl CloudProfile {
     }
 }
 
-pub struct CloudConnection {
-    online: Arc<AtomicBool>,
-    cancel: CancellationToken,
-    task: JoinHandle<()>,
-}
-
-impl CloudConnection {
-    pub fn state(&self) -> &'static str {
-        if self.task.is_finished() {
-            "unavailable"
-        } else if self.online.load(Ordering::Acquire) {
-            "online"
-        } else {
-            "connecting"
-        }
-    }
-
-    pub async fn close(mut self) {
-        self.cancel.cancel();
-        let _ = (&mut self.task).await;
-    }
-}
-
-impl Drop for CloudConnection {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
-}
-
 impl RunningGateway {
     pub fn cloud_web(&self, profile: CloudProfile) -> Result<CloudConnection> {
         ensure!(self.is_running(), "网关已退出");
@@ -308,6 +278,8 @@ impl RunningGateway {
                 let mut secret = load(&profile).await?;
                 ensure!(!secret.device_token.is_empty(), "请重新登录云账号");
                 let authority = Arc::new(Authority {
+                    mobile: None,
+                    web_allowed: true,
                     origin: profile.origin.clone(),
                     web_origin: profile.web_origin.clone(),
                     device: Device {
@@ -347,6 +319,7 @@ impl RunningGateway {
             tokio::select! { biased; _ = stop.cancelled() => (), _ = worker => () }
         });
         Ok(CloudConnection {
+            events: Arc::new(super::mobile::Events::default()),
             online,
             cancel,
             task,

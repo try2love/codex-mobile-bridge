@@ -20,8 +20,12 @@ fn immutable_history_first() {
         })
         .is_err()
     );
-    let product = serde_json::from_str(include_str!("../../../../../package.json")).unwrap();
+    let product = json!({"version":VERSION});
     intel(&a, &a, &product).unwrap();
+    let current: Value = serde_json::from_str(include_str!("../../../../../package.json")).unwrap();
+    if current["version"] != VERSION {
+        assert!(intel(&a, &a, &current).is_err());
+    }
     assert!(intel(&a, &"b".repeat(40), &product).is_err());
     assert_eq!(VERSION, "2.2.5");
     for (v, _, _) in BASELINES {

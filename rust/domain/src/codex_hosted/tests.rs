@@ -51,6 +51,79 @@ fn proof(owner: &mut CodexOwnerIdentity) -> &mut HostedRuntimeIdentity {
         _ => unreachable!(),
     }
 }
+fn posix_fixture() -> CodexOwnerIdentity {
+    let posix = |p: &str| CanonicalPath::new(p, PathFlavor::Posix).unwrap();
+    let mut owner = fixture();
+    owner.thread.cwd = posix("/workspace");
+    owner.runtime.codex_home = posix("/home/user/.codex");
+    owner.runtime.daemon.image = posix("/opt/codex/codex");
+    owner.runtime.selected_executable = owner.runtime.daemon.image.clone();
+    owner.runtime.daemon.user_identity = "uid:1000:linux:boot:pid:[1]".into();
+    let p = proof(&mut owner);
+    p.record_path = posix("/home/user/.codex/bridge-rust-hosted/active.json");
+    p.pipe_name = format!(
+        "/home/user/.codex/bridge-rust-hosted/control-{}.sock",
+        Uuid::new_v4()
+    );
+    p.home_object_id = "unix:device:inode".into();
+    p.app.process.image = posix("/opt/codex/Codex");
+    p.adapter.process.image = posix("/home/user/.codex/bridge-rust-hosted/bin/adapter");
+    for member in [&mut p.app, &mut p.adapter] {
+        member.process.user_identity = "uid:1000:linux:boot:pid:[1]".into();
+    }
+    owner
+}
+#[test]
+fn posix_hosted_owner_requires_private_endpoint_and_same_platform_chain() {
+    let owner = posix_fixture();
+    owner.validate().unwrap();
+    for endpoint in [
+        "/tmp/control.sock".to_owned(),
+        format!(
+            "/home/other/.codex/bridge-rust-hosted/control-{}.sock",
+            Uuid::new_v4()
+        ),
+        "/home/user/.codex/bridge-rust-hosted/control-00000000-0000-0000-0000-000000000000.sock"
+            .to_owned(),
+    ] {
+        let mut changed = owner.clone();
+        proof(&mut changed).pipe_name = endpoint;
+        assert!(changed.validate().is_err());
+    }
+    let mut changed = owner.clone();
+    proof(&mut changed).adapter.process.image = path(r"C:\other.exe");
+    assert!(changed.validate().is_err());
+    let mut changed = owner.clone();
+    proof(&mut changed).native_parent_pid = 10;
+    assert!(changed.validate().is_err());
+}
+#[test]
+fn macos_utility_receipt_is_limited_to_the_selected_app_frameworks() {
+    let posix = |p: &str| CanonicalPath::new(p, PathFlavor::Posix).unwrap();
+    let mut owner = posix_fixture();
+    let p = proof(&mut owner);
+    p.app.process.image = posix("/Applications/Codex.app/Contents/MacOS/Codex");
+    let mut helper = p.app.clone();
+    helper.process.pid = 15;
+    helper.process.creation_token = "150".into();
+    helper.parent_pid = p.app.process.pid;
+    helper.process.image = posix(
+        "/Applications/Codex.app/Contents/Frameworks/Runtime.framework/Helpers/Codex Helper.app/Contents/MacOS/Codex Helper",
+    );
+    p.host = Some(helper);
+    p.adapter.parent_pid = 15;
+    owner.validate().unwrap();
+    for image in [
+        "/Applications/Other.app/Contents/Frameworks/Codex Helper.app/Contents/MacOS/Codex Helper",
+        "/Applications/Codex.app/Contents/Resources/Codex Helper.app/Contents/MacOS/Codex Helper",
+        "/Applications/Codex.app/Contents/Frameworks-other/Codex Helper.app/Contents/MacOS/Codex Helper",
+        "/Applications/Codex.app/Contents/Frameworks/unbundled-helper",
+    ] {
+        let mut changed = owner.clone();
+        proof(&mut changed).host.as_mut().unwrap().process.image = posix(image);
+        assert!(changed.validate().is_err());
+    }
+}
 #[test]
 fn native_receipt_endpoint_keeps_its_exact_shape_and_rejects_mixed_proofs() {
     let native = RuntimeSocketIdentity {

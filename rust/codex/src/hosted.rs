@@ -1,10 +1,13 @@
 //! One App-owned native stdio connection. This module opens no listener and
 //! grants no process identity; endpoint admission belongs to the host adapter.
-#[cfg(any(windows, test))]
+mod arguments;
+#[cfg(any(windows, unix, test))]
 pub(crate) mod client;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, unix, test))]
 pub(crate) mod control;
 mod router;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod unix;
 #[cfg(windows)]
 pub mod windows;
 

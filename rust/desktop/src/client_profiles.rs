@@ -56,6 +56,13 @@ impl ClientProfiles {
     }
 
     pub fn handle(&self, mut value: Value, _zcode_busy: bool) -> Result<Value> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if matches!(
+            value["operation"].as_str(),
+            Some("applications" | "set-application" | "scan-codex")
+        ) {
+            return client_inventory::unix_paths::handle(self, value);
+        }
         #[cfg(windows)]
         if matches!(
             value["operation"].as_str(),

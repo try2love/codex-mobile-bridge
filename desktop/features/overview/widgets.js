@@ -451,7 +451,7 @@ class OverviewWidgets {
 
   async readDevices(data) {
     if (data.devicesReading) return;
-    if (this.api.desktopServiceMode === 'cli-only') {
+    if (this.api.capabilities?.devices === false || (this.api.capabilities?.devices !== true && this.api.desktopServiceMode === 'cli-only')) {
       data.sessions = [];
       data.devicesError = false;
       this.renderDevices();

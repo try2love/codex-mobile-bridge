@@ -121,7 +121,7 @@ struct BrowserLogin {
 }
 
 impl BrowserLogin {
-    fn new(authority: &Authority, expires: u64) -> Result<Self> {
+    fn new(authority: &Authority, expires: u64, mobile: bool) -> Result<Self> {
         let service = &authority.service;
         ensure!(!service.local_management && !service.secure_transport());
         let mut headers = axum::http::HeaderMap::new();
@@ -131,7 +131,11 @@ impl BrowserLogin {
                 &headers,
                 service.profile.session_hours,
                 std::net::Ipv4Addr::LOCALHOST.into(),
-                LoginProof::CloudWeb { expires },
+                if mobile {
+                    LoginProof::CloudMobile { expires }
+                } else {
+                    LoginProof::CloudWeb { expires }
+                },
                 None,
             )
             .map_err(|_| anyhow::anyhow!("cloud login denied"))?;
@@ -151,10 +155,18 @@ impl Drop for BrowserLogin {
 }
 
 pub(super) async fn serve(socket: WebSocket, scope: &Scope) -> Result<()> {
+    let (sink, input) = socket.split();
+    serve_parts(sink, input, scope).await
+}
+pub(super) async fn serve_parts<S, R>(mut sink: S, mut input: R, scope: &Scope) -> Result<()>
+where
+    S: futures_util::Sink<Message> + Unpin,
+    S::Error: std::error::Error + Send + Sync + 'static,
+    R: futures_util::Stream<Item = Result<Message, axum::Error>> + Unpin,
+{
     let mut login: Option<BrowserLogin> = None;
     let mut watch: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
         Box::pin(std::future::pending());
-    let (mut sink, mut input) = socket.split();
     let (out, mut rx) = mpsc::channel::<Message>(16);
     let mut streams = HashMap::new();
     let mut tasks = JoinSet::new();
@@ -183,6 +195,12 @@ pub(super) async fn serve(socket: WebSocket, scope: &Scope) -> Result<()> {
             Message::Text(text) => {
                 ensure!(text.len() <= 16384);
                 let value: Value = serde_json::from_str(&text)?;
+                if scope.mobile && value["kind"] == "ping" {
+                    let id: Uuid = serde_json::from_value(value["id"].clone())?;
+                    ensure!(!id.is_nil() && value["stream_id"] == 0);
+                    send(&out, json!({"kind":"pong","stream_id":0,"id":id})).await?;
+                    continue;
+                }
                 if value["kind"] == "close_session" {
                     // The account server also broadcasts revocations to other active peers.
                     let revoked: Uuid = serde_json::from_value(value["session_id"].clone())?;
@@ -194,13 +212,14 @@ pub(super) async fn serve(socket: WebSocket, scope: &Scope) -> Result<()> {
                 let id = value["stream_id"].as_u64().context("missing stream id")?;
                 ensure!((1..1 << 53).contains(&id));
                 match value["kind"].as_str() {
+                    Some("response_ack") if scope.mobile => continue,
                     Some("request") => {
                         ensure!(tasks.len() < 64 && !streams.contains_key(&id));
                         let req: Start = serde_json::from_value(value)?;
                         let expires = req.validate(scope)?;
                         let authority = scope.authority.clone();
                         if login.is_none() {
-                            let current = BrowserLogin::new(&authority, req.expires)?;
+                            let current = BrowserLogin::new(&authority, req.expires, scope.mobile)?;
                             let headers = current.headers.clone();
                             let auth = current.auth.clone();
                             watch = Box::pin(async move {
@@ -217,12 +236,13 @@ pub(super) async fn serve(socket: WebSocket, scope: &Scope) -> Result<()> {
                         let cancelled = CancellationToken::new();
                         streams.insert(id, (tx, cancelled.clone()));
                         let out = out.clone();
+                        let mobile = scope.mobile;
                         tasks.spawn(async move {
                             let _slot = slot;
                             let result = tokio::select! {
                                 biased;
                                 _ = cancelled.cancelled() => return id,
-                                result = timeout(expires, forward(req, authority, headers, rx, &out)) => result,
+                                result = timeout(expires, forward(req, authority, headers, rx, &out, mobile)) => result,
                             };
                             if !matches!(result, Ok(Ok(()))) {
                                 let _ =
@@ -273,6 +293,7 @@ async fn forward(
     headers: axum::http::HeaderMap,
     mut rx: mpsc::Receiver<Input>,
     out: &Outbound,
+    mobile: bool,
 ) -> Result<()> {
     let id = req.stream_id;
     let mut body = Vec::new();
@@ -292,13 +313,14 @@ async fn forward(
         }
     }
     let path = req.path.split('?').next().unwrap();
-    let adapted = matches!(
-        path,
-        "/" | "/api/auth"
-            | assets::MERMAID_SHELL_PATH
-            | assets::HTML_PREVIEW_SHELL_PATH
-            | assets::VISUALIZE_SHELL_PATH
-    ) || StaticCatalog::embedded().contains_public_asset(path);
+    let adapted = !mobile
+        && (matches!(
+            path,
+            "/" | "/api/auth"
+                | assets::MERMAID_SHELL_PATH
+                | assets::HTML_PREVIEW_SHELL_PATH
+                | assets::VISUALIZE_SHELL_PATH
+        ) || StaticCatalog::embedded().contains_public_asset(path));
     let local = &authority.service.origin;
     let host = local
         .strip_prefix("http://")
@@ -323,7 +345,11 @@ async fn forward(
     request
         .extensions_mut()
         .insert(ConnectInfo("127.0.0.1:50000".parse::<SocketAddr>()?));
-    request.extensions_mut().insert(WebRequest(()));
+    if mobile {
+        request.extensions_mut().insert(super::MobileRequest(()));
+    } else {
+        request.extensions_mut().insert(WebRequest(()));
+    }
     ensure!(
         !authority.generation.is_cancelled()
             && authority.service.auth.session(request.headers()).is_some()

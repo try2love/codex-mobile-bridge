@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id),api=window.bridgeDesktop,t=BridgeI18n.t;
-const gatewayActionsAvailable=api.desktopServiceMode!=='cli-only';
+const gatewayActionsAvailable=api.capabilities?.gateway??api.desktopServiceMode!=='cli-only';
 const quotaContinuationAvailable=api.desktopServiceMode!=='cli-only';
 // Tie all account operations to the profile actually displayed by the renderer.
 const clientApi={
@@ -545,7 +545,8 @@ $('settings').onsubmit=async event=>{
   snapshotEvent++;
   try{
     const directory=snapshot.dataDir;
-    const value=unwrapValidation(await api.save(collect(),directory));
+    const value=await confirmRestart(payload=>api.save(payload,directory),collect());
+    if(value===false)return;
     if(snapshot.dataDir!==directory)return;
     savedFields={...submitted};
     updateDirty();applySnapshot(value);
@@ -657,6 +658,7 @@ async function startGateway(){
     clearTimeout(startingTimer);
     const message=error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
     gatewayStartFailure={dataDir,port,message,portOccupied:error.validation?.field==='port'};
+    await refresh(true);
   }finally{
     startPending=false;
     renderGatewayActions();

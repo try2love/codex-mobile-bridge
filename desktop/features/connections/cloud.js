@@ -3,6 +3,7 @@
 (() => {
   const officialOrigin='https://bridge.apijr.xyz';
   const readOnlyProfiles=window.bridgeDesktop.cloudProfilesReadOnly===true;
+  let loginProfile=null;
   const api=window.bridgeDesktop,t=BridgeI18n.t,root=document.createElement('section'),dialog=document.createElement('dialog'),sponsorDialog=document.createElement('dialog');
   const renewalDialog=document.createElement('dialog'),deviceDialog=document.createElement('dialog'),webQRDialog=document.createElement('dialog'),accountDialog=document.createElement('dialog');
   root.id='cloud-account';root.className='network-section';root.setAttribute('aria-labelledby','cloud-connections-title');
@@ -260,10 +261,15 @@
   const pairingSince=window.performance?.timeOrigin||Date.now(),shownPairings=new Map();
   let pairingRead=false,pairingAgain=false,pairingExpiry;
   function cloudRequest(payload){
+    if(api.cloudGenerationBound===true&&payload.profile_id&&payload.connection_generation===undefined){
+      const profile=profiles?.find(item=>item.profile_id===payload.profile_id)||(state.profile_id===payload.profile_id?state:null);
+      if(profile)payload={...payload,connection_generation:profile.connection_generation};
+    }
     return api.cloud({...payload,...(profileDirectory?{dataDir:profileDirectory}:{})});
   }
   function accountScope(value=state){return value.configured?[profileDirectory,value.origin,value.account_id,value.gateway_id,value.connection_generation||0].join('\0'):'';}
-  function scopedPayload(action,extra={},value=state){return {action,...(value.profile_id?{profile_id:value.profile_id}:{}),...extra};}
+  function scopedPayload(action,extra={},value=state){return {action,...(value.profile_id?{profile_id:value.profile_id,
+    ...(api.cloudGenerationBound===true?{connection_generation:value.connection_generation}:{})}:{}),...extra};}
   function selectedOrigin(){return $('server').value==='official'?officialOrigin:$('origin').value.trim();}
   function authAction(){return authView==='register'?'signup-verify':authView==='password'?'register':authView;}
   function emailCodeScope(){return selectedOrigin()+'\0'+$('login').value.trim().toLowerCase();}
@@ -393,7 +399,7 @@
     const runtime=value.runtime||{};
     return t(runtimeMessages[runtime.state]||runtimeMessages.stopped)+(runtime.code?' · '+codeText(runtime.code):'');
   }
-  const needsLogin=profile=>profile.enabled&&['login_required','authentication_required','access_denied'].includes(profile.runtime?.code);
+  const needsLogin=profile=>profile.login_required===true||profile.enabled&&['login_required','authentication_required','access_denied'].includes(profile.runtime?.code);
   function createProfileRow(profile){
     const id=profile.profile_id,row=document.createElement('div');
     row.className='gateway-setting-row network-row cloud-profile-row';row.setAttribute('data-cloud-profile',id);
@@ -476,7 +482,7 @@
     entitlementFailed=false;
     render();
     try{
-      const scopeFields=readOnlyProfiles?{connection_generation:profile.connection_generation,manual}:{};
+      const scopeFields=readOnlyProfiles||api.cloudGenerationBound===true?{connection_generation:profile.connection_generation,manual}:{};
       const result=await cloudRequest(scopedPayload('entitlement',scopeFields,profile));
       if(!current())return;
       if(result?.profile_id!==profile.profile_id||result.connection_generation!==profile.connection_generation||
@@ -807,6 +813,7 @@
     try{
       const origin=selectedOrigin();
       const payload={action,...extra};
+      if(action==='login'&&api.cloudGenerationBound===true&&loginProfile)Object.assign(payload,{profile_id:loginProfile.profile_id,connection_generation:loginProfile.connection_generation});
       if(!['login','register','signup-code','signup-verify','forgot'].includes(action)&&expectedState.profile_id)payload.profile_id=expectedState.profile_id;
       if(['login','register','signup-code','signup-verify','forgot'].includes(action))payload.origin=origin;
       if(['login','register','signup-code','signup-verify','forgot'].includes(action))payload.login=$('login').value.trim();
@@ -1178,6 +1185,7 @@
   function openLogin(profile){
     if(busy||dialog.open||profiles===null&&state.configured)return;
     clearRegistration();originEdited=true;authView='login';
+    loginProfile=profile||null;
     if(profiles){
       draftOrigin=profile?.origin||officialOrigin;
       $('server').value=draftOrigin===officialOrigin?'official':'custom';

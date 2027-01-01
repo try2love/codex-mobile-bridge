@@ -41,14 +41,18 @@ mod account;
 mod forward;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(target_os = "linux")]
+mod mobile;
+mod runtime;
 pub use account::CloudProfile;
 #[cfg(target_os = "linux")]
-pub use linux::{CloudConnection, CloudEnrollment, CloudRegistration};
+pub use linux::{CloudEnrollment, CloudRegistration};
+pub use runtime::CloudConnection;
 
 // Only the in-process dispatcher can attach this marker. No HTTP header grants it.
 #[derive(Clone)]
 pub(crate) struct WebRequest(());
+#[derive(Clone)]
+pub(crate) struct MobileRequest(());
 
 const PROTOCOL: &str = "bridge-web-proxy-v1";
 
@@ -66,13 +70,14 @@ pub(crate) struct Authority {
     client: reqwest::Client,
     tls: Arc<ClientConfig>,
     helper: PathBuf,
-    #[cfg(target_os = "linux")]
     _helper_file: Option<std::fs::File>,
     service: Shared,
     router: Router,
     online: Arc<AtomicBool>,
     generation: CancellationToken,
     streams: Arc<tokio::sync::Semaphore>,
+    mobile: Option<Arc<mobile::Authority>>,
+    web_allowed: bool,
 }
 
 async fn response_json(request: reqwest::RequestBuilder) -> Result<Value> {
@@ -117,14 +122,20 @@ impl Authority {
         Ok(())
     }
 
-    async fn grant(&self, scope: Uuid) -> Result<Value> {
+    async fn grant(&self, scope: Uuid, mobile: bool) -> Result<Value> {
         let request = self
             .client
             .post(format!("{}/v1/transport/gateway/{scope}", self.origin))
             .bearer_auth(&self.device.device_token)
             .json(&json!({}));
         let value = response_json(request).await?;
-        self.check_grant(scope, &value)?;
+        if mobile {
+            let authority = self.mobile.as_ref().context("手机接入未启用")?;
+            authority.check_grant(self, scope, &value)?;
+        } else {
+            ensure!(self.web_allowed, "云网页访问已关闭");
+            self.check_grant(scope, &value)?;
+        }
         Ok(value)
     }
 }
@@ -137,6 +148,7 @@ struct Scope {
     session: Uuid,
     local: String,
     claimed: AtomicBool,
+    mobile: bool,
     done: CancellationToken,
 }
 
@@ -145,6 +157,11 @@ async fn accept(
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
+    let protocol = if scope.mobile {
+        "bridge-noise-v1"
+    } else {
+        PROTOCOL
+    };
     if scope.done.is_cancelled()
         || headers.contains_key("origin")
         || [
@@ -157,7 +174,7 @@ async fn accept(
         .any(|key| headers.get_all(*key).iter().count() != 1)
         || headers
             .get("sec-websocket-protocol")
-            .is_none_or(|v| v != PROTOCOL)
+            .is_none_or(|v| v != protocol)
         || headers
             .get("x-bridge-local")
             .is_none_or(|v| !bool::from(v.as_bytes().ct_eq(scope.local.as_bytes())))
@@ -172,32 +189,41 @@ async fn accept(
         return StatusCode::FORBIDDEN.into_response();
     }
     let failed = scope.done.clone().drop_guard();
-    let Ok(grant) = scope.authority.grant(scope.id).await else {
+    let Ok(grant) = scope.authority.grant(scope.id, scope.mobile).await else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    if grant["settings"] != scope.settings || grant["web_session_id"] != scope.session.to_string() {
+    if grant["settings"] != scope.settings
+        || (!scope.mobile && grant["web_session_id"] != scope.session.to_string())
+    {
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade
-        .protocols([PROTOCOL])
-        .max_message_size(32777)
+        .protocols([protocol])
+        .max_message_size(32818)
         .on_upgrade(move |socket| async move {
             let _complete = failed;
             tokio::select! {
                 biased;
                 _ = scope.done.cancelled() => (),
                 _ = scope.authority.service.shutdown.cancelled() => (),
-                _ = forward::serve(socket, &scope) => (),
+                _ = async { if scope.mobile { let _ = mobile::serve(socket, &scope).await; } else { let _ = forward::serve(socket, &scope).await; } } => (),
             }
         })
 }
 
 async fn serve_scope(authority: Arc<Authority>, id: Uuid) -> Result<()> {
-    let grant = authority.grant(id).await?;
+    serve_scope_kind(authority, id, false).await
+}
+async fn serve_scope_kind(authority: Arc<Authority>, id: Uuid, mobile: bool) -> Result<()> {
+    let grant = authority.grant(id, mobile).await?;
     let done = authority.generation.child_token();
     let _cancel = done.clone().drop_guard();
     let local = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
-    let session: Uuid = serde_json::from_value(grant["web_session_id"].clone())?;
+    let session: Uuid = if mobile {
+        Uuid::new_v4()
+    } else {
+        serde_json::from_value(grant["web_session_id"].clone())?
+    };
     ensure!(!session.is_nil());
     let scope = Arc::new(Scope {
         authority,
@@ -210,11 +236,19 @@ async fn serve_scope(authority: Arc<Authority>, id: Uuid) -> Result<()> {
         session,
         settings: grant["settings"].clone(),
         claimed: AtomicBool::new(false),
+        mobile,
     });
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let request = json!({"settings":grant["settings"],"local_credential":local,"service_port":listener.local_addr()?.port()});
     let service = Router::new()
-        .route("/bridge-web-vnt", get(accept))
+        .route(
+            if mobile {
+                "/bridge-vnt"
+            } else {
+                "/bridge-web-vnt"
+            },
+            get(accept),
+        )
         .with_state(scope.clone());
     let mut helper = Command::new(&scope.authority.helper)
         .stderr(Stdio::null())
@@ -274,6 +308,7 @@ async fn web_sessions_are_ephemeral_and_only_the_web_router_accepts_them() -> Re
     for proof in [
         LoginProof::CloudWeb { expires },
         LoginProof::VerifiedPassword,
+        LoginProof::CloudMobile { expires },
     ] {
         let (cookie, _) = auth
             .create_bound(&HeaderMap::new(), 12, peer, proof, None)
@@ -285,11 +320,13 @@ async fn web_sessions_are_ephemeral_and_only_the_web_router_accepts_them() -> Re
     let reopened = open()?;
     for (i, headers) in logins.iter().enumerate() {
         assert_eq!(reopened.session(headers).is_some(), i == 1);
-        for web in [false, true] {
+        for source in 0..3 {
             let mut request = Request::new(Body::empty());
             *request.headers_mut() = headers.clone();
-            if web {
+            if source == 0 {
                 request.extensions_mut().insert(WebRequest(()));
+            } else if source == 2 {
+                request.extensions_mut().insert(MobileRequest(()));
             }
             auth.inspect_device(
                 &mut request,
@@ -298,7 +335,7 @@ async fn web_sessions_are_ephemeral_and_only_the_web_router_accepts_them() -> Re
                 peer,
                 true,
             );
-            assert_eq!(auth.session(request.headers()).is_some(), web == (i == 0));
+            assert_eq!(auth.session(request.headers()).is_some(), source == i);
         }
     }
     auth.logout(&logins[0]).unwrap();
@@ -413,13 +450,14 @@ pub(crate) async fn fixture_connection(
         helper,
         service,
         router,
-        #[cfg(target_os = "linux")]
         _helper_file: None,
         origin: "https://127.0.0.1:18878".into(),
         web_origin: "https://127.0.0.1:18879".into(),
         online: Default::default(),
         generation: CancellationToken::new(),
         streams: Arc::new(tokio::sync::Semaphore::new(64)),
+        mobile: None,
+        web_allowed: true,
     }))
     .await
 }
@@ -444,9 +482,21 @@ async fn connect(authority: Arc<Authority>) -> Result<()> {
         "authorization",
         format!("Bearer {}", authority.device.device_token).parse()?,
     );
+    request.headers_mut().insert(
+        "x-bridge-web",
+        if authority.web_allowed {
+            "enabled"
+        } else {
+            "disabled"
+        }
+        .parse()?,
+    );
     request
         .headers_mut()
-        .insert("x-bridge-web", "enabled".parse()?);
+        .insert("x-bridge-control", "access-v1".parse()?);
+    request
+        .headers_mut()
+        .insert("x-bridge-events", "directory-v1".parse()?);
     request
         .headers_mut()
         .insert("sec-websocket-protocol", "bridge-control-v1".parse()?);
@@ -493,13 +543,18 @@ async fn connect(authority: Arc<Authority>) -> Result<()> {
                 match msg.context("control ended")?? {
                 Message::Text(text) => {
                     let event:Value = serde_json::from_str(&text)?;
-                    if event["kind"] == "transport_ready" && event["service"] == "bridge.web.v1" {
+                    if event["kind"]=="access_changed" && event["origin"]==authority.origin
+                        && event["account_id"]==authority.device.account_id.to_string()
+                        && event["device_id"]==authority.device.id.to_string() {bail!("云设备授权已变化，重新核验连接");}
+                    if event["kind"] == "transport_ready" && ((event["service"] == "bridge.web.v1" && authority.web_allowed)
+                        || (event["service"] == "bridge.mobile.v1" && authority.mobile.is_some())) {
                         ensure!(event["origin"] == authority.origin && event["account_id"] == authority.device.account_id.to_string()
                             && event["device_id"] == authority.device.id.to_string(), "foreign transport signal");
                         let scope:Uuid = serde_json::from_value(event["scope_id"].clone())?;
                         if !scope.is_nil() && active.len() < 64 && active.insert(scope) {
                             let auth = authority.clone();
-                            tasks.spawn(async move { let _ = serve_scope(auth,scope).await; scope });
+                            let mobile = event["service"] == "bridge.mobile.v1";
+                            tasks.spawn(async move { if mobile { let _ = serve_scope_kind(auth,scope,true).await; } else { let _ = serve_scope(auth,scope).await; } scope });
                         }
                     }
                 },

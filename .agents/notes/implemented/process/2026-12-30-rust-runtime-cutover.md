@@ -2,6 +2,8 @@
 
 Status: implemented
 
+[桌面重新承载网关与原生会话](../../proposed/architecture/2027-01-01-rust-desktop-gateway.md)承接本轮同进程网关、跨平台 Hosted 初始化和 Windows 交付。下文保留本篇独立理由与原验收范围；当前扩展能力和现场验收缺口见该记录。
+
 ## Problem
 
 同一个提交曾同时提供 Rust 预览和 Python 发行。开发机看到的 Tauri 窗口、CI 验收的冻结网关和用户下载的包可能走三条不同路径。Windows 两类安装器甚至使用相同文件名。只改默认启动命令会让旧测试、签名和制品复用继续选择已删除的解释器入口。

@@ -2,6 +2,8 @@
 
 Status: proposed
 
+[桌面重新承载网关与原生会话](2027-01-01-rust-desktop-gateway.md)承接本轮同进程网关、跨平台 Hosted 初始化和 Windows 交付。下文保留本篇独立理由与原验收范围；当前扩展能力和现场验收缺口见该记录。
+
 ## Problem
 
 原 App 默认 stdio 没有可共享的控制端点。另启 daemon 或把显式 Unix listener 当作 stdio 等价连接，都无法证明当前 App 的执行者、审批分发与工具能力保持一致。[Rust 运行链切换](../../implemented/process/2026-12-30-rust-runtime-cutover.md)已移除旧启动器，原 App 的实际生命周期和权限仍需单独核验。

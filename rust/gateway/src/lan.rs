@@ -108,7 +108,11 @@ pub(crate) fn configure(directory: &Directory, listeners: &[TcpListener]) -> Res
         public: None,
         listeners: vec![None; listeners.len()],
     };
-    if listeners.len() == 1 {
+    if listeners.iter().all(|listener| {
+        listener
+            .local_addr()
+            .is_ok_and(|address| address.ip().is_loopback())
+    }) {
         return Ok(result);
     }
     let (root, issuer) = identity(directory).context("无法启用局域网 HTTPS，请检查网关证书")?;

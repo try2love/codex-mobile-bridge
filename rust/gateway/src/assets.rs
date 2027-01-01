@@ -220,7 +220,6 @@ impl StaticCatalog {
         self.entries.get(path).map(|entry| entry.digest.as_str())
     }
 
-    #[cfg(any(target_os = "linux", test))]
     pub fn contains_public_asset(&self, path: &str) -> bool {
         path != "/" && self.entries.contains_key(path)
     }

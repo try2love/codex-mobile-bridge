@@ -208,7 +208,7 @@ impl Directory {
         if self.configured() {
             let mut profile = self.read()?;
             profile.language = language.to_owned();
-            return self.save_runtime_profile(&profile);
+            return self.save_runtime_profile_with_lock(&profile, &_guard);
         }
         // A fresh desktop can switch language before any password/profile is set.
         let pending = Language {

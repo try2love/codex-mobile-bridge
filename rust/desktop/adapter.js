@@ -7,7 +7,9 @@
   const platform = navigator.platform.startsWith('Win') ? 'win32' : navigator.platform.startsWith('Mac') ? 'darwin' : 'linux';
   const bridge = {
     desktopServiceMode: 'cli-only',
-    cloudProfilesReadOnly: true,
+    capabilities: {gateway: true, network: true, pairing: true, devices: true, fileTransfer: true, historyTransfer: false, quotaContinuation: false},
+    cloudProfilesReadOnly: false,
+    cloudGenerationBound: true,
     platform,
     setTitle(title) {
       if (typeof title !== 'string' || title.length < 1 || title.length > 200 || /[\u0000-\u001f]/.test(title)) {
@@ -35,7 +37,7 @@
     },
   };
   const actions = [
-    'snapshot', 'start', 'stop', 'logs', 'save', 'startupSettings', 'open', 'pairing', 'language', 'setLanguage',
+    'snapshot', 'start', 'stop', 'logs', 'save', 'startupSettings', 'open', 'pairing', 'language', 'setLanguage', 'changePassword', 'authSettings',
     'appearance', 'desktopSessions', 'networkSettings', 'networkAdaptation', 'notificationWatches',
     'checkUpdate', 'skipUpdate', 'installUpdate', 'updateVersions', 'downloadUpdate', 'updateCache',
     'transferSettings', 'devices', 'cloud', 'cloudStatus', 'installCloudflared', 'checkCloudflared',

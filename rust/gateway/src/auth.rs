@@ -28,14 +28,9 @@ const MAX_FAILURE_ADDRESSES: usize = 256;
 
 pub(crate) enum LoginProof<'a> {
     VerifiedPassword,
-    #[cfg(any(target_os = "linux", test))]
-    CloudWeb {
-        expires: u64,
-    },
-    Pair {
-        token: &'a str,
-        origin: &'a str,
-    },
+    CloudWeb { expires: u64 },
+    CloudMobile { expires: u64 },
+    Pair { token: &'a str, origin: &'a str },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -286,6 +281,59 @@ struct PersistedAuthState {
     policy: IpAccessPolicy,
     book: Book,
 }
+/// The caller stops its gateway before changing the persisted login identity.
+pub fn save_gateway_password(
+    directory: &bridge_storage::Directory,
+    profile: &Profile,
+    revoke_bound: bool,
+) -> anyhow::Result<()> {
+    let previous = directory
+        .configured()
+        .then(|| directory.read())
+        .transpose()?;
+    let expected = previous.as_ref().map(serde_json::to_vec).transpose()?;
+    let store = AuthStateStore::open(directory)?;
+    let payload = store
+        .load()?
+        .map(|bytes| -> anyhow::Result<Vec<u8>> {
+            let mut state: PersistedAuthState = serde_json::from_slice(&bytes)?;
+            anyhow::ensure!(state.version == 1, "不支持的认证状态版本");
+            let matches = previous
+                .as_ref()
+                .is_some_and(|previous| previous.auth_identity_digest() == state.identity_digest);
+            state
+                .book
+                .sessions
+                .retain(|_, session| matches && !revoke_bound && session.trusted_device);
+            state.book.grants.clear();
+            state.book.pending.clear();
+            state.book.failures.clear();
+            state.book.pair_failures.clear();
+            state.identity_digest = profile.auth_identity_digest();
+            Ok(serde_json::to_vec(&state)?)
+        })
+        .transpose()?;
+    directory.save_checked_then(
+        profile,
+        || {
+            let current = directory
+                .configured()
+                .then(|| directory.read())
+                .transpose()?;
+            anyhow::ensure!(
+                current.as_ref().map(serde_json::to_vec).transpose()? == expected,
+                "登录设置已变化"
+            );
+            Ok(())
+        },
+        || {
+            if let Some(payload) = &payload {
+                store.save(payload)?;
+            }
+            Ok(())
+        },
+    )
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct RequestClient {
@@ -437,9 +485,9 @@ impl Auth {
     fn persist(&self, book: &Book) -> anyhow::Result<()> {
         if let Some(store) = &self.store {
             let mut saved = book.clone();
-            saved
-                .sessions
-                .retain(|_, session| session.source != "cloud-web");
+            saved.sessions.retain(|_, session| {
+                !matches!(session.source.as_str(), "cloud-web" | "cloud-mobile")
+            });
             let state = PersistedAuthState {
                 version: 1,
                 identity_digest: self.identity_digest.clone(),
@@ -697,13 +745,16 @@ impl Auth {
             unix_seconds().saturating_add(u64::from(hours) * 3600)
         };
         let (source, expires_at) = match proof {
-            #[cfg(any(target_os = "linux", test))]
-            LoginProof::CloudWeb { expires } => {
+            LoginProof::CloudWeb { expires } | LoginProof::CloudMobile { expires } => {
                 if device_key.is_some() || !address.is_loopback() || expires <= unix_seconds() {
                     return Err(LoginFailure::Denied);
                 }
                 (
-                    "cloud-web",
+                    if matches!(proof, LoginProof::CloudMobile { .. }) {
+                        "cloud-mobile"
+                    } else {
+                        "cloud-web"
+                    },
                     if expires_at == 0 {
                         expires
                     } else {
@@ -1006,7 +1057,7 @@ impl Auth {
             };
             let owner = owner.to_owned();
             if let Some(ended) = book.sessions.remove(&owner) {
-                if ended.source != "cloud-web"
+                if !matches!(ended.source.as_str(), "cloud-web" | "cloud-mobile")
                     && let Err(error) = self.persist(&book)
                 {
                     *book = previous;

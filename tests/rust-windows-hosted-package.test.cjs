@@ -11,7 +11,10 @@ const {checkPayload} = require('../scripts/package-rust-windows-installer.cjs');
 const hosted = 'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted';
 const remote = 'resources/remote/bridge-remote-linux-x64/bridge-remote';
 const names = [product.build.productName + '.exe', 'LICENSE', 'NOTICE', 'README.md',
-  remote, remote + '.manifest.json', hosted + '.exe', hosted + '.manifest.json'];
+  remote, remote + '.manifest.json', hosted + '.exe', hosted + '.manifest.json',
+  'resources/vnt/bridge-vnt.exe', 'resources/vnt/bridge-vnt.sha256',
+  'resources/vnt/VNT-Apache-2.0.txt', 'resources/vnt/Bridge-VNT-LICENSE.txt',
+  'resources/vnt/bridge-vnt-source.tar.gz'];
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function fixture(t) {
@@ -28,9 +31,11 @@ function fixture(t) {
   const component = {formatVersion:1, version:'0.1.1', protocol:'cmb-codex-hosted/1',
     platform:'windows', architecture:'x86_64', executable:'bridge-codex-hosted.exe',
     sha256:hash(image), size:image.length};
-  const manifest = {formatVersion:7, identifier:product.build.appId, version:product.version,
+  const manifest = {formatVersion:8, identifier:product.build.appId, version:product.version,
     product:product.build.productName, executable:names[0], platform:'windows', architecture:'x64', helperVersion:'0.1.1'};
   const save = () => {
+    fs.writeFileSync(path.join(root, 'resources/vnt/bridge-vnt.sha256'),
+      hash(fs.readFileSync(path.join(root, 'resources/vnt/bridge-vnt.exe'))) + '\n');
     fs.writeFileSync(path.join(root, hosted + '.manifest.json'), JSON.stringify(component));
     manifest.files = names.map(name => {const bytes = fs.readFileSync(path.join(root, name));
       return {path:name, size:bytes.length, sha256:hash(bytes)};});

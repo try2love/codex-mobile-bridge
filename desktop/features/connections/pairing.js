@@ -44,6 +44,7 @@ function appendPairing(card,url,running,{dialog=false,transfer=!dialog}={}){
 function renderTransferEntries(value){
   const container=$('local-transfer-entries');
   if(!container)return;
+  if(api.capabilities?.historyTransfer===false){container.textContent=t('此桌面版本尚未提供会话传输。');return;}
   const {runtime}=value;
   const urls=value.urls.filter(url=>!isLoopbackAddress(url));
   const signature=JSON.stringify([value.dataDir,runtime.instanceId,runtime.running,urls,BridgeI18n.language()]);
