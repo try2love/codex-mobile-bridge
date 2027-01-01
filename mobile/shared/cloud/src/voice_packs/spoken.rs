@@ -7,6 +7,28 @@ use std::{collections::HashSet, fs::File, io::{self, BufRead, BufReader}, path::
 // second copy of pronunciations or one allocation per word.
 pub(super) struct Lexicon(HashSet<u64>);
 
+// Reference voices can finish on a non-zero sample with no release at all.
+// Smooth the join and count existing quiet samples toward the breathing pause.
+pub(super) fn finish_clause(samples: &mut Vec<i16>, rate: usize, text: &str) {
+    // Only trim the quiet lead-in. Leave a margin for soft consonants.
+    if let Some(onset) = samples.iter().position(|s| s.unsigned_abs() > 48) {
+        samples.drain(..onset.saturating_sub(rate / 30));
+    }
+    let end = text.trim_end_matches(['”', '’', '"', '\'', '」', '』', '）', ')', '】', ']']);
+    let pause_ms = match end.chars().next_back() {
+        Some('。' | '！' | '？' | '.' | '!' | '?' | '…') => 150,
+        Some('，' | '、' | '；' | '：' | ',' | ';' | ':') => 85,
+        _ => 0,
+    };
+    let fade = (rate / 300).min(samples.len());
+    for (i, value) in samples.iter_mut().rev().take(fade).enumerate() {
+        *value = (*value as i32 * i as i32 / fade as i32) as i16;
+    }
+    let target = rate * pause_ms / 1000;
+    let quiet = samples.iter().rev().take(target).take_while(|s| s.unsigned_abs() < 160).count();
+    samples.resize(samples.len() + target - quiet, 0);
+}
+
 fn word_id(word: &str) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut key = DefaultHasher::new();
@@ -165,6 +187,23 @@ fn english(n:usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn punctuation_releases_once_and_word_splits_do_not_add_silence() {
+        let mut samples = vec![4000; 2400];
+        finish_clause(&mut samples, 24000, "继续");
+        assert_eq!(samples.len(), 2400);
+        assert_eq!(samples.last(), Some(&0));
+        finish_clause(&mut samples, 24000, "继续，");
+        assert!((4300..=4440).contains(&samples.len()));
+        finish_clause(&mut samples, 24000, "继续！”");
+        assert!((5800..=6000).contains(&samples.len()));
+        let mut silent = vec![0; 8000];
+        finish_clause(&mut silent, 24000, "okay.");
+        assert_eq!(silent.len(), 8000);
+        silent.extend([100, 500, 600]);
+        finish_clause(&mut silent, 24000, "连续");
+        assert_eq!(silent.len(), 803);
+    }
     #[test]
     fn speak_mixed_text_without_swallowing_unknown_words_or_numbers() {
         let words = Lexicon(["open", "ai", "api", "hello", "v"].map(word_id).into());

@@ -669,6 +669,10 @@
   const command = args => window.prompt('codexbridge-read-aloud:' + token, JSON.stringify(args));
   let serial = 0, pending;
   window.BridgeDeviceReading = Object.freeze({
+    prime(voice, text) {
+      if (!pending && !document.hidden && voice.startsWith('pack:user:') && text)
+        command({op:'prime', id:String(++serial), voice, text});
+    },
     play(text, lang, rate, finish, clock, offset = 0, voice = '', next = '') {
       const id = String(++serial);
       const timed = typeof clock === 'function';

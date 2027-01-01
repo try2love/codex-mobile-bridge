@@ -272,6 +272,11 @@ export class VoiceLibrary {
 }
 
 export class PackPlayer {
+  static prime(context: common.UIAbilityContext, voice: string, text: string): void {
+    const task: PrepareTask = { op: 'prime', voice: voice, text: text };
+    cloud.runVoice(JSON.stringify(task), context.filesDir + '/voice-v1').catch(() => {});
+  }
+
   private renderer: audio.AudioRenderer | undefined = undefined;
   private prepareVoice: string = '';
 

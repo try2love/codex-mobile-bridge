@@ -57,7 +57,10 @@ int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
         config.reference_audio_len = length;
         config.reference_sample_rate = rate;
         config.reference_text = words;
-        config.num_steps = 4;
+        // Distilled ZipVoice repeats the reference computation for each chunk.
+        // Keep short clauses together without increasing its long-sentence cap.
+        config.num_steps = 2;
+        config.extra = "{\"min_words_in_sentence\":15}";
     }
     const SherpaOnnxGeneratedAudio *audio =
         SherpaOnnxOfflineTtsGenerateWithConfig(reader, text, &config, NULL, NULL);

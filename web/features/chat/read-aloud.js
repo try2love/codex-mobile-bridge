@@ -38,7 +38,7 @@ const ReadAloudText = (() => {
   function split(text, pack = false) {
     const parts = [];
     for (const line of paragraphs(text)) {
-      const sentences = line.replace(/\.(?=\s|$)/g, '.\n').match(/[^。！？!?\n]+[。！？!?]*/gu) || [];
+      const sentences = line.replace(/\.(?=\s|$)/g, '.\n').match(/[^。！？!?\n]+(?:[。！？!?]+[”’"'」』）)】\]…]*)?/gu) || [];
       for (const sentence of sentences) {
         const chinese = /[\u3400-\u9fff]/.test(sentence);
         const chars = Array.from(sentence.trim());
@@ -46,7 +46,7 @@ const ReadAloudText = (() => {
         for (let start = 0; start < chars.length;) {
           let end = Math.min(start + limit, chars.length);
           // A natural first breath keeps latency down on long, comma-heavy answers.
-          const min = chinese ? 12 : 48;
+          const min = pack && !parts.length ? (chinese ? 6 : 26) : (chinese ? 12 : 48);
           let pause = start + min - 1;
           while (pause < end && !/^(?:[，；]|[,;](?=\s))/.test(chars[pause] + (chars[pause + 1] || ''))) pause++;
           if (pause < end) end = pause + 1;
@@ -58,7 +58,7 @@ const ReadAloudText = (() => {
           }
           const value = chars.slice(start, end).join('').trim();
           start = end;
-          if (!value) continue;
+          if (!/[\p{L}\p{N}]/u.test(value)) continue;
           parts.push(phrase(value));
         }
       }
@@ -234,6 +234,7 @@ const BridgeReadAloud = (() => {
       while (span + 1 < spans.length && spans[span + 1].start <= i) span++;
       return spans[span];
     }
+    const segmenter = globalThis.Intl?.Segmenter && new Intl.Segmenter('zh', {granularity:'word'});
     return parts.map(({text:phrase}) => {
       const plain = phrase.replace(/\s/g, '');
       const start = text.indexOf(plain, from);
@@ -241,15 +242,22 @@ const BridgeReadAloud = (() => {
       from = start + plain.length;
       const words = [];
       let weight = 0, cursor = start;
-      for (const match of phrase.matchAll(/[a-zA-Z]+(?:['’][a-zA-Z]+)*|[\d０-９]+(?:[.:：．,][\d０-９]+)*[%％]?|\S/gu)) {
-        const value = match[0], end = cursor + value.length;
+      function add(value, index) {
+        const end = cursor + value.length;
         if (/[\p{L}\p{N}]/u.test(value)) {
           const a = at(cursor), b = at(end-1);
-          words.push({a:a.node, first:a.offset+cursor, b:b.node, last:b.offset+end, index:match.index, weight});
+          words.push({a:a.node, first:a.offset+cursor, b:b.node, last:b.offset+end, index, weight});
         }
         weight += /^[a-z]/i.test(value) ? Math.max(1, value.length / 3) :
           Array.from(value).length + (/[%％]$/.test(value) ? 2 : 0);
         cursor = end;
+      }
+      for (const match of phrase.matchAll(/[a-zA-Z]+(?:['’][a-zA-Z]+)*|[\d０-９]+(?:[.:：．,][\d０-９]+)*[%％]?|\p{Script=Han}+|\S/gu)) {
+        if (segmenter && /^\p{Script=Han}/u.test(match[0])) {
+          for (const word of segmenter.segment(match[0])) add(word.segment, match.index + word.index);
+        } else if (!segmenter && /^\p{Script=Han}/u.test(match[0])) {
+          for (const group of match[0].matchAll(/.{1,3}/gu)) add(group[0], match.index + group.index);
+        } else add(match[0], match.index);
       }
       for (const word of words) word.weight /= weight;
       return words;
@@ -487,7 +495,7 @@ const BridgeReadAloud = (() => {
       }
       if (!part.measured) { part.measured = true; this.measured++; }
     }
-    play() {
+    play(localFallback = false) {
       this.cancel();
       if (!this.current() || this.index >= this.parts.length) return this.stop();
       const part = this.parts[this.index];
@@ -539,7 +547,11 @@ const BridgeReadAloud = (() => {
         if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
         if (result !== 'end') {
-          if (result === 'noVoice') alert(part.voice?.startsWith('pack:') ? '该音色暂不可用，请在朗读音色中检查基础包' : '本机暂时没有可用的系统朗读声音');
+          if (result === 'noVoice' && !localFallback && !this.started && part.voice?.startsWith('pack:')) {
+            // A pack can reject just one script. Keep the original words, clock and voice selection.
+            return this.play(true);
+          }
+          if (result === 'noVoice') alert(localFallback ? '该音色暂不可用，请在朗读音色中检查基础包' : '本机暂时没有可用的系统朗读声音');
           else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
           return this.stop();
         }
@@ -559,8 +571,9 @@ const BridgeReadAloud = (() => {
       this.watchdog();
       try {
         const next = this.parts[this.index+1];
-        this.cancelSpeech = speak(part, result => queueMicrotask(() => finish(result)), clock, this.offset,
-          rate, part.voice && part.voice === next?.voice ? next.text : '');
+        const spoken = localFallback ? {...part,voice:''} : part;
+        this.cancelSpeech = speak(spoken, result => queueMicrotask(() => finish(result)), clock, this.offset,
+          rate, spoken.voice && spoken.voice === next?.voice ? next.text : '');
         this.waiting = this.cancelSpeech?.waiting;
         if (this.waiting) this.progress();
         if (this.cancelSpeech?.control) {
@@ -615,6 +628,23 @@ const BridgeReadAloud = (() => {
     if (!root || active?.root === root) active?.stop();
   }
 
+  // Only the current, settled reply. Never fetch a body, scan history, start
+  // playback or wake a reader for someone using the system voice.
+  function prepareOpening(root, row, snapshot) {
+    if (!window.BridgeDeviceReading?.prime || !row.text) return;
+    const voice = window.BridgeReaderVoices?.resolve?.(root);
+    if (!voice?.startsWith('pack:user:')) return;
+    setTimeout(() => {
+      if (histories.get(root)?.opening !== snapshot.opening || active || !visible(root) ||
+          window.BridgeReaderVoices?.isOpen() || window.BridgeReaderVoices?.resolve(root) !== voice) return;
+      const message = root.querySelector('.message.assistant[data-key="' + CSS.escape(String(snapshot.id)) + '"]');
+      const box = message?.getBoundingClientRect();
+      if (!box || box.bottom <= 0 || box.top >= innerHeight) return;
+      const first = ReadAloudText.split(row.text.slice(0, 512), true)[0];
+      if (first) window.BridgeDeviceReading.prime(voice, first.text);
+    }, 450);
+  }
+
   function fresh(container, rows, scope, state, read) {
     const root = container.closest?.('.timeline') || container;
     let prior = histories.get(root);
@@ -629,6 +659,13 @@ const BridgeReadAloud = (() => {
     // Backfills and first snapshots only establish a baseline. Never replay a saved answer.
     const next = {scope, user, id, turn, running, observed:true};
     histories.set(root, next);
+    if (id && !running && !active && (!latest.turnStatus || ['completed','success'].includes(latest.turnStatus))) {
+      if (id === prior?.id && prior.opening) next.opening = prior.opening;
+      else {
+        next.opening = {};
+        prepareOpening(root, latest, next);
+      }
+    }
     if (!automatic || !prior?.observed || window.BridgeReaderVoices?.isOpen()) return;
     const newUser = user && user !== prior.user;
     if (active?.root === root && active.auto && newUser) active.stop();

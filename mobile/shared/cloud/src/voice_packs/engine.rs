@@ -6,10 +6,11 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 use std::{
+    collections::VecDeque,
     ffi::{CString, c_char, c_void},
     fs, io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, atomic::{AtomicUsize, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -28,7 +29,7 @@ struct Prepared {
 }
 
 struct Reader {
-    prepared: Option<Prepared>,
+    prepared: VecDeque<Arc<Prepared>>,
     handle: *mut c_void,
     key: PathBuf,
     reference: Option<(Reference, CString, super::spoken::Lexicon)>,
@@ -44,6 +45,8 @@ impl Drop for Reader {
 static CACHE: Mutex<Option<Reader>> = Mutex::new(None);
 static EPOCH: AtomicUsize = AtomicUsize::new(0);
 const TTL: Duration = Duration::from_secs(40);
+// At most 4 MiB of PCM per warm reader. Retain neither text nor audio on disk.
+const SAMPLE_BUDGET: usize = 4 * 1024 * 1024 / size_of::<i16>();
 
 pub(super) fn release() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -66,8 +69,8 @@ fn expire() {
     }
 }
 
-struct Slots(PathBuf);
-impl Drop for Slots {
+struct TemporaryFile(PathBuf);
+impl Drop for TemporaryFile {
     fn drop(&mut self) { let _ = fs::remove_file(&self.0); }
 }
 
@@ -88,12 +91,19 @@ impl Reader {
                 speaker = key.join(".slots");
                 if speaker.exists() { fs::remove_file(&speaker)?; }
                 let mut bank = fs::File::create_new(&speaker)?;
-                temporary = Some(Slots(speaker.clone()));
+                temporary = Some(TemporaryFile(speaker.clone()));
                 bank.set_len(fs::metadata(dir.join("voices.bin"))?.len())?;
                 bank.write_all(&bytes)?;
                 bank.flush()?;
                 ensure!(bank.metadata()?.len() == super::SPEAKERS.len() as u64 * bytes.len() as u64);
             } else {
+                // The native tokenizer merges lexicons at open. Preserve the
+                // verified dictionaries and the original caption text.
+                let extra = dir.join(".phrases");
+                if extra.exists() { fs::remove_file(&extra)?; }
+                let mut file = fs::File::create_new(&extra)?;
+                temporary = Some(TemporaryFile(extra));
+                file.write_all(include_bytes!("../../voice/zh-phrases.txt"))?;
                 let words = super::spoken::Lexicon::open(&dir.join("lexicon-en-us.txt"))?;
                 reference = Some((profile::wave(&bytes)?, CString::new(words.expand(&p.words))?, words));
             }
@@ -101,7 +111,7 @@ impl Reader {
         let (kind, model, dictionaries, rules) = match base {
             "chaowen" => (1,"zh_CN-chaowen-medium.onnx","lexicon.txt","phone.fst,date.fst,number.fst"),
             "kokoro" => (2,"model.int8.onnx","lexicon-us-en.txt,lexicon-zh.txt","phone-zh.fst,date-zh.fst,number-zh.fst"),
-            "zipvoice" if reference.is_some() => (3,"encoder.int8.onnx","lexicon.txt,lexicon-en-us.txt",""),
+            "zipvoice" if reference.is_some() => (3,"encoder.int8.onnx","lexicon.txt,lexicon-en-us.txt,.phrases",""),
             _ => bail!("base"),
         };
         let path = |names: &str| -> Result<CString> {
@@ -116,10 +126,16 @@ impl Reader {
         };
         drop(temporary);
         ensure!(!handle.is_null());
-        Ok(Self { handle, key, reference, prepared: None, last_use: Instant::now() })
+        Ok(Self { handle, key, reference, prepared: VecDeque::new(), last_use: Instant::now() })
     }
 
-    fn phrase(&mut self, speaker: i32, text: &str) -> Result<(Vec<i16>, u32)> {
+    fn phrase(&mut self, digest: [u8; 32], speaker: i32, text: &str) -> Result<Arc<Prepared>> {
+        if let Some(index) = self.prepared.iter().position(|entry| entry.digest == digest) {
+            self.last_use = Instant::now();
+            let hit = self.prepared.remove(index).unwrap();
+            self.prepared.push_front(hit.clone());
+            return Ok(hit);
+        }
         let mut samples = vec![0i16; 24000*36];
         let mut rate = 0;
         let (pcm, n, hz, words) = match &self.reference {
@@ -132,16 +148,27 @@ impl Reader {
             if phrase.ends_with(char::is_alphanumeric) { phrase.push('。'); }
             phrase
         });
-        let text = spoken.as_deref().unwrap_or(text);
+        let input = spoken.as_deref().unwrap_or(text);
         let len = unsafe {
-            cmb_reader_phrase(self.handle, CString::new(text)?.as_ptr(), speaker, pcm, n, hz, words,
+            cmb_reader_phrase(self.handle, CString::new(input)?.as_ptr(), speaker, pcm, n, hz, words,
                 samples.as_mut_ptr(), samples.len() as i32, &mut rate)
         };
         self.last_use = Instant::now();
         ensure!(len > 0 && (16000..=48000).contains(&rate));
         samples.truncate(len as usize);
         ensure!(samples.iter().any(|x| x.unsigned_abs() > 4));
-        Ok((samples, rate as u32))
+        if self.reference.is_some() {
+            super::spoken::finish_clause(&mut samples, rate as usize, text);
+        }
+        samples.shrink_to_fit();
+        let mut used = self.prepared.iter().map(|p| p.samples.len()).sum::<usize>() + samples.len();
+        while used > SAMPLE_BUDGET {
+            let Some(old) = self.prepared.pop_back() else { break };
+            used -= old.samples.len();
+        }
+        let audio = Arc::new(Prepared { digest, rate: rate as u32, samples: Zeroizing::new(samples) });
+        self.prepared.push_front(audio.clone());
+        Ok(audio)
     }
 }
 
@@ -175,19 +202,11 @@ pub(super) fn prepare(root: &Path, id: &str, text: &str) -> Result<()> {
     let reader=cache.as_mut().ok_or_else(||anyhow::anyhow!("idle"))?;
     let (key,_,sid,_)=resolve(root,id)?;
     ensure!(reader.key==key);
-    if reader.prepared.as_ref().is_some_and(|p| p.digest==digest) { return Ok(()); }
-    reader.prepared = None;
-    let (samples, rate)=reader.phrase(sid,text)?;
-    reader.prepared=Some(Prepared { digest, rate, samples: Zeroizing::new(samples) });
+    reader.phrase(digest, sid, text)?;
     Ok(())
 }
 
-pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) -> Result<String> {
-    ensure!((0.75..=2.0).contains(&speed) && (0.7..=1.4).contains(&pitch));
-    let digest=phrase_id(id,text)?;
-    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
-    ensure!(epoch == EPOCH.load(Ordering::SeqCst));
+fn load(cache: &mut Option<Reader>, root: &Path, id: &str) -> Result<i32> {
     let (key,base,sid,profile)=resolve(root,id)?;
     if cache.as_ref().is_none_or(|c| c.key != key) {
         let empty = cache.is_none();
@@ -198,16 +217,32 @@ pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) 
         }
         *cache = Some(reader);
     }
-    let reader = cache.as_mut().unwrap();
-    let (samples,rate) = if let Some(p) = reader.prepared.take().filter(|p| p.digest==digest) {
-        reader.last_use=Instant::now();
-        (p.samples,p.rate)
-    } else {
-        let (samples,rate)=reader.phrase(sid,text)?;
-        (Zeroizing::new(samples),rate)
-    };
+    Ok(sid)
+}
+
+// Only the opening phrase of the selected voice in a foreground chat.
+// Never queue behind playback or displace a different warm reader.
+pub(super) fn prime(root: &Path, id: &str, text: &str) -> Result<()> {
+    let key = id.strip_prefix("pack:user:").filter(|key| valid_id(key))
+        .ok_or_else(|| anyhow::anyhow!("voice"))?;
+    let digest = phrase_id(id, text)?;
+    let mut cache = CACHE.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
+    ensure!(cache.as_ref().is_none_or(|reader| reader.key == root.join(key)));
+    let sid = load(&mut cache, root, id)?;
+    cache.as_mut().unwrap().phrase(digest, sid, text)?;
+    Ok(())
+}
+
+pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) -> Result<String> {
+    ensure!((0.75..=2.0).contains(&speed) && (0.7..=1.4).contains(&pitch));
+    let digest=phrase_id(id,text)?;
+    let epoch = EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
+    ensure!(epoch == EPOCH.load(Ordering::SeqCst));
+    let sid = load(&mut cache, root, id)?;
+    let phrase = cache.as_mut().unwrap().phrase(digest, sid, text)?;
     drop(cache);
     ensure!(epoch == EPOCH.load(Ordering::SeqCst));
-    let audio = super::tempo::wave(&samples, rate, speed, pitch)?;
+    let audio = super::tempo::wave(&phrase.samples, phrase.rate, speed, pitch)?;
     Ok(STANDARD.encode(audio))
 }

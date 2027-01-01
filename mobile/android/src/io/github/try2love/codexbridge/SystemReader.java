@@ -53,6 +53,15 @@ final class SystemReader {
             JSONObject args = new JSONObject(raw);
             String id = args.getString("id"), op = args.getString("op");
             if (!id.matches("[0-9]{1,20}")) return null;
+            if ("prime".equals(op)) {
+                String voice = args.getString("voice"), phrase = args.getString("text");
+                if (current != null || !voice.startsWith("pack:user:") || phrase.length() > 280) return null;
+                long ticket = ++sequence;
+                RENDER.execute(() -> {
+                    if (ticket == sequence) prepare("prime", voice, phrase);
+                });
+                return "queued";
+            }
             if ("cancel".equals(op)) {
                 if (id.equals(current)) cancel();
                 return "queued";
@@ -270,6 +279,12 @@ final class SystemReader {
         });
     }
 
+    private void prepare(String op, String voice, String phrase) {
+        try { VoiceModel.call(context, new JSONObject().put("op",op)
+                .put("voice",voice).put("text",phrase)); }
+        catch (Exception | LinkageError ignored) {}
+    }
+
     private void preparePlayer() {
         String id = current;
         try {
@@ -292,9 +307,7 @@ final class SystemReader {
                     long ticket = sequence;
                     RENDER.execute(() -> {
                         if (ticket != sequence) return;
-                        try { VoiceModel.call(context, new JSONObject().put("op","prepare")
-                                .put("voice",voice).put("text",next)); }
-                        catch (Exception | LinkageError ignored) {}
+                        prepare("prepare", voice, next);
                     });
                 }
                 if (offset > 0) seek();

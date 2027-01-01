@@ -40,6 +40,12 @@ export class SystemReader {
       if (this.playing === request.id) { this.close(); }
       return true;
     }
+    if (request.op === 'prime' && this.context && !this.playing &&
+        typeof request.voice === 'string' && request.voice.startsWith('pack:user:') &&
+        typeof request.text === 'string' && request.text.length <= 280) {
+      PackPlayer.prime(this.context, request.voice, request.text);
+      return true;
+    }
     if (request.op !== 'play' || typeof request.text !== 'string' || !request.text || request.text.length > 512 ||
         typeof request.lang !== 'string' || request.lang.length > 12 ||
         !Number.isFinite(request.rate) || request.rate < 0.75 || request.rate > 2) { return false; }

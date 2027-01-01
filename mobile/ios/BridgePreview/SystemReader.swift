@@ -34,6 +34,14 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
             if current?.id == id || pack?.id == id { stop() }
             return true
         }
+        if op == "prime", current == nil, pack == nil,
+           let voice = args["voice"] as? String, voice.hasPrefix("pack:user:"),
+           let text = args["text"] as? String, text.utf16.count <= 280 {
+            Task.detached(priority: .utility) {
+                _ = OfflineVoice.library(["op":"prime","voice":voice,"text":text])
+            }
+            return true
+        }
         guard op == "play", let text = args["text"] as? String, !text.isEmpty, text.utf16.count <= 512,
               let language = args["lang"] as? String, language.utf8.count <= 12,
               let rate = args["rate"] as? Float, (0.75...2).contains(rate) else { return false }

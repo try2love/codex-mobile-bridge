@@ -55,6 +55,7 @@ pub(super) enum Request {
     Erase { item: String },
     Pronounce { voice: String, text: String, speed: f32, pitch: f32 },
     Prepare { voice: String, text: String },
+    Prime { voice: String, text: String },
     Standby {},
 }
 
@@ -194,12 +195,17 @@ fn execute(command: Request, directory: &Path) -> Result<Value> {
             Ok(json!({"state":"available","wav":wav}))
         }
         #[cfg(cmb_tts)]
+        Request::Prime {voice,text} => {
+            engine::prime(&root, &voice, &text)?;
+            Ok(json!({"state":"prepared"}))
+        }
+        #[cfg(cmb_tts)]
         Request::Prepare {voice,text} => {
             engine::prepare(&root, &voice, &text)?;
             Ok(json!({"state":"prepared"}))
         }
         #[cfg(not(cmb_tts))]
-        Request::Pronounce { .. } | Request::Prepare { .. } => anyhow::bail!("unavailable"),
+        Request::Pronounce { .. } | Request::Prepare { .. } | Request::Prime { .. } => anyhow::bail!("unavailable"),
     }
 }
 
