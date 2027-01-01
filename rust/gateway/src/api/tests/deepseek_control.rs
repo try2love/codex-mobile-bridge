@@ -329,6 +329,340 @@ async fn deepseek_notices_require_native_evidence_and_the_registered_profile() {
 }
 
 #[tokio::test]
+async fn deepseek_fork_binds_the_completed_answer_and_does_not_replay_an_unknown_child() {
+    let fixture = api_fixture(None);
+    let root = fixture._temp.path();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(root, &project, true).await.unwrap();
+    let binding = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let instance = Pinned::read(&binding).unwrap().instance_id;
+    let id = Uuid::new_v5(&instance, b"session-one");
+    enable(&fixture, true).await;
+    let cold = read(&fixture, "detail", id).await;
+    let mut denied = write(&cold);
+    denied["messageId"] = json!("1");
+    assert_eq!(
+        post_control(&fixture, "fork", denied).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post_control(&fixture, "resume", write(&cold)).await,
+        StatusCode::OK
+    );
+    let history = format!("{BASE}/sync?sessionId={id}&turnLimit=3");
+    let (_, page) = api_request(&fixture, Method::GET, &history, Value::Null).await;
+    assert_eq!(page["session"]["capabilities"]["fork"], true);
+    let points: Vec<_> = page["index"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("forkMessageId").is_some())
+        .collect();
+    assert!(points.len() >= 2);
+    assert!(
+        points
+            .iter()
+            .all(|row| row["phase"] == "final_answer" && row["turnStatus"] == "completed")
+    );
+    let mut input = write(&page["session"]);
+    input["messageId"] = points[0]["forkMessageId"].clone();
+    let mut wrong = input.clone();
+    wrong["messageId"] = json!(format!("0.{}", "a".repeat(64)));
+    assert_eq!(
+        post_control(&fixture, "fork", wrong).await,
+        StatusCode::CONFLICT
+    );
+    let path = format!("{BASE}/fork");
+    let child = Uuid::new_v5(&instance, b"branch-0");
+    for replayed in [false, true] {
+        let (status, value) = api_request(&fixture, Method::POST, &path, input.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["result"]["id"], child.to_string(), "{value}");
+        assert_eq!(value["replayed"], replayed);
+    }
+    let fresh = read(&fixture, "detail", child).await;
+    assert_eq!(fresh["title"], "Harness branch");
+    assert_eq!(fresh["capabilities"]["send"], false);
+    assert_eq!(fresh["connectionState"], "detached");
+    let mut rename = write(&page["session"]);
+    rename["title"] = json!("Lost fork receipt");
+    assert_eq!(
+        post_control(&fixture, "rename", rename).await,
+        StatusCode::OK
+    );
+    let (_, latest) = api_request(&fixture, Method::GET, &history, Value::Null).await;
+    let mut lost = write(&latest["session"]);
+    lost["messageId"] = points[1]["forkMessageId"].clone();
+    assert_eq!(
+        post_control(&fixture, "fork", lost.clone()).await,
+        StatusCode::CONFLICT
+    );
+    lost["messageId"] = latest["index"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row.get("forkMessageId"))
+        .nth(1)
+        .unwrap()
+        .clone();
+    for new_id in [false, false, true] {
+        if new_id {
+            lost["id"] = json!(Uuid::new_v4());
+        }
+        let (_, receipt) = api_request(&fixture, Method::POST, &path, lost.clone()).await;
+        assert_eq!(receipt["status"], "unknown", "{receipt}");
+    }
+    let log = std::fs::read_to_string(root.join("operations.jsonl")).unwrap();
+    assert_eq!(log.lines().filter(|s| s.contains("\"fork\"")).count(), 2);
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
+async fn deepseek_sidebar_checks_the_original_membership_and_revokes_its_writer() {
+    let mut fixture = api_fixture(None);
+    let root = fixture._temp.path().to_owned();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(&root, &project, true).await.unwrap();
+    let binding = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let id = Uuid::new_v5(&Pinned::read(&binding).unwrap().instance_id, b"session-one");
+    let endpoint = format!("{BASE}/organization");
+    let query = format!("{endpoint}?sessionId={id}");
+    enable(&fixture, true).await;
+    let (status, panel) = api_request(&fixture, Method::GET, &query, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{panel}");
+    assert_eq!(panel["projectReadOnly"], true);
+    assert_eq!(panel["sectionScope"], "bridge");
+    let section = json!({"id":Uuid::new_v4(),"sessionId":id,"kind":"create-section","title":"Work","expectedState":panel["organizationRevision"]});
+    assert_eq!(
+        post_control(&fixture, "organization", section).await,
+        StatusCode::OK
+    );
+    assert!(!root.join("operations.jsonl").exists());
+    let cold = read(&fixture, "detail", id).await;
+    assert_eq!(cold["sectionName"], "Work");
+    assert_eq!(
+        post_control(&fixture, "resume", write(&cold)).await,
+        StatusCode::OK
+    );
+    let (status, available) = api_request(&fixture, Method::GET, &query, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{available}");
+    assert_eq!(available["projectScope"], "native");
+    assert_eq!(available["projects"][0]["id"], "native-workspace");
+    let attach = json!({"id":Uuid::new_v4(),"sessionId":id,"kind":"project","targetId":"native-workspace",
+        "expectedId":null,"expectedState":available["projectRevision"]});
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = false;
+    assert_eq!(
+        post_control(&fixture, "organization", attach.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = true;
+    let mut stale = attach.clone();
+    stale["expectedId"] = json!("stale");
+    assert_eq!(
+        post_control(&fixture, "organization", stale).await,
+        StatusCode::CONFLICT
+    );
+    let (status, result) = api_request(&fixture, Method::POST, &endpoint, attach.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result["status"], "confirmed");
+    assert_ne!(
+        post_control(&fixture, "organization", attach).await,
+        StatusCode::OK
+    );
+    let updated = read(&fixture, "sync", id).await;
+    assert_eq!(updated["projectId"], "native-workspace");
+    assert_eq!(updated["sectionName"], "Work");
+    assert_eq!(updated["capabilities"]["send"], false);
+    assert_eq!(
+        post_control(&fixture, "resume", write(&updated)).await,
+        StatusCode::OK
+    );
+    let (_, assigned) = api_request(&fixture, Method::GET, &query, Value::Null).await;
+    let detach = json!({"id":Uuid::new_v4(),"sessionId":id,"kind":"project","targetId":null,
+        "expectedId":"native-workspace","expectedState":assigned["projectRevision"]});
+    assert_eq!(
+        post_control(&fixture, "organization", detach).await,
+        StatusCode::OK
+    );
+    let unassigned = read(&fixture, "detail", id).await;
+    assert!(unassigned["projectId"].is_null());
+    assert_eq!(
+        post_control(&fixture, "resume", write(&unassigned)).await,
+        StatusCode::OK
+    );
+    let mut rename = write(&read(&fixture, "detail", id).await);
+    rename["title"] = json!("Lost membership receipt");
+    assert_eq!(
+        post_control(&fixture, "rename", rename).await,
+        StatusCode::OK
+    );
+    let (_, latest) = api_request(&fixture, Method::GET, &query, Value::Null).await;
+    let lost = json!({"id":Uuid::new_v4(),"sessionId":id,"kind":"project","targetId":"native-workspace",
+        "expectedId":null,"expectedState":latest["projectRevision"]});
+    let (status, result) = api_request(&fixture, Method::POST, &endpoint, lost.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{result}");
+    assert_eq!(result["status"], "unknown");
+    assert_ne!(
+        post_control(&fixture, "organization", lost).await,
+        StatusCode::OK
+    );
+    let log = std::fs::read_to_string(root.join("operations.jsonl")).unwrap();
+    let actions: Vec<Value> = log
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .filter(|a| a.get("attach").is_some() || a.get("detach").is_some())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            json!({"attach":"session-one"}),
+            json!({"detach":"session-one"}),
+            json!({"attach":"session-one"})
+        ]
+    );
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
+async fn deepseek_archive_stops_only_the_bound_target_and_restores_without_a_writer() {
+    let mut fixture = api_fixture(None);
+    let root = fixture._temp.path().to_owned();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let host = seed_deepseek(&root, &project, true).await.unwrap();
+    let binding = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let id = Uuid::new_v5(&Pinned::read(&binding).unwrap().instance_id, b"session-one");
+    let log = root.join("operations.jsonl");
+    let archive = |session: &Value| {
+        let mut body = write(session);
+        body["archived"] = json!(true);
+        body["disconnect"] = json!(true);
+        body
+    };
+    enable(&fixture, true).await;
+    let detached = read(&fixture, "detail", id).await;
+    assert_eq!(detached["capabilities"]["archive"], false);
+    assert_eq!(
+        post_control(&fixture, "archive", archive(&detached)).await,
+        StatusCode::CONFLICT
+    );
+    assert!(!log.exists());
+    assert_eq!(
+        post_control(&fixture, "resume", write(&detached)).await,
+        StatusCode::OK
+    );
+    let ready = read(&fixture, "detail", id).await;
+    assert_eq!(ready["capabilities"]["archive"], true);
+    let mut unconfirmed = archive(&ready);
+    unconfirmed["disconnect"] = json!(false);
+    assert_eq!(
+        post_control(&fixture, "archive", unconfirmed).await,
+        StatusCode::BAD_REQUEST
+    );
+    let mut send = write(&ready);
+    send["text"] = json!("archive while running");
+    send["mode"] = json!("send");
+    assert_eq!(post_control(&fixture, "send", send).await, StatusCode::OK);
+    assert_eq!(
+        post_control(&fixture, "archive", archive(&ready)).await,
+        StatusCode::CONFLICT
+    );
+    let busy = read(&fixture, "sync", id).await;
+    assert_eq!(busy["status"], "active");
+    assert_eq!(busy["capabilities"]["stop"], true);
+    assert!(busy.get("openTurnStartSeq").is_none());
+    assert_eq!(busy["capabilities"]["archive"], true);
+    let path = format!("{BASE}/archive");
+    let request = archive(&busy);
+    let (status, receipt) = api_request(&fixture, Method::POST, &path, request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["status"], "confirmed");
+    assert_eq!(receipt["archived"], true);
+    assert_eq!(
+        post_control(&fixture, "archive", request).await,
+        StatusCode::CONFLICT
+    );
+    let archived = read(&fixture, "detail", id).await;
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["readOnly"], true);
+    assert_eq!(archived["capabilities"]["unarchive"], true);
+    for cap in ["archive", "resume", "send", "permissions", "attachments"] {
+        assert_eq!(archived["capabilities"][cap], false, "{cap}");
+    }
+    assert_eq!(
+        post_control(&fixture, "resume", write(&archived)).await,
+        StatusCode::CONFLICT
+    );
+    let mut restore = write(&archived);
+    restore["archived"] = json!(false);
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = false;
+    assert_eq!(
+        post_control(&fixture, "archive", restore.clone()).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        read(&fixture, "detail", id).await["capabilities"]["unarchive"],
+        false
+    );
+    Arc::get_mut(&mut fixture.service).unwrap().local_management = true;
+    assert_eq!(
+        post_control(&fixture, "archive", restore.clone()).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        post_control(&fixture, "archive", restore).await,
+        StatusCode::CONFLICT
+    );
+    let restored = read(&fixture, "sync", id).await;
+    assert_eq!(restored["archived"], false);
+    assert_eq!(restored["connectionState"], "detached");
+    assert_eq!(restored["capabilities"]["send"], false);
+    assert_eq!(
+        post_control(&fixture, "resume", write(&restored)).await,
+        StatusCode::OK
+    );
+    let mut rename = write(&read(&fixture, "detail", id).await);
+    rename["title"] = json!("Lost archive receipt");
+    assert_eq!(
+        post_control(&fixture, "rename", rename).await,
+        StatusCode::OK
+    );
+    let lost = archive(&read(&fixture, "detail", id).await);
+    let (status, receipt) = api_request(&fixture, Method::POST, &path, lost.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(receipt["status"], "unknown");
+    assert_eq!(
+        post_control(&fixture, "archive", lost).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(read(&fixture, "detail", id).await["archived"], true);
+    let actions: Vec<Value> = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(
+        actions[2..6],
+        [
+            json!({"stopBeforeArchive":"session-one"}),
+            json!("stop"),
+            json!({"archive":"session-one"}),
+            json!({"restore":"session-one"})
+        ]
+    );
+    assert_eq!(
+        actions
+            .iter()
+            .filter(|a| a.get("archive").is_some())
+            .count(),
+        2
+    );
+    stop_deepseek(host).await.unwrap();
+}
+
+#[tokio::test]
 async fn deepseek_maintenance_requires_the_bound_session_and_exact_native_target() {
     let fixture = api_fixture(None);
     let root = fixture._temp.path();
@@ -356,7 +690,7 @@ async fn deepseek_maintenance_requires_the_bound_session_and_exact_native_target
         StatusCode::OK
     );
     let ready = read(&fixture, "detail", id).await;
-    for action in ["compact", "stop-task", "rename"] {
+    for action in ["compact", "stop-task", "rename", "archive"] {
         assert_eq!(
             raw_request(
                 &fixture,
@@ -1026,7 +1360,14 @@ async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() 
     let active = read(&fixture, "sync", id).await;
     let mut scanner = bridge_providers::deepseek::NotificationScanner::default();
     crate::notifications::poll_deepseek(&fixture.service, &mut scanner).await;
-    let waiting_approval = fixture.service.deepseek.revision().await.unwrap();
+    let generation = fixture.service.deepseek.current().unwrap().generation;
+    let revisions = || {
+        fixture
+            .service
+            .deepseek
+            .revisions(generation, [id.to_string()].into())
+    };
+    let (waiting_list, waiting_sessions) = revisions().await.unwrap();
     assert_eq!(active["capabilities"]["send"], false);
     assert_eq!(active["capabilities"]["stop"], true);
     assert_eq!(active["requests"][0]["tool"], "fixture-tool");
@@ -1054,9 +1395,11 @@ async fn deepseek_control_requires_explicit_resume_and_fresh_native_authority() 
     assert_eq!(pending["requests"][0]["needsInput"], true);
     let mut answer = write(&pending);
     // An approval resolves in the plugin without changing the history or title.
+    let (updated_list, updated_sessions) = revisions().await.unwrap();
+    assert_ne!(updated_list, waiting_list);
     assert_ne!(
-        fixture.service.deepseek.revision().await.unwrap(),
-        waiting_approval
+        updated_sessions[&id.to_string()],
+        waiting_sessions[&id.to_string()]
     );
     answer["decision"] = json!("accept");
     answer["requestId"] = pending["requests"][0]["id"].clone();

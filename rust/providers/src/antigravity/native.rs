@@ -3,7 +3,7 @@
 //! an RPC destination.
 use super::{
     Commands, Interaction, MessageFiles, Observation, PreparedMessage, SURFACES, Store, WorkMode,
-    catalog,
+    catalog, side_chat,
 };
 use anyhow::{Context, Result, ensure};
 use bridge_domain::AntigravityModel;
@@ -28,7 +28,9 @@ pub struct NativeSession {
     identity: String,
     surface: &'static str,
     session: String,
-    native_id: String,
+    pub(super) native_id: String,
+    pub(super) side_project: Option<bridge_platform::LocalDirectoryIdentity>,
+    pub(super) side_parent: Option<String>,
     archived: bool,
     cwd: String,
 }
@@ -66,6 +68,16 @@ impl Store {
             "会话来源已变化"
         );
         let endpoint = self.native_endpoint(surface)?;
+        let side_parent = self
+            .side
+            .as_ref()
+            .filter(|s| s.id() == id)
+            .map(|s| s.parent.clone());
+        let side_project = side_chat::project(&item, side_parent.as_deref());
+        ensure!(
+            side_parent.is_none() || side_project.is_some(),
+            "侧边聊天的项目已变化"
+        );
         ensure!(self.identity()? == identity, "会话目录已变化");
         Ok(NativeSession {
             endpoint,
@@ -73,6 +85,8 @@ impl Store {
             surface,
             session: id.to_owned(),
             native_id: item.cid,
+            side_parent,
+            side_project,
             archived: item.summary["archived"] != false,
             cwd: item.summary["cwd"].as_str().context("会话目录无效")?.into(),
         })
@@ -116,7 +130,12 @@ impl NativeSession {
         let db = super::database(&root)?;
         let mut query = db.prepare("SELECT not_fully_idle,status FROM conversation_summaries WHERE conversation_id=?1 LIMIT 2")?;
         let mut rows = query.query([&self.native_id])?;
-        let row = rows.next()?.context("缺少原生会话状态")?;
+        let Some(row) = rows.next()? else {
+            // Side questions can have a transcript but no database row. Their
+            // own current trajectory and its verified parent supply the gate.
+            ensure!(self.side_parent.is_some(), "缺少原生会话状态");
+            return Ok(());
+        };
         ensure!(
             row.get::<_, i64>(0)? == 0 && row.get::<_, String>(1)? == "CASCADE_RUN_STATUS_IDLE"
         );
@@ -141,7 +160,9 @@ impl NativeSession {
                 json!({"exclude_subtrajectories":false}),
             )
             .await?;
-        Observation::from_native(&result, self.surface, &self.native_id)
+        let mut state = Observation::from_native(&result, self.surface, &self.native_id)?;
+        state.side_chats = self.side_chats(&result)?;
+        Ok(state)
     }
 
     pub async fn last_completion(
@@ -241,7 +262,7 @@ impl NativeSession {
         self.rpc(method, body).await.map(drop)
     }
 
-    async fn rpc(&self, method: &'static str, body: Value) -> Result<Value> {
+    pub(super) async fn rpc(&self, method: &'static str, body: Value) -> Result<Value> {
         self.endpoint.rpc(method, body).await
     }
 }

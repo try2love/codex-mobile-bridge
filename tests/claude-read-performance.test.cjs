@@ -5,7 +5,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(predicate){for(let i=0;i<50&&!predicate();i++)await sleep(5);assert.ok(predicate(),'operation must complete without advancing another idle polling timer');}
 
 test('finished reads publish immediately instead of waiting another idle polling cycle',async()=>{
-  const config={cwd:'/fixture',request:'request.json',response:'response.json',token:'test',generation:'fixture',connectorRevision:20,reconnect:true};
+  const config={cwd:'/fixture',request:'request.json',response:'response.json',token:'test',generation:'fixture',connectorRevision:21,reconnect:true};
   const pack=value=>{const payload=JSON.stringify({connectorRevision:config.connectorRevision,generation:config.generation,...value});return JSON.stringify({payload,signature:createHmac('sha256',config.token).update(payload).digest('hex')});};
   let request=pack({type:'idle',seq:0}),response,complete;
   const idle=[];

@@ -1,6 +1,9 @@
 //! Run the production catalog against a real stdio app-server, a private
 //! Codex home, and two loopback-only upstream response formats.
-use super::{CatalogRequests, ModelSource, read_active_with, tests::serve_api_catalog};
+use super::{
+    CatalogRequests, ModelSource, read_active_with, read_skills_with, resolve_skills_for_send_with,
+    tests::serve_api_catalog,
+};
 use crate::app_server_stdio::StdioAppServer;
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
@@ -16,7 +19,10 @@ struct Fixture {
 #[async_trait]
 impl CatalogRequests for Fixture {
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        ensure!(matches!(method, "config/read" | "model/list"));
+        ensure!(matches!(
+            method,
+            "config/read" | "model/list" | "skills/list"
+        ));
         let result = self
             .server
             .lock()
@@ -92,6 +98,12 @@ async fn isolated_api_catalog() -> Result<()> {
     ] {
         let home = tempfile::tempdir()?;
         let cwd = tempfile::tempdir()?;
+        let skill = home.path().join("skills/cmb-catalog-check/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap())?;
+        fs::write(
+            &skill,
+            "---\nname: cmb-catalog-check\ndescription: isolated catalog check\n---\nLocal fixture only.\n",
+        )?;
         let (endpoint, served) = serve_api_catalog("200 OK", serde_json::to_vec(&payload)?).await?;
         fs::write(
             home.path().join("config.toml"),
@@ -124,6 +136,18 @@ wire_api = "responses"
             endpoint,
         };
         let result = read_active_with(&fixture, cwd.path(), "bridge_api", home.path()).await;
+        let listed =
+            read_skills_with(&fixture, cwd.path(), "cmb-catalog-check", 0, 10, &[], true).await?;
+        ensure!(listed.skills.len() == 1 && listed.skills[0].name == "cmb-catalog-check");
+        let ids = std::slice::from_ref(&listed.skills[0].id);
+        let selected = resolve_skills_for_send_with(&fixture, cwd.path(), ids).await?;
+        ensure!(selected.len() == 1 && selected[0].path == listed.skills[0].path);
+        fs::remove_file(&skill)?;
+        ensure!(
+            resolve_skills_for_send_with(&fixture, cwd.path(), ids)
+                .await
+                .is_err()
+        );
         fixture
             .server
             .into_inner()

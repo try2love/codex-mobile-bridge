@@ -16,6 +16,8 @@ Rust 显式“忘记官方登录”可调用 `clear_zcode_login_guarded`。该�
 
 `ZcodeLoginSecret` 的 JWT 字段保持私有并使用 `Zeroizing<String>`，公开 accessor 只有 provider、name 和不含 JWT 的 status；需要交给另一个 Rust crate 时只能调用 `with_zcode_login(path, callback)` 加载并在闭包内使用 secret，或在已取得 secret 后调用 `with_jwt`，JWT 不会以 `String` getter、Serialize 或 Debug 字段投影出去；`read_zcode_login_status` 永远不返回 JWT。DPAPI 输出与 JSON 明文由底层原语和 `Zeroizing` 清理。该模块不提供 Tauri action、OAuth 窗口、网络请求、Relay 连接、旧密文迁移或 renderer 访问；后续 provider 仍须在 Rust 进程内建立调用者/代次门禁。
 
+JWT 模型和脱敏投影在 `zcode_login_model.rs` 共享，`zcode_login_path` 保留各系统的资料格式。Mac 的[资料目录容器与行事务](2026-12-29-rust-macos-zcode-profile-vault.md)独立实现，不替换 Windows 的 DPAPI 与对象句柄删除。
+
 本决定接续[Windows ZCode DPAPI 原语](2026-12-22-rust-storage-windows-dpapi-zcode-login.md)与[Rust/Tauri ZCode 官方远控迁移提案](../../proposed/architecture/2026-12-21-rust-tauri-zcode-official-remote.md)，不改变[旧 Electron/Python 本机安全存储决定](2026-11-04-official-local-rpc-platforms.md)或[macOS 资料目录凭据 vault](2026-11-22-macos-profile-credential-vault.md)。
 
 ## Alternatives considered

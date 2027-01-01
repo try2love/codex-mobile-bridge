@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub struct Observation {
+    pub side_chats: Option<Vec<super::SideChat>>,
     pub active: bool,
     pub requests: Vec<Interaction>,
     pub can_send: bool,
@@ -55,18 +56,6 @@ fn label(value: &Value) -> Option<&str> {
         .filter(|s| !s.trim().is_empty() && s.len() <= 16384 && !s.contains('\0'))
 }
 
-fn belongs(summary: &Value, id: &str) -> bool {
-    let meta = &summary["trajectoryMetadata"];
-    [
-        "rootCascadeId",
-        "rootConversationId",
-        "parentCascadeId",
-        "parentConversationId",
-    ]
-    .iter()
-    .any(|key| meta[key] == id)
-}
-
 impl Observation {
     pub(super) fn from_native(result: &Value, surface: &str, owner: &str) -> Result<Self> {
         let summaries = result["trajectorySummaries"]
@@ -78,66 +67,56 @@ impl Observation {
         let mut active = false;
         let mut requests = BTreeMap::new();
         for (cid, summary) in summaries {
-            if cid != owner && !belongs(summary, owner) {
+            if cid != owner && summary["trajectoryType"] == super::side_chat::CHILD {
                 continue;
             }
+            let meta = &summary["trajectoryMetadata"];
+            ensure!(
+                meta.get("rootCascadeId").is_none() && meta.get("parentCascadeId").is_none(),
+                "原生轨迹归属协议已变化"
+            );
+            if cid != owner
+                && meta["rootConversationId"] != owner
+                && meta["parentConversationId"] != owner
+            {
+                continue;
+            }
+            // Only a conversation's own summary can authorize its waiting steps.
+            ensure!(
+                summary.get("subagentWaitingSteps").is_none() && summary.get("fullyIdle").is_none(),
+                "原生等待摘要协议已变化"
+            );
             let waiting = list(summary, "waitingSteps")?;
-            let children = list(summary, "subagentWaitingSteps")?;
             let status = summary["status"].as_str().context("未知运行状态")?;
+            if status == "CASCADE_RUN_STATUS_CANCELING" {
+                active = true;
+                continue;
+            }
             ensure!(matches!(
                 status,
                 "CASCADE_RUN_STATUS_IDLE"
                     | "CASCADE_RUN_STATUS_RUNNING"
                     | "CASCADE_RUN_STATUS_BUSY"
             ));
-            for flag in [
-                "notFullyIdle",
-                "hasActiveChildren",
-                "hasRunningSubagents",
-                "fullyIdle",
-            ] {
+            let busy_flags = ["notFullyIdle", "hasActiveChildren", "hasRunningSubagents"];
+            for flag in busy_flags {
                 ensure!(summary.get(flag).is_none_or(Value::is_boolean));
             }
             ensure!(summary.get("backgroundTaskCount").is_none_or(Value::is_u64));
             active |= status != "CASCADE_RUN_STATUS_IDLE"
-                || summary["fullyIdle"] == false
                 || !waiting.is_empty()
-                || !children.is_empty()
-                || ["notFullyIdle", "hasActiveChildren", "hasRunningSubagents"]
-                    .iter()
-                    .any(|key| summary[key] == true)
+                || busy_flags.iter().any(|key| summary[key] == true)
                 || summary["backgroundTaskCount"]
                     .as_u64()
                     .is_some_and(|count| count > 0);
-            for (entry, child) in waiting
-                .iter()
-                .map(|v| (v, false))
-                .chain(children.iter().map(|v| (v, true)))
-            {
-                let (cascade, tid) = if child {
-                    let Some(sub) = identifier(&entry["subagentCascadeId"])
-                        .or_else(|| identifier(&entry["subagentConversationId"]))
-                    else {
-                        continue;
-                    };
-                    let Some(tid) = identifier(&entry["subagentTrajectoryId"]) else {
-                        continue;
-                    };
-                    if let Some(other) = summaries.get(sub)
-                        && (other["trajectoryId"] != tid || !belongs(other, cid))
-                    {
-                        continue;
-                    }
-                    (sub, tid)
-                } else {
-                    let Some(tid) = identifier(&summary["trajectoryId"]) else {
-                        continue;
-                    };
-                    if entry.get("trajectoryId").is_some_and(|value| value != tid) {
-                        continue;
-                    }
-                    (cid.as_str(), tid)
-                };
+            let Some(tid) = identifier(&summary["trajectoryId"]) else {
+                continue;
+            };
+            let cascade = cid.as_str();
+            for entry in waiting {
+                if entry.get("trajectoryId").is_some() {
+                    continue;
+                }
                 let Some(index) = entry["stepIndex"]
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok())
@@ -190,6 +169,7 @@ impl Observation {
             &root["lastUserInputStepIndex"],
         ));
         Ok(Self {
+            side_chats: None,
             active,
             head: super::clock::native_head(root),
             // Tool progress changes stepCount within a single user turn.
@@ -215,6 +195,13 @@ impl Observation {
     pub fn stop_id(&self, binding: Uuid) -> String {
         hex::encode(digest((binding, self.run)))
     }
+    pub fn side_chat_target(&self, model_revision: &str) -> String {
+        hex::encode(digest((
+            "side-question",
+            model_revision,
+            self.user_turn.unwrap_or(self.run),
+        )))
+    }
     pub fn stop_target(&self, account: &str) -> [u8; 32] {
         digest(("stop", account, self.run))
     }
@@ -227,28 +214,17 @@ impl Observation {
 }
 
 fn card(step: &Value) -> Option<(&'static str, Value)> {
-    let requested = &step["requestedInteraction"];
-    let kind = if let Some(requested) = requested.as_object() {
-        if requested.len() != 1 {
-            return None;
-        }
-        let (name, spec) = requested.iter().next()?;
-        if !spec.is_object() {
-            return None;
-        }
-        name.as_str()
-    } else if step.get("requestedInteraction").is_none() && step["runCommand"].is_object() {
-        "runCommand"
-    } else {
+    let requested = step["requestedInteraction"].as_object()?;
+    let (name, spec) = requested.iter().next()?;
+    if requested.len() != 1 || !spec.is_object() {
         return None;
-    };
+    }
+    let kind = name.as_str();
     let mut decisions = vec![json!({"id":"accept","label":"允许本次"})];
     let (kind, title, input) = match kind {
         "runCommand" => {
             let rc = &step["runCommand"];
-            let command = ["proposedCommandLine", "commandLine", "command"]
-                .iter()
-                .find_map(|key| label(&rc[key]))?;
+            let command = label(rc.get("proposedCommandLine").unwrap_or(&rc["commandLine"]))?;
             let mut input = json!({"command":command});
             if let Some(cwd) = label(&rc["cwd"]) {
                 input["cwd"] = json!(cwd);
@@ -256,7 +232,6 @@ fn card(step: &Value) -> Option<(&'static str, Value)> {
             ("runCommand", "执行终端命令", input)
         }
         "filePermission" | "permission" => {
-            let spec = &requested[kind];
             let filter = list(spec, "approvalScopeFilter").ok()?;
             if !filter.iter().all(Value::is_string) {
                 return None;
@@ -266,9 +241,7 @@ fn card(step: &Value) -> Option<(&'static str, Value)> {
                 decisions.push(json!({"id":"accept_conversation","label":"本会话允许"}));
             }
             if kind == "filePermission" {
-                let path = label(&spec["absolutePathUri"]).or_else(|| {
-                    label(&step["codeAction"]["filePermissionRequest"]["absolutePathUri"])
-                })?;
+                let path = label(&spec["absolutePathUri"])?;
                 (
                     "filePermission",
                     "文件访问权限",
@@ -297,10 +270,7 @@ fn card(step: &Value) -> Option<(&'static str, Value)> {
             json!({"url":label(&step[kind]["url"])?}),
         ),
         "askQuestion" => {
-            let questions = requested[kind]
-                .get("questions")
-                .or_else(|| step[kind].get("questions"))?
-                .as_array()?;
+            let questions = spec["questions"].as_array()?;
             if questions.is_empty() || questions.len() > 32 {
                 return None;
             }
@@ -309,10 +279,10 @@ fn card(step: &Value) -> Option<(&'static str, Value)> {
                 let mut options = Vec::new();
                 let mut ids = BTreeSet::new();
                 let mut labels = BTreeSet::new();
-                for (i, opt) in list(question, "options").ok()?.iter().enumerate() {
-                    let id = label(&opt["id"]).map_or_else(|| (i + 1).to_string(), String::from);
-                    let title = label(&opt["text"]).unwrap_or(&id);
-                    if !ids.insert(id.clone()) || !labels.insert(title.to_string()) {
+                for opt in list(question, "options").ok()? {
+                    let id = label(&opt["id"])?;
+                    let title = label(&opt["text"])?;
+                    if !ids.insert(id) || !labels.insert(title) {
                         return None;
                     }
                     options.push(json!({"id":id,"label":title}));
@@ -452,15 +422,58 @@ mod tests {
     use super::*;
 
     fn observe(step: Value) -> Result<Observation> {
-        let child = json!({"trajectoryId":"child-run","trajectoryMetadata":{"parentCascadeId":"root"},
+        let child = json!({"trajectoryId":"child-run","trajectoryMetadata":{"parentConversationId":"root"},
             "status":"CASCADE_RUN_STATUS_IDLE","waitingSteps":[{"stepIndex":7,"step":step}]});
-        let parent = json!({"trajectoryId":"root-run","status":"CASCADE_RUN_STATUS_IDLE",
-            "subagentWaitingSteps":[{"subagentCascadeId":"child","subagentTrajectoryId":"child-run","stepIndex":7,"step":step}]});
+        let parent =
+            json!({"trajectoryId":"root-run","status":"CASCADE_RUN_STATUS_IDLE","stepCount":1});
         Observation::from_native(
             &json!({"trajectorySummaries":{"child":child,"root":parent}}),
             "app",
             "root",
         )
+    }
+
+    #[test]
+    fn only_current_waiting_steps_can_authorize_a_reply() -> Result<()> {
+        for step in [
+            json!({"runCommand":{"proposedCommandLine":"missing request"}}),
+            json!({"requestedInteraction":{"runCommand":{}},"runCommand":{"command":"old field"}}),
+            json!({"requestedInteraction":{"askQuestion":{}},"askQuestion":{"questions":[{"question":"old"}]}}),
+            json!({"requestedInteraction":{"askQuestion":{"questions":[{"question":"missing id","options":[{"text":"A"}]}]}}}),
+            json!({"requestedInteraction":{"filePermission":{}},"codeAction":{"filePermissionRequest":{"absolutePathUri":"old"}}}),
+        ] {
+            let state = observe(step)?;
+            assert!(state.active && !state.can_send && state.requests.is_empty());
+        }
+        let step = json!({"requestedInteraction":{"runCommand":{}},"runCommand":{"commandLine":"current"}});
+        let state = observe(step.clone())?;
+        assert_eq!(state.requests[0].card["input"]["command"], "current");
+        let mut root =
+            json!({"trajectoryId":"root-run","status":"CASCADE_RUN_STATUS_IDLE","stepCount":1});
+        let read = |summary: &Value| {
+            Observation::from_native(
+                &json!({"trajectorySummaries":{"root":summary}}),
+                "app",
+                "root",
+            )
+        };
+        for obsolete in [
+            json!({"trajectoryMetadata":{"parentCascadeId":"other"}}),
+            json!({"subagentWaitingSteps":[{"stepIndex":7,"step":step}]}),
+            json!({"fullyIdle":true}),
+        ] {
+            let mut legacy = root.clone();
+            legacy
+                .as_object_mut()
+                .unwrap()
+                .extend(obsolete.as_object().unwrap().clone());
+            assert!(read(&legacy).is_err());
+        }
+        root["status"] = json!("CASCADE_RUN_STATUS_CANCELING");
+        root["waitingSteps"] = json!([{"stepIndex":7,"step":step}]);
+        let state = read(&root)?;
+        assert!(state.active && !state.can_send && state.requests.is_empty());
+        Ok(())
     }
 
     #[test]

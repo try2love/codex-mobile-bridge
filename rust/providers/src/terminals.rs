@@ -5,6 +5,8 @@ use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::Path};
+#[cfg(target_os = "linux")]
+pub mod pty;
 
 const MAX_OUTPUT: usize = 512 * 1024;
 const MAX_INPUT: usize = 16 * 1024;
@@ -29,6 +31,18 @@ pub struct Output {
 }
 
 impl Output {
+    pub fn reset(&mut self, text: &str, cursor: u64) -> Result<()> {
+        let count = text.chars().count() as u64;
+        ensure!(
+            text.len() <= MAX_OUTPUT && count <= cursor,
+            "无效终端输出游标"
+        );
+        self.text = text.to_owned();
+        self.pending.clear();
+        self.start = cursor - count;
+        self.cursor = cursor;
+        Ok(())
+    }
     pub fn append(&mut self, bytes: &[u8]) {
         self.pending.extend_from_slice(bytes);
         let mut consumed = 0;
@@ -288,3 +302,4 @@ mod tests {
         Ok(())
     }
 }
+pub mod command;

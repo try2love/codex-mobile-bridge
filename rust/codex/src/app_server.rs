@@ -19,6 +19,8 @@ use tokio::{
     time::{Instant, sleep_until, timeout},
 };
 use uuid::Uuid;
+mod client;
+pub use client::AppServerClient;
 
 const MAX_OUTBOUND_MESSAGE: usize = 16 * 1024 * 1024;
 const MAX_INBOUND_MESSAGE: usize = 64 * 1024 * 1024;
@@ -26,7 +28,7 @@ const MAX_WEBSOCKET_FRAME: usize = 16 * 1024 * 1024;
 const MAX_HANDSHAKE_HEADER: usize = 8192;
 const MAX_PENDING_REQUESTS: usize = 128;
 const WEBSOCKET_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 // Both control-socket and stdio connections negotiate the same app-server
 // contract. The first userAgent token reports the daemon's own build.
@@ -43,12 +45,10 @@ pub(crate) fn current_server_version(info: &Value) -> Option<&str> {
         return None;
     }
     let raw = tail.split(' ').next().filter(|v| v.len() <= 128)?;
-    let version = semver::Version::parse(raw).ok()?;
-    // The current Windows App bundles this build. Its complete experimental
-    // app-server schema is byte-identical to the 0.180.0 CLI schema.
-    let desktop = raw == "0.180.0-alpha.5.1";
-    let stable = version.pre.is_empty() && version >= semver::Version::new(0, 180, 0);
-    (desktop || stable).then_some(raw)
+    // The marker is diagnostic. The handshake schema and capabilities are the
+    // protocol contract, so product versions are not compatibility gates.
+    semver::Version::parse(raw).ok()?;
+    Some(raw)
 }
 
 // A proxy and the OS peer probe open different connections. Bind the protocol
@@ -70,9 +70,12 @@ fn diagnostics_must_identify_the_exact_native_process() {
 }
 
 #[test]
-fn both_transports_require_the_current_daemon_protocol() {
+fn daemon_version_metadata_does_not_impose_a_release_floor() {
     for agent in [
         "codex-tui/0.180.0 (Windows)",
+        "client/0.179.9",
+        "client/0.180.0-alpha.4",
+        "client/0.181.0-alpha.1",
         "Codex Desktop/0.180.1",
         "codex_mobile_bridge/0.180.0-alpha.5.1 (Windows)",
     ] {
@@ -81,14 +84,10 @@ fn both_transports_require_the_current_daemon_protocol() {
     let decorated = json!({"userAgent":"Codex Desktop/0.180.0 (Windows) editor/0.164.0"});
     assert_eq!(current_server_version(&decorated), Some("0.180.0"));
     for agent in [
-        "client/0.179.9",
-        "client/0.180.0-alpha.4",
-        "client/0.181.0-alpha.1",
         " client/0.180.0",
         "client/ 0.180.0",
         "client/0.180.0\nother",
         "client/dev",
-        "old/0.172.0 cli/0.180.0",
         "/0.180.0",
     ] {
         assert!(current_server_version(&json!({"userAgent":agent})).is_none());
@@ -96,7 +95,13 @@ fn both_transports_require_the_current_daemon_protocol() {
     assert!(current_server_version(&json!({})).is_none());
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "detail",
+    rename_all = "camelCase",
+    deny_unknown_fields
+)]
 pub enum AppServerError {
     InvalidArgument(String),
     Spawn(String),
@@ -146,6 +151,18 @@ impl fmt::Display for AppServerError {
 
 impl std::error::Error for AppServerError {}
 
+/// These mutations return an empty JSON object. A different payload cannot
+/// establish that the current server acknowledged the requested operation.
+pub(crate) fn verify_empty_reply(reply: &Value) -> Result<(), AppServerError> {
+    if reply.as_object().is_some_and(|object| object.is_empty()) {
+        Ok(())
+    } else {
+        Err(AppServerError::UnknownResult(
+            "Codex 原生写入回执格式无效，结果待核对".into(),
+        ))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Incoming {
     Message { generation: u64, value: Value },
@@ -167,7 +184,7 @@ impl RequestCancellation {
         self.0.notify.notify_waiters();
     }
 
-    async fn cancelled(&self) {
+    pub(crate) async fn cancelled(&self) {
         loop {
             let notified = self.0.notify.notified();
             tokio::pin!(notified);
@@ -303,12 +320,12 @@ impl Connection {
     }
 }
 
-pub struct AppServerClient {
+struct NativeClient {
     connection: Arc<Connection>,
     server_info: Value,
 }
 
-impl AppServerClient {
+impl NativeClient {
     pub async fn connect(
         cli: impl AsRef<OsStr>,
         socket_path: &Path,
@@ -485,11 +502,11 @@ impl AppServerClient {
         if current_server_version(&info).is_none() {
             client
                 .connection
-                .close("unsupported Codex app-server protocol")
+                .close("invalid Codex app-server identity marker")
                 .await;
             client.kill_proxy().await;
             return Err(AppServerError::Unsupported(
-                "请升级到当前版本的 Codex app-server".into(),
+                "Codex app-server 握手缺少有效的服务标识".into(),
             ));
         }
         if let Err(error) = client
@@ -665,7 +682,9 @@ impl AppServerClient {
             }
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
+        // Keep a reply already delivered by the reader even if EOF is ready too.
         tokio::select! {
+            biased;
             result = timeout(remaining, &mut receiver) => match result {
                 Ok(Ok(value)) => value,
                 Ok(Err(_)) => Err(AppServerError::UnknownResult("Codex app-server connection closed; request result is unknown".into())),
@@ -700,7 +719,7 @@ fn proxy_arguments(socket_path: &Path) -> [&OsStr; 4] {
     ]
 }
 
-impl Drop for AppServerClient {
+impl Drop for NativeClient {
     fn drop(&mut self) {
         self.connection.closed.store(true, Ordering::Release);
         let _ = self.connection.shutdown.send(true);
@@ -1257,18 +1276,18 @@ mod tests {
             OsStr::new("app_server::tests::fake_proxy_helper"),
             OsStr::new("--quiet"),
         ];
-        let client = Arc::new(
-            AppServerClient::connect_command(
-                executable.as_os_str(),
-                &arguments,
-                Duration::from_secs(3),
-                "bridge-rust-test",
-                Some(directory.path()),
-                Some((OsStr::new("CMB_FAKE_APP_SERVER_PROXY"), OsStr::new("1"))),
-                true,
-            )
-            .await?,
-        );
+        let native = NativeClient::connect_command(
+            executable.as_os_str(),
+            &arguments,
+            Duration::from_secs(3),
+            "bridge-rust-test",
+            Some(directory.path()),
+            Some((OsStr::new("CMB_FAKE_APP_SERVER_PROXY"), OsStr::new("1"))),
+            true,
+        )
+        .await?;
+        let connection = native.connection.clone();
+        let client = Arc::new(AppServerClient::from_native(native));
         assert_eq!(
             client.server_info()["codexHome"],
             directory.path().to_string_lossy().as_ref()
@@ -1393,7 +1412,7 @@ mod tests {
                 generation,
                 "fixture/timeout",
                 json!({}),
-                Duration::from_millis(35),
+                Duration::from_secs(1),
                 None,
             )
             .await
@@ -1403,7 +1422,6 @@ mod tests {
             incoming.recv().await?,
             Incoming::Message { ref value, .. } if value["method"] == "fixture/observed" && value["params"]["name"] == "fixture/timeout"
         ));
-        tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(
             client
                 .request(
@@ -1441,10 +1459,13 @@ mod tests {
             incoming.recv().await?,
             Incoming::Message { ref value, .. } if value["method"] == "fixture/observed" && value["params"]["name"] == "fixture/cancel"
         ));
+        // A Windows pipe reader can observe bytes before the asynchronous
+        // flush completes. Only cancellation after the flush keeps the proxy.
+        drop(connection.writer.lock().await);
         cancellation.cancel();
         assert!(matches!(
             cancelled.await?,
-            Err(AppServerError::UnknownResult(_))
+            Err(AppServerError::UnknownResult(reason)) if reason.contains("cancelled after send")
         ));
 
         let request_client = client.clone();
@@ -1580,28 +1601,36 @@ mod tests {
             &mut writer,
             &json!({"id":bidirectional_id,"result":{"method":"fixture/bidirectional"}}),
         )?;
-        for _ in 0..4 {
+        // Deliver each delayed response only after the client has abandoned
+        // it and sent the next request. This also detects accidental replay.
+        let mut delayed = None;
+        for expected in [
+            "fixture/timeout",
+            "fixture/after-timeout",
+            "fixture/cancel",
+            "fixture/hang",
+        ] {
             let value = fake_read_message(&mut reader)?;
             let id = value.get("id").cloned().unwrap_or(Value::Null);
             let method = value["method"].as_str().unwrap_or_default();
+            if method != expected {
+                return Err(std::io::Error::other(
+                    "unexpected or repeated fixture method",
+                ));
+            }
+            if let Some(response) = delayed.take() {
+                fake_write_message(&mut writer, &response)?;
+            }
             fake_write_message(
                 &mut writer,
                 &json!({"method":"fixture/observed","params":{"name":method}}),
             )?;
             match method {
-                "fixture/timeout" => {
-                    std::thread::sleep(Duration::from_millis(100));
-                    fake_write_message(
-                        &mut writer,
-                        &json!({"id":id,"result":{"method":"fixture/timeout"}}),
-                    )?;
+                "fixture/timeout" | "fixture/cancel" => {
+                    delayed = Some(json!({"id":id,"result":{"method":method}}));
                 }
                 "fixture/after-timeout" => {
                     fake_write_message(&mut writer, &json!({"id":id,"result":{"method":method}}))?
-                }
-                "fixture/cancel" => {
-                    std::thread::sleep(Duration::from_millis(100));
-                    fake_write_message(&mut writer, &json!({"id":id,"result":{"method":method}}))?;
                 }
                 "fixture/hang" => loop {
                     let mut byte = [0];

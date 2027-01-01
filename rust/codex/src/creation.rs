@@ -280,10 +280,11 @@ impl EmptyThread<'_> {
                 )
             };
             self.check_directory(self.cwd)?;
-            session
+            let reply = session
                 .request(method, params)
                 .await
                 .map_err(|_| anyhow::anyhow!("新线程元数据写入尚未确认"))?;
+            crate::app_server::verify_empty_reply(&reply)?;
         }
         let thread = self.read(session).await?;
         let name = thread.get("name").context("新线程缺少名称状态")?;

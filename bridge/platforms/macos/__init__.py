@@ -1,1 +1,0 @@
-"""macOS native adapters."""

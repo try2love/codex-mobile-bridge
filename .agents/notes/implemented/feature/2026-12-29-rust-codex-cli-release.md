@@ -26,6 +26,8 @@ Status: implemented
 
 Windows x64 通过 `isolated_task_continuation` 核对 Tauri 的列表、等待、停止、核对、重复回执和继续任务。Debian x64 的独立 CLI 网关使用 Codex 0.180.0、隔离配置和回环模型服务。另一登录最初可见一个连接。修正后，第二个登录在查看、重连、等待、退订和原登录注销后均读到空列表与空回执。显式重连交接后，旧标识和前一登录的核对请求被拒绝。原服务分别确认退订和仍加载，两次结果均为 `detached`。并发重复提交、错误 CSRF、旧任务和空闲释放均已核对。
 
+原版菜单和设置沿用 `/api/cli-connections`。退役的[网络恢复面板](2026-11-11-cli-network-recovery-panel.md)曾在合并上游后重新出现。Windows Chromium 与 WebKit 的宽窄页面以合成回执核对显式继续、切换到连接管理、确认前没有写入、最终只释放所选连接，见 `.tmp/rust-release-validation/q13-join-cache.log`。
+
 ## Consequences
 
 一条订阅可以独立释放，共享原生服务继续持有其他任务。等待期间每两秒重新核验并释放写锁，任务持续运行时等待也会持续。原生服务延迟卸载使退订和卸载有两个可见状态。写入结果未知时只允许核对。[Claude Code](2026-12-29-rust-claude-cli-release.md)在同一面板使用独立的进程退出判据。

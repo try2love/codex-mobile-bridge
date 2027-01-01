@@ -61,6 +61,7 @@ $artifact = if ([string]::IsNullOrWhiteSpace($env:CARGO_BUILD_TARGET)) {
 } else {
     Join-Path (Join-Path $target $env:CARGO_BUILD_TARGET) 'release\bridge-desktop.exe'
 }
+$hostedArtifact = Join-Path (Split-Path -Parent $artifact) 'bridge-codex-hosted.exe'
 $remoteHelperDirectory = Join-Path $root '.local\remote-helper\linux-x64'
 $readme = Join-Path $root 'docs\windows-rust.md'
 $package = Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -77,6 +78,35 @@ if (-not $versionMatch.Success) {
     throw 'Cannot read the Cargo workspace helper version.'
 }
 $helperVersion = $versionMatch.Groups['version'].Value
+
+function Assert-HostedComponentArtifact([string]$Path) {
+    Assert-NoReparsePoint $Path
+    Assert-X64Executable $Path
+    $probe = [Diagnostics.Process]::new()
+    try {
+        $probe.StartInfo.FileName = $Path
+        $probe.StartInfo.Arguments = '--bridge-hosted-component-info'
+        $probe.StartInfo.UseShellExecute = $false
+        $probe.StartInfo.CreateNoWindow = $true
+        $probe.StartInfo.RedirectStandardOutput = $true
+        $probe.StartInfo.RedirectStandardError = $true
+        if (-not $probe.Start()) { throw 'The Hosted component identity probe did not start.' }
+        if (-not $probe.WaitForExit(15000)) {
+            $probe.Kill()
+            $probe.WaitForExit()
+            throw 'The Hosted component identity probe did not finish.'
+        }
+        if ($probe.ExitCode -ne 0) { throw 'The Hosted component identity probe failed.' }
+        $info = $probe.StandardOutput.ReadToEnd() | ConvertFrom-Json
+        Assert-ExactProperties $info @('version', 'protocol', 'platform', 'architecture') 'Hosted component identity'
+        if ($info.version -cne $helperVersion -or $info.protocol -cne 'cmb-codex-hosted/1' -or
+            $info.platform -cne 'windows' -or $info.architecture -cne 'x86_64') {
+            throw 'The Hosted component does not match the current Cargo version or protocol.'
+        }
+    } finally {
+        $probe.Dispose()
+    }
+}
 
 function Assert-ContainedPath([string]$Path, [string]$Parent) {
     $fullPath = [IO.Path]::GetFullPath($Path)
@@ -245,6 +275,8 @@ if (-not $SkipBuild) {
             version = $productVersion
             identifier = $productIdentifier
         } | ConvertTo-Json -Compress)
+        & cargo build --locked --release -p bridge-codex --bin bridge-codex-hosted --target-dir $target
+        if ($LASTEXITCODE -ne 0) { throw 'Hosted component build failed.' }
         & cargo build --locked --release -p bridge-desktop --features installed-windows-package --target-dir $target
         if ($LASTEXITCODE -ne 0) {
             throw "Cargo build failed with exit code $LASTEXITCODE."
@@ -267,6 +299,7 @@ if (-not (Test-Path -LiteralPath $artifact -PathType Leaf)) {
     throw "Missing release artifact: $artifact"
 }
 Assert-X64Executable $artifact
+Assert-HostedComponentArtifact $hostedArtifact
 Assert-RemoteHelperArtifact $remoteHelperDirectory $helperVersion
 $null = Assert-ContainedPath $output $root
 Assert-NoReparsePoint $output
@@ -288,13 +321,32 @@ try {
     $null = [IO.Directory]::CreateDirectory($helperDirectory)
     Copy-Item -LiteralPath (Join-Path $remoteHelperDirectory 'bridge-remote') -Destination (Join-Path $helperDirectory 'bridge-remote')
     Copy-Item -LiteralPath (Join-Path $remoteHelperDirectory 'bridge-remote.manifest.json') -Destination (Join-Path $helperDirectory 'bridge-remote.manifest.json')
+    $hostedDirectory = Join-Path $payload 'resources\codex\bridge-codex-hosted-windows-x64'
+    $null = [IO.Directory]::CreateDirectory($hostedDirectory)
+    $hostedImage = Join-Path $hostedDirectory 'bridge-codex-hosted.exe'
+    Copy-Item -LiteralPath $hostedArtifact -Destination $hostedImage
+    Assert-HostedComponentArtifact $hostedImage
+    $hostedManifest = [ordered]@{
+        formatVersion = 1
+        version = $helperVersion
+        protocol = 'cmb-codex-hosted/1'
+        platform = 'windows'
+        architecture = 'x86_64'
+        executable = 'bridge-codex-hosted.exe'
+        sha256 = Get-Sha256Hex $hostedImage
+        size = (Get-Item -LiteralPath $hostedImage).Length
+    }
+    [IO.File]::WriteAllText((Join-Path $hostedDirectory 'bridge-codex-hosted.manifest.json'),
+        ($hostedManifest | ConvertTo-Json) + "`n", [Text.UTF8Encoding]::new($false))
     $payloadFiles = @(
         'Codex Mobile Bridge.exe',
         'LICENSE',
         'NOTICE',
         'README.md',
         'resources/remote/bridge-remote-linux-x64/bridge-remote',
-        'resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json'
+        'resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json',
+        'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe',
+        'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json'
     )
     $files = @(
         foreach ($relative in $payloadFiles) {
@@ -307,7 +359,7 @@ try {
         }
     )
     $manifest = [ordered]@{
-        formatVersion = 6
+        formatVersion = 7
         product = 'Codex Mobile Bridge'
         version = $productVersion
         identifier = $productIdentifier
@@ -338,7 +390,7 @@ try {
         $setupName = "Codex-Mobile-Bridge-$productVersion-Windows-x64-Setup.exe"
         $setup = Join-Path $stage $setupName
         # Keep the preview transaction metadata in the ZIP only. The NSIS
-        # input is the same six verified files in the same staging directory.
+        # input is the same eight verified files in the same staging directory.
         Move-Item -LiteralPath (Join-Path $payload 'preview-manifest.json') -Destination $stage
         & node (Join-Path $PSScriptRoot 'package-rust-windows-installer.cjs') $stage
         if ($LASTEXITCODE -ne 0) { throw "Rust Windows installer build failed: $LASTEXITCODE" }
@@ -346,9 +398,26 @@ try {
         [IO.File]::WriteAllText("$setup.sha256", "$setupDigest  $setupName`n", $utf8)
         $artifacts += @($setup, "$setup.sha256")
     }
+    $manifestArguments = @($stage)
+    if ($Installer) { $manifestArguments += '--with-installer' }
+    & node (Join-Path $PSScriptRoot 'package-rust-update-manifest.cjs') @manifestArguments
+    if ($LASTEXITCODE -ne 0) { throw "Rust candidate manifest build failed: $LASTEXITCODE" }
+    $artifacts += @(
+        (Join-Path $stage 'rust-update-candidate.json'),
+        (Join-Path $stage 'rust-update-candidate.json.sha256')
+    )
+    # Validate every destination before replacing any existing artifact.
+    # A stale candidate must never survive an otherwise successful ZIP build.
     foreach ($source in $artifacts) {
         $destination = Join-Path $output ([IO.Path]::GetFileName($source))
         $null = Assert-ContainedPath $destination $output
+        Assert-NoReparsePoint $destination
+        if (Test-Path -LiteralPath $destination -PathType Container) {
+            throw "Package destination is a directory: $destination"
+        }
+    }
+    foreach ($source in $artifacts) {
+        $destination = Join-Path $output ([IO.Path]::GetFileName($source))
         Assert-NoReparsePoint $destination
         if (Test-Path -LiteralPath $destination -PathType Container) {
             throw "Package destination is a directory: $destination"

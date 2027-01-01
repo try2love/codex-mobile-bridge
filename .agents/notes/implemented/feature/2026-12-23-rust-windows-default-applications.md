@@ -4,13 +4,15 @@ Status: implemented
 
 ## Problem
 
-原版“添加客户端”先请求 client-profiles/list，再用 default-application 保存用户选择的程序。Tauri 只投影已安装的四类程序，既无法打开表单，也会漏掉 Antigravity 与安装在自定义目录的程序。
+原版“添加客户端”先请求 client-profiles/list，再用 default-application 保存用户选择的程序。只投影系统发现结果会漏掉 Antigravity 与自定义安装，也无法承接原版“程序与路径”和 Codex 设置页的扫描、保存操作。将默认程序标为独立档案还会隐藏默认客户端自己的设置页签。
 
 ## Decision
 
-Windows 继续复用选择器和客户端列表。平台层核验 Antigravity 的 App、IDE、官方 agy 与 ZCode 安装信息。桌面宿主将本机程序路径记入独立 Rust 资料，按 App、IDE、CLI 区分 Antigravity，列表只投影一个默认入口。旧登记只读，已有 ZCode 或忙碌的官方连接阻止新增。扫描和登记都只改变安装清单。
+Windows 继续复用选择器、客户端列表和“程序与路径”对话框。桌面宿主分别登记 Codex、Claude Desktop、DeepSeek Harness、ZCode，以及 Antigravity 的 App、IDE、官方 agy。默认行使用 desktop 类型；独立档案保留自己的类型与目录。原版 Codex 设置页的扫描、保存复用相同的本机程序命令，不借用账号凭据接口。普通清单只投影是否安装及路径操作能力，完整路径仅在显式打开的本机程序表单返回。
 
-程序选择只接受本机磁盘上的绝对路径。App 和 IDE 需要对应的产品元数据，agy 需要发行元数据与文件摘要匹配，ZCode 同时检查 PE 版本资源和应用包。保存时在写锁内重新读取旧版启用状态、目标槽位和程序证据，保留同一产品的其他来源。Rust 数据放在 `client-applications.json`，原表格接收安装与登记标志。独立目录使用[另一种登记类型](2026-12-23-rust-independent-client-profiles.md)。
+程序选择只接受本机磁盘上的绝对路径，拒绝网络盘、设备路径、备用数据流及重解析路径。平台层核验桌面程序的产品元数据和应用包，agy 还要求发行元数据与文件摘要匹配。保存时在写锁内重新读取旧版启用状态、目标槽位和程序证据，并比较表单打开时的路径。原接入启用、账号切换未核对、原程序仍在运行、Claude Desktop 已接入或 ZCode 官方连接忙碌时，拒绝相应的替换。
+
+Rust 数据放在 `client-applications.json`，旧登记只读。清空选择写入显式的自动识别状态，重开后不重新采用旧手动路径。Codex 的显式扫描只有找到可核验安装才清空原选择。账号保护和退出核验继续检查所有发现的映像；手动选择只限制允许控制的实例，不能从安全检查中排除其他副本。独立目录使用[另一种登记类型](2026-12-23-rust-independent-client-profiles.md)。
 
 ## Alternatives considered
 
@@ -22,7 +24,7 @@ Windows 继续复用选择器和客户端列表。平台层核验 Antigravity �
 
 ## Verification
 
-Windows 的 `bridge-platform` 安装夹具覆盖名称伪装、链接、版本目录、元数据损坏和同长替换。该平台 `bridge-desktop` 的客户端清单测试覆盖旧版登记、启用状态变化、重复添加、官方连接忙碌、重新打开和撤掉文件后的清单。夹具使用临时目录，真实第三方客户端登录和连接单独验收。
+Windows 的 `bridge-platform` 安装夹具覆盖名称伪装、链接、版本目录、元数据损坏和同长替换。该平台 `bridge-desktop` 的客户端清单与 application_paths 测试覆盖七个程序槽位、未知字段、路径泄露、并发选择、旧版只读登记、自动识别重开、未找到安装、活动进程和待核对账号事务。活动进程夹具使用等待标准输入的系统 sort.exe，避免程序因参数错误提前退出造成竞态。原版 Codex 程序页和默认客户端页签另由 Chromium/WebKit 用例验证。夹具使用临时目录，真实第三方客户端登录和连接单独验收。
 
 ## 历史约束
 

@@ -4,12 +4,15 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use bridge_domain::claude::{ClaudeSyncRole, ClaudeSyncRow as SyncRow};
+use edits::edit_evidence;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     io::BufReader,
     path::{Path, PathBuf},
 };
+
+mod edits;
 
 fn primary(event: &Value) -> bool {
     matches!(event["type"].as_str(), Some("assistant" | "user"))
@@ -38,7 +41,7 @@ pub(super) fn block_text(value: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn project(events: &[HistoryEvent], native: &str) -> Result<Vec<SyncRow>> {
+fn project(events: &[HistoryEvent], native: &str, include_edits: bool) -> Result<Vec<SyncRow>> {
     let mut rows = Vec::new();
     let mut turn = None;
     let mut calls: HashMap<&str, Option<&str>> = HashMap::new();
@@ -56,7 +59,29 @@ fn project(events: &[HistoryEvent], native: &str) -> Result<Vec<SyncRow>> {
         };
         let user = event["type"] == "user";
         let timestamp = label(&event["timestamp"]).map(str::to_owned);
-        for block in message["content"].as_array().into_iter().flatten() {
+        for (index, block) in message["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if include_edits && let Some(edit) = edit_evidence(event, block, user) {
+                rows.push(SyncRow {
+                    key: format!("{id}:edit:{index}"),
+                    turn: turn.unwrap_or(id).to_owned(),
+                    role: ClaudeSyncRole::Activity,
+                    text: String::new(),
+                    timestamp: timestamp.clone(),
+                    model: None,
+                    effort: None,
+                    completed: false,
+                    turn_started_at: None,
+                    turn_completed_at: None,
+                    command: None,
+                    edit: Some(edit),
+                });
+                continue;
+            }
             if !user
                 && block["type"] == "tool_use"
                 && let Some(call) = label(&block["id"])
@@ -89,6 +114,7 @@ fn project(events: &[HistoryEvent], native: &str) -> Result<Vec<SyncRow>> {
                     turn_started_at: None,
                     turn_completed_at: None,
                     command: Some(command.to_owned()),
+                    edit: None,
                 });
             }
         }
@@ -115,6 +141,7 @@ fn project(events: &[HistoryEvent], native: &str) -> Result<Vec<SyncRow>> {
             turn_started_at: clock.map(|value| value.start),
             turn_completed_at: clock.map(|value| value.end),
             command: None,
+            edit: None,
         };
         if !user {
             row.model = label(&message["model"])
@@ -137,8 +164,32 @@ fn project(events: &[HistoryEvent], native: &str) -> Result<Vec<SyncRow>> {
 
 impl ClaudeCliStore {
     pub fn sync_history(&self, id: &str, before: Option<&str>, limit: usize) -> Result<SyncPage> {
+        self.sync_page(id, before, limit, false)
+    }
+
+    /// The helper wire carries only the original public text and Bash rows.
+    pub fn local_sync_history(
+        &self,
+        id: &str,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<SyncPage> {
+        self.sync_page(id, before, limit, true)
+    }
+
+    fn sync_page(
+        &self,
+        id: &str,
+        before: Option<&str>,
+        limit: usize,
+        include_edits: bool,
+    ) -> Result<SyncPage> {
         let window = self.history_window(id, before, limit, true)?;
-        let rows = project(&window.events, &window.session.native_id.to_string())?;
+        let rows = project(
+            &window.events,
+            &window.session.native_id.to_string(),
+            include_edits,
+        )?;
         Ok(SyncPage {
             session_guard: window.session_guard,
             session: window.session,

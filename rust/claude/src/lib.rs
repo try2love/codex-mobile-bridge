@@ -418,6 +418,10 @@ impl ClaudeCliStore {
         (!uuid.is_nil() && gateway_id(&self.origin, uuid) == id).then_some(uuid)
     }
 
+    pub fn session_id(&self, native: Uuid) -> Option<String> {
+        (!native.is_nil()).then(|| gateway_id(&self.origin, native))
+    }
+
     /// One metadata pass for all history subscriptions in the selected profile.
     pub fn history_revisions(&self) -> Result<(u64, BTreeMap<Uuid, u64>)> {
         fn revision(value: impl Serialize) -> Result<u64> {

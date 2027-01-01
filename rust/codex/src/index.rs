@@ -20,6 +20,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct Codex {
     home: PathBuf,
+    account_source: Source,
     reads: Arc<Semaphore>,
     cursor_key: [u8; 32],
     diagnostics_home_source: DiscoveryHomeSource,
@@ -48,6 +49,7 @@ impl Codex {
     pub fn with_history_cursor_key(home: PathBuf, cursor_key: [u8; 32]) -> Self {
         Self {
             home,
+            account_source: Source::Cli,
             reads: Arc::new(Semaphore::new(4)),
             cursor_key,
             diagnostics_home_source: DiscoveryHomeSource::Provided,
@@ -57,6 +59,22 @@ impl Codex {
     pub fn with_discovery_home_source(mut self, source: DiscoveryHomeSource) -> Self {
         self.diagnostics_home_source = source;
         self
+    }
+
+    /// The caller selects its account surface; session reads use index provenance.
+    /// A Desktop account never falls back to a separate native daemon.
+    pub fn with_account_source(mut self, source: Source) -> Self {
+        self.account_source = source;
+        self
+    }
+
+    async fn account_runtime(&self) -> Result<super::runtime::LocalRuntime> {
+        let home = self.home.clone();
+        let source = self.account_source;
+        tokio::task::spawn_blocking(move || {
+            super::runtime::LocalRuntime::discover_for_source(home, source)
+        })
+        .await?
     }
 
     pub async fn identity_snapshot(&self) -> Result<crate::identity::CodexIdentitySnapshot> {
@@ -78,15 +96,12 @@ impl Codex {
             .clone()
             .try_acquire_owned()
             .context("Codex read queue full")?;
-        let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        let runtime = self.account_runtime().await?;
         let connected = runtime
             .connect_existing(std::time::Duration::from_secs(5))
             .await?;
         let crate::runtime::ConnectedRuntime { client, owner } = connected;
-        if require_owner && owner.is_none() {
+        if (require_owner || self.account_source == Source::Desktop) && owner.is_none() {
             client.close().await;
             anyhow::bail!("无法核验独立 Codex 实例的原生运行时身份");
         }
@@ -112,26 +127,25 @@ impl Codex {
             .clone()
             .try_acquire_owned()
             .context("Codex read queue full")?;
-        let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        let runtime = self.account_runtime().await?;
         let connected = runtime
             .connect_existing(std::time::Duration::from_secs(5))
             .await?;
         let crate::runtime::ConnectedRuntime { client, owner } = connected;
-        let owner = owner.context("Codex quota requires a verified native runtime owner")?;
-        runtime.verify_owner(&client, &owner).await?;
-        let snapshot = crate::identity::read_quota_with(&client).await;
-        let connection_alive = client.is_connected();
-        let owner_check = runtime.verify_owner(&client, &owner).await;
+        let result = async {
+            let owner = owner.context("Codex quota requires a verified native runtime owner")?;
+            runtime.verify_owner(&client, &owner).await?;
+            let snapshot = crate::identity::read_quota_with(&client).await?;
+            runtime.verify_owner(&client, &owner).await?;
+            ensure!(
+                client.is_connected(),
+                "Codex app-server disconnected while reading quota"
+            );
+            Ok(snapshot)
+        }
+        .await;
         client.close().await;
-        owner_check?;
-        ensure!(
-            connection_alive,
-            "Codex app-server disconnected while reading quota"
-        );
-        snapshot
+        result
     }
 
     pub async fn profile_snapshot(&self) -> Result<crate::identity::CodexProfileSnapshot> {
@@ -140,10 +154,7 @@ impl Codex {
             .clone()
             .try_acquire_owned()
             .context("Codex read queue full")?;
-        let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        let runtime = self.account_runtime().await?;
         let connected = runtime
             .connect_existing(std::time::Duration::from_secs(5))
             .await?;
@@ -168,7 +179,7 @@ impl Codex {
     }
 
     pub async fn account_model_catalog(&self) -> Result<bridge_domain::ModelCatalog> {
-        self.read_model_catalog(super::catalog::CatalogScope::Account)
+        self.read_model_catalog(super::catalog::CatalogScope::Account, self.account_source)
             .await
     }
 
@@ -196,6 +207,23 @@ impl Codex {
             source: None,
         };
         self.read(move |index| index.list_page(search, limit)).await
+    }
+
+    /// The web sidebar replaces each host's prefix when loading more. Apply
+    /// pins before taking the SQL window so old matches can reach page one.
+    pub async fn sidebar(
+        &self,
+        mut search: Search,
+        prefix: bool,
+        pinned: Vec<Uuid>,
+    ) -> Result<bridge_domain::Page> {
+        let mut limit = 100;
+        if prefix {
+            limit += i64::from(search.offset);
+            search.offset = 0;
+        }
+        self.read(move |index| index.ordered_page(search, limit, &pinned))
+            .await
     }
 
     /// Only directories from CLI origins are candidates for a new CLI thread.
@@ -236,16 +264,42 @@ impl Codex {
             .await
     }
 
+    /// One verified native read for the bounded window used by the workbench.
+    pub async fn sync_body_window(
+        &self,
+        thread: Uuid,
+        cursor: String,
+        version: String,
+        offset: usize,
+        blocks: usize,
+    ) -> Result<HistoryDetail> {
+        anyhow::ensure!((1..=16).contains(&blocks), "invalid body window");
+        let mut detail = self
+            .read_detail::<{ Self::SYNC_BODY_CHARS * 16 }>(thread, cursor, version, offset)
+            .await?;
+        let limit = Self::SYNC_BODY_CHARS * blocks;
+        if let Some((byte, _)) = detail.text.char_indices().nth(limit) {
+            detail.text.truncate(byte);
+            detail.next = Some(offset + limit);
+        }
+        Ok(detail)
+    }
+
     /// Keep the checked rollout, native image bytes and file I/O in the same bounded read.
     pub async fn history_image<T: Send + 'static>(
         &self,
         thread: Uuid,
-        source: super::ImageLocator,
+        mut source: super::ImageLocator,
         read: impl FnOnce(&bridge_domain::HistoryImage, Option<&str>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let key = self.cursor_key;
         self.read(move |index| {
-            let (session, path) = index.thread(thread)?;
+            let original = index.thread(thread)?;
+            let mut original_cursor = source.cursor.clone();
+            let (session, path) = match index.branch(&original.0, &original.1)? {
+                Some(branch) => branch.record(&key, &mut source.cursor)?,
+                None => original.clone(),
+            };
             let result = super::history::read_image(
                 &index.root,
                 &session,
@@ -254,9 +308,14 @@ impl Codex {
                 &source,
                 read,
             )?;
+            ensure!(index.thread(thread)? == original, "history owner changed");
+            let current = match index.branch(&original.0, &original.1)? {
+                Some(branch) => branch.record(&key, &mut original_cursor)?,
+                None => original,
+            };
             ensure!(
-                index.thread(thread)? == (session, path),
-                "history owner changed"
+                current == (session, path) && original_cursor == source.cursor,
+                "history origin changed"
             );
             Ok(result)
         })
@@ -266,13 +325,17 @@ impl Codex {
     async fn read_detail<const CHARS: usize>(
         &self,
         thread: Uuid,
-        cursor: String,
+        mut cursor: String,
         version: String,
         offset: usize,
     ) -> Result<HistoryDetail> {
         let cursor_key = self.cursor_key;
         self.read(move |index| {
             let (session, path) = index.thread(thread)?;
+            let (session, path) = match index.branch(&session, &path)? {
+                Some(branch) => branch.record(&cursor_key, &mut cursor)?,
+                None => (session, path),
+            };
             super::history::detail::<CHARS>(
                 &index.root,
                 session,
@@ -356,44 +419,49 @@ impl Codex {
     pub async fn provenance(&self, thread: Uuid) -> Result<ThreadProvenance> {
         self.read(move |index| {
             let (session, _) = index.thread(thread)?;
-            let cwd = PathBuf::from(&session.cwd).canonicalize()?;
-            let cwd = cwd
-                .to_str()
-                .context("Codex 工作目录无法无损表示")?
-                .to_owned();
-            let provenance = ThreadProvenance {
-                thread_id: session.id,
-                source: session.source,
-                provider: session.model_provider,
-                cwd: CanonicalPath::new(
-                    cwd,
-                    if cfg!(windows) {
-                        PathFlavor::Windows
-                    } else {
-                        PathFlavor::Posix
-                    },
-                )?,
+            thread_provenance(session)
+        })
+        .await
+    }
+
+    pub(crate) async fn verify_archive_state(
+        &self,
+        expected: &ThreadProvenance,
+        native_path: &str,
+        archived: bool,
+    ) -> Result<()> {
+        let expected = expected.clone();
+        let native_path = PathBuf::from(native_path);
+        self.read(move |index| {
+            let (session, path) = index.thread_in_state(expected.thread_id, Some(archived))?;
+            ensure!(
+                thread_provenance(session)? == expected,
+                "Codex 归档会话归属已变化"
+            );
+            ensure!(
+                path.is_absolute() && path == native_path,
+                "Codex 归档路径与索引不符"
+            );
+            let path = super::history::checked_path(&index.root, path)?;
+            let directory = if archived {
+                "archived_sessions"
+            } else {
+                "sessions"
             };
-            provenance.validate_for_observation()?;
-            Ok(provenance)
+            ensure!(
+                path.starts_with(index.root.join(directory)),
+                "Codex 会话文件与归档状态不符"
+            );
+            super::history::open_rollout(&path, expected.thread_id)?;
+            Ok(())
         })
         .await
     }
 
     async fn observe_loaded(&self, thread: Uuid) -> Result<SessionObservation> {
-        ensure!(!thread.is_nil(), "thread ID cannot be nil");
-        if !self
-            .home
-            .join("app-server-control")
-            .join("app-server-control.sock")
-            .exists()
-        {
+        let Some(runtime) = self.existing_runtime(thread).await? else {
             return Ok(SessionObservation::not_loaded("runtimeNotRunning"));
-        }
-        let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        };
         let Some(observation) = super::live::read_loaded_thread(
             &runtime,
             self,
@@ -424,19 +492,9 @@ impl Codex {
     }
 
     pub async fn active_turn_id(&self, thread: Uuid) -> Result<Option<String>> {
-        ensure!(!thread.is_nil(), "thread ID cannot be nil");
-        if !self
-            .home
-            .join("app-server-control")
-            .join("app-server-control.sock")
-            .exists()
-        {
+        let Some(runtime) = self.existing_runtime(thread).await? else {
             return Ok(None);
-        }
-        let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        };
         super::live::read_loaded_active_turn_id(
             &runtime,
             thread,
@@ -444,6 +502,24 @@ impl Codex {
             std::time::Duration::from_secs(5),
         )
         .await
+    }
+
+    async fn existing_runtime(&self, thread: Uuid) -> Result<Option<super::runtime::LocalRuntime>> {
+        use super::runtime::LocalRuntime;
+        ensure!(!thread.is_nil(), "thread ID cannot be nil");
+        if !LocalRuntime::supports_live_source(&self.home, Source::Cli)
+            && !LocalRuntime::supports_live_source(&self.home, Source::Desktop)
+        {
+            return Ok(None);
+        }
+        let source = self.provenance(thread).await?.source;
+        if !LocalRuntime::supports_live_source(&self.home, source) {
+            return Ok(None);
+        }
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || LocalRuntime::discover_for_source(home, source))
+            .await?
+            .map(Some)
     }
 
     async fn read<Output: Send + 'static>(
@@ -499,6 +575,9 @@ impl Library for Codex {
     async fn history(&self, thread: Uuid, limit: u16) -> Result<History> {
         self.read(move |index| {
             let (session, path) = index.thread(thread)?;
+            if let Some(branch) = index.branch(&session, &path)? {
+                return branch.load(&index.root, limit);
+            }
             super::history::load(&index.root, session, path, limit)
         })
         .await
@@ -513,6 +592,9 @@ impl Library for Codex {
         let cursor_key = self.cursor_key;
         self.read(move |index| {
             let (session, path) = index.thread(thread)?;
+            if let Some(branch) = index.branch(&session, &path)? {
+                return branch.page(&index.root, &cursor_key, before.as_deref(), limit);
+            }
             super::history::page(
                 &index.root,
                 session,
@@ -535,23 +617,52 @@ impl Library for Codex {
         self.read_detail::<{ super::history::TEXT_DETAIL_CHARS }>(thread, key, version, offset)
             .await
     }
+
+    async fn history_file_patch(
+        &self,
+        thread: Uuid,
+        mut request: bridge_domain::HistoryFileRequest,
+    ) -> Result<bridge_domain::HistoryFilePatch> {
+        ensure!(request.validate(), "invalid history file request");
+        let cursor_key = self.cursor_key;
+        self.read(move |index| {
+            let (mut session, mut path) = index.thread(thread)?;
+            if let Some(branch) = index.branch(&session, &path)? {
+                // All edits of a turn belong to one physical rollout.
+                for (i, source) in request.sources.iter_mut().enumerate() {
+                    let (owner, file) = branch.record(&cursor_key, &mut source.cursor)?;
+                    ensure!(
+                        i == 0 || session.id == owner.id && path == file,
+                        "mixed fork sources"
+                    );
+                    session = owner;
+                    path = file;
+                }
+            }
+            super::history::files::read(&index.root, session, path, request, &cursor_key)
+        })
+        .await
+    }
 }
 
 #[async_trait]
 impl ModelCatalogReader for Codex {
     async fn models(&self, thread: Uuid) -> Result<bridge_domain::ModelCatalog> {
-        let (cwd, provider) = self
+        let (cwd, provider, source) = self
             .read(move |index| {
                 let (session, _) = index.thread(thread)?;
                 let cwd = PathBuf::from(session.cwd).canonicalize()?;
                 ensure!(cwd.is_dir(), "Codex 模型目录工作路径不可用");
-                Ok((cwd, session.model_provider))
+                Ok((cwd, session.model_provider, session.source))
             })
             .await?;
-        self.read_model_catalog(super::catalog::CatalogScope::Session {
-            cwd: &cwd,
-            provider: &provider,
-        })
+        self.read_model_catalog(
+            super::catalog::CatalogScope::Session {
+                cwd: &cwd,
+                provider: &provider,
+            },
+            source,
+        )
         .await
     }
 }
@@ -560,12 +671,14 @@ impl Codex {
     async fn read_model_catalog(
         &self,
         scope: super::catalog::CatalogScope<'_>,
+        source: Source,
     ) -> Result<bridge_domain::ModelCatalog> {
         let _permit = self.reads.try_acquire().context("Codex read queue full")?;
         let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        let runtime = tokio::task::spawn_blocking(move || {
+            super::runtime::LocalRuntime::discover_for_source(home, source)
+        })
+        .await??;
         let connected = runtime
             .connect_existing(std::time::Duration::from_secs(5))
             .await?;
@@ -668,29 +781,48 @@ impl SkillCatalogReader for Codex {
         ids: Vec<String>,
         refresh: bool,
     ) -> Result<SkillCatalog> {
-        let cwd = self
+        let (cwd, source) = self
             .read(move |index| {
                 let (session, _) = index.thread(thread)?;
                 let cwd = PathBuf::from(session.cwd).canonicalize()?;
                 ensure!(cwd.is_dir(), "Codex Skill 工作路径不可用");
-                Ok(cwd)
+                Ok((cwd, session.source))
             })
             .await?;
         let home = self.home.clone();
-        let runtime =
-            tokio::task::spawn_blocking(move || super::runtime::LocalRuntime::discover(home))
-                .await??;
+        let runtime = tokio::task::spawn_blocking(move || {
+            super::runtime::LocalRuntime::discover_for_source(home, source)
+        })
+        .await??;
         let connected = runtime
             .connect_existing(std::time::Duration::from_secs(5))
             .await?;
-        let client = connected.client;
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            super::catalog::read_skills_with(&client, &cwd, &query, offset, limit, &ids, refresh),
-        )
+        let result = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            let owner = connected
+                .owner
+                .as_ref()
+                .context("Codex Skill 目录需要已核验的运行时身份")?;
+            runtime.verify_owner(&connected.client, owner).await?;
+            let result = super::catalog::read_skills_with(
+                &connected.client,
+                &cwd,
+                &query,
+                offset,
+                limit,
+                &ids,
+                refresh,
+            )
+            .await?;
+            runtime.verify_owner(&connected.client, owner).await?;
+            ensure!(
+                connected.client.is_connected(),
+                "Codex Skill 读取期间连接中断"
+            );
+            Ok(result)
+        })
         .await
         .context("Codex Skill catalog read timed out");
-        client.close().await;
+        connected.client.close().await;
         result?
     }
 }
@@ -712,6 +844,25 @@ fn source(value: &str) -> Result<Source> {
     }
 }
 
+fn thread_provenance(session: DomainSession) -> Result<ThreadProvenance> {
+    let cwd = PathBuf::from(session.cwd).canonicalize()?;
+    let provenance = ThreadProvenance {
+        thread_id: session.id,
+        source: session.source,
+        provider: session.model_provider,
+        cwd: CanonicalPath::new(
+            cwd.to_str().context("Codex 工作目录无法无损表示")?,
+            if cfg!(windows) {
+                PathFlavor::Windows
+            } else {
+                PathFlavor::Posix
+            },
+        )?,
+    };
+    provenance.validate_for_observation()?;
+    Ok(provenance)
+}
+
 fn session(row: &Row<'_>) -> Result<DomainSession> {
     Ok(DomainSession {
         id: Uuid::parse_str(&row.get::<_, String>("id")?)?,
@@ -724,6 +875,14 @@ fn session(row: &Row<'_>) -> Result<DomainSession> {
 }
 
 impl Index {
+    fn branch(
+        &self,
+        session: &DomainSession,
+        path: &Path,
+    ) -> Result<Option<super::history::branch::Branch>> {
+        super::history::branch::Branch::open(&self.root, session, path, |id| self.thread(id))
+    }
+
     fn stamp(path: &Path) -> Result<u64> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let metadata = path.metadata()?;
@@ -793,8 +952,12 @@ impl Index {
     }
 
     fn list_page(&self, search: Search, limit: u16) -> Result<Page> {
-        ensure!(search.query.chars().count() <= 200, "query too long");
         ensure!((1..=100).contains(&limit), "invalid session page size");
+        self.ordered_page(search, i64::from(limit), &[])
+    }
+
+    fn ordered_page(&self, search: Search, limit: i64, pinned: &[Uuid]) -> Result<Page> {
+        ensure!(search.query.chars().count() <= 200, "query too long");
         let mut statement = self.db.prepare(&format!("SELECT DISTINCT origin FROM ({}) WHERE origin IS NOT NULL AND archived=?1 ORDER BY origin", self.projection))?;
         let available_sources = statement
             .query_map([search.archived], |row| row.get::<_, String>(0))?
@@ -805,21 +968,34 @@ impl Index {
             Source::Cli => "cli",
             Source::Ide => "ide",
         });
-        let mut statement = self.db.prepare(&format!("SELECT * FROM ({}) WHERE origin IS NOT NULL AND archived=?1 AND (?2 IS NULL OR origin=?2)
-            AND (instr(lower(caption),lower(?3)) OR instr(lower(cwd),lower(?3))) ORDER BY updated_at DESC,id DESC LIMIT ?4 OFFSET ?5",self.projection))?;
-        let mut rows = statement.query(params![
+        let priority = if pinned.is_empty() {
+            ""
+        } else {
+            "(id IN (SELECT value FROM json_each(?6))) DESC,"
+        };
+        let mut statement = self.db.prepare(&format!(
+            "SELECT * FROM ({}) WHERE origin IS NOT NULL AND archived=?1 AND (?2 IS NULL OR origin=?2)
+             AND (instr(lower(caption),lower(?3)) OR instr(lower(cwd),lower(?3)))
+             ORDER BY {priority} updated_at DESC,id DESC LIMIT ?4 OFFSET ?5",
+            self.projection
+        ))?;
+        let pins = serde_json::to_string(pinned)?;
+        let bindings = params![
             search.archived,
             filter,
             search.query,
-            i64::from(limit) + 1,
-            search.offset
-        ])?;
+            limit + 1,
+            search.offset,
+            pins
+        ];
+        let mut rows = statement.query(&bindings[..statement.parameter_count()])?;
         let mut sessions = Vec::new();
         while let Some(row) = rows.next()? {
             sessions.push(session(row)?);
         }
-        let has_more = sessions.len() > usize::from(limit);
-        sessions.truncate(usize::from(limit));
+        let limit = usize::try_from(limit)?;
+        let has_more = sessions.len() > limit;
+        sessions.truncate(limit);
         Ok(Page {
             sessions,
             available_sources,
@@ -828,11 +1004,19 @@ impl Index {
     }
 
     fn thread(&self, id: Uuid) -> Result<(DomainSession, PathBuf)> {
+        self.thread_in_state(id, None)
+    }
+
+    fn thread_in_state(
+        &self,
+        id: Uuid,
+        archived: Option<bool>,
+    ) -> Result<(DomainSession, PathBuf)> {
         let mut statement = self.db.prepare(&format!(
-            "SELECT * FROM ({}) WHERE id=?1 AND origin IS NOT NULL",
+            "SELECT * FROM ({}) WHERE id=?1 AND origin IS NOT NULL AND (?2 IS NULL OR archived=?2)",
             self.projection
         ))?;
-        let mut rows = statement.query([id.to_string()])?;
+        let mut rows = statement.query(params![id.to_string(), archived])?;
         let row = rows.next()?.context("thread not found")?;
         Ok((
             session(row)?,

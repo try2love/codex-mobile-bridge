@@ -10,6 +10,9 @@ mod claude_models;
 mod claude_quit;
 mod claude_remote;
 mod client_accounts;
+mod cloud;
+#[cfg(windows)]
+mod codex_hosted;
 pub(crate) mod dsh;
 #[cfg(windows)]
 pub(crate) mod wsl_import;
@@ -21,7 +24,7 @@ use crate::profile_path::{load_legacy_profile, rust_profile_root};
 use crate::remote::RemoteAccess;
 use crate::remote::claude::{ClaudeTarget, Transport};
 use crate::tray;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use crate::zcode_login_window::{LoginCompletion, ZcodeLoginWindow};
 use crate::zcode_mid::{read_saved_link, verify_link, write_saved_link};
 use anyhow::{Context, Result, bail, ensure};
@@ -36,7 +39,7 @@ use bridge_codex::creation::{
 use bridge_codex::{
     ApprovalResponse, ApprovalResponseError, Codex, CodexIdentitySnapshot, CodexProfileSnapshot,
     LiveCodexThread, LocalRuntime, ModelSettingsFailure, PendingCodexThread, ResumeFailure,
-    async_question_reply_text, async_question_submission_id, observe_idle_runtime,
+    observe_idle_runtime, prepare_async_question_answer, visible_async_question_request,
 };
 use bridge_domain::{Activity, Delivery, Operation, Source};
 use bridge_providers::{
@@ -47,14 +50,14 @@ use bridge_providers::{
     },
     workspace,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use bridge_storage::ZcodeLoginWriteGuard;
 use bridge_storage::{
     ClaudeOperationReceipt, DesktopTheme, Directory, Journal, LegacyAccountManagement,
     LegacyAccountRow, LegacyCredentialState, Profile, WslTarget, WslTargetRegistry,
     read_legacy_account_credential_states, read_legacy_account_index, read_legacy_wsl_targets,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use bridge_zcode::{OfficialHttp, RelayConnector, VerifiedAgentRelay};
 use bridge_zcode::{OfficialJwt, RelayOwnerGuard, RelayTermination};
 use serde::Deserialize;
@@ -164,6 +167,8 @@ struct Console {
     claude_catalog_read: Mutex<()>,
     #[cfg(windows)]
     claude_quit: claude_quit::Quit,
+    #[cfg(windows)]
+    codex_initialization: Arc<StdMutex<codex_hosted::Confirmations>>,
     #[cfg(all(windows, target_arch = "x86_64"))]
     claude_desktop: claude_desktop::Panel,
     #[cfg(windows)]
@@ -181,9 +186,9 @@ struct Console {
     lifecycle: CommandLifecycle,
     zcode_relay: Arc<Mutex<Option<zcode_relay::Connection>>>,
     zcode_owner_guard: Arc<Mutex<RelayOwnerGuard>>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     zcode_client_id: String,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     zcode_login: ZcodeLoginWindow,
 }
 
@@ -441,6 +446,29 @@ struct CodexSessionAnswerRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CodexSessionSkipQuestionRequest {
+    thread: Uuid,
+    request_id: String,
+    question_id: String,
+}
+
+struct DesktopQuestions {
+    live: Arc<LiveCodexThread>,
+    owner: bridge_domain::CodexOwnerIdentity,
+    requests: Vec<Value>,
+}
+
+impl DesktopQuestions {
+    fn request(&self, id: &str) -> Result<&Value> {
+        self.requests
+            .iter()
+            .find(|request| request["id"] == id)
+            .context("此异步问题已处理或已过期")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CodexSessionModelRequest {
     thread: Uuid,
     model: String,
@@ -659,6 +687,8 @@ impl Console {
             claude_catalog_read: Mutex::new(()),
             #[cfg(windows)]
             claude_quit: claude_quit::Quit::default(),
+            #[cfg(windows)]
+            codex_initialization: Arc::default(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             claude_desktop: Default::default(),
             #[cfg(windows)]
@@ -676,9 +706,9 @@ impl Console {
             lifecycle: CommandLifecycle::default(),
             zcode_relay: Arc::new(Mutex::new(None)),
             zcode_owner_guard: Arc::new(Mutex::new(RelayOwnerGuard::default())),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             zcode_client_id: Uuid::new_v4().to_string(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             zcode_login: ZcodeLoginWindow::default(),
         })
     }
@@ -847,7 +877,7 @@ impl Console {
                 snapshot["activeId"].as_str() == Some(id.as_str()),
                 "账号身份已变化，请刷新列表"
             );
-            let catalog = Self::catalog_at(home).await?;
+            let catalog = Self::catalog_at(home, api_accounts::runtime_source(entry)).await?;
             let verified = self.account_snapshot_at(home, entry).await?;
             ensure!(
                 snapshot["activeId"] == verified["activeId"]
@@ -860,9 +890,26 @@ impl Console {
                 .as_secs();
             codex_account_model_catalog_projection(verified, &id, catalog, updated_at)?
         } else {
-            self.account_usage_cache
-                .details(home, snapshot, &id, refresh, Self::quota_at(home))
-                .await?
+            let mut details = self
+                .account_usage_cache
+                .details(
+                    home,
+                    entry,
+                    snapshot,
+                    &id,
+                    refresh,
+                    Self::quota_at(home, api_accounts::runtime_source(entry)),
+                )
+                .await?;
+            let mut verified = self.account_snapshot_at(home, entry).await?;
+            ensure!(
+                verified["activeId"] == details["activeId"]
+                    && verified["current"] == details["current"],
+                "Codex 身份在读取额度期间发生变化"
+            );
+            verified["loginAccount"]["details"]["usage"] =
+                details["loginAccount"]["details"]["usage"].take();
+            verified
         };
         ensure!(
             self.codex_read_source(&value).await? == source,
@@ -874,7 +921,7 @@ impl Console {
     async fn codex_catalog(&self, value: Value) -> Result<Value> {
         ensure!(value.is_null(), "模型目录请求不接受客户端参数");
         let home = self.selected_codex_home()?;
-        let catalog = Self::catalog_at(&home).await?;
+        let catalog = Self::catalog_at(&home, Source::Desktop).await?;
         ensure!(
             self.selected_codex_home()? == home,
             "Codex 目录已变化，请刷新模型目录"
@@ -882,8 +929,8 @@ impl Console {
         Ok(catalog)
     }
 
-    async fn catalog_at(home: &Path) -> Result<Value> {
-        let preflight = Self::preflight_at(home.to_owned()).await?;
+    async fn catalog_at(home: &Path, source: Source) -> Result<Value> {
+        let preflight = Self::preflight_at(home.to_owned(), source).await?;
         if preflight["status"] != "ready" {
             return Ok(json!({
                 "kind":"models",
@@ -897,7 +944,10 @@ impl Console {
                 "fastMode":{"allowed":false}
             }));
         }
-        let catalog = Codex::new(home.to_owned()).account_model_catalog().await?;
+        let catalog = Codex::new(home.to_owned())
+            .with_account_source(source)
+            .account_model_catalog()
+            .await?;
         let mut response = serde_json::to_value(catalog)?;
         response["status"] = json!("ready");
         response["ownerVerified"] = json!(true);
@@ -906,22 +956,25 @@ impl Console {
 
     async fn codex_preflight(&self, value: Value) -> Result<Value> {
         ensure!(value.is_null(), "Codex 运行时预检不接受客户端参数");
-        Self::preflight_at(self.selected_codex_home()?).await
+        Self::preflight_at(self.selected_codex_home()?, Source::Desktop).await
     }
 
-    async fn preflight_at(home: PathBuf) -> Result<Value> {
-        let runtime =
-            match tokio::task::spawn_blocking(move || LocalRuntime::discover(home)).await? {
-                Ok(runtime) => runtime,
-                Err(_) => {
-                    return Ok(json!({
-                        "status":"blocked",
-                        "ownerVerified":false,
-                        "reason":"Codex 原生运行时不可用"
-                    }));
-                }
-            };
-        if !runtime.daemon_socket_exists() {
+    async fn preflight_at(home: PathBuf, source: Source) -> Result<Value> {
+        let runtime = match tokio::task::spawn_blocking(move || {
+            LocalRuntime::discover_for_source(home, source)
+        })
+        .await?
+        {
+            Ok(runtime) => runtime,
+            Err(_) => {
+                return Ok(json!({
+                    "status":"blocked",
+                    "ownerVerified":false,
+                    "reason":"Codex 原生运行时不可用"
+                }));
+            }
+        };
+        if !runtime.is_hosted() && !runtime.daemon_socket_exists() {
             return Ok(json!({
                 "status":"blocked",
                 "ownerVerified":false,
@@ -938,7 +991,10 @@ impl Console {
                 }));
             }
         };
-        let owner_verified = connected.owner.is_some();
+        let owner_verified = match connected.owner.as_ref() {
+            Some(owner) => runtime.verify_owner(&connected.client, owner).await.is_ok(),
+            None => false,
+        };
         connected.client.close().await;
         if owner_verified {
             Ok(json!({
@@ -961,26 +1017,26 @@ impl Console {
             "Codex quota request does not accept client parameters"
         );
         let home = self.selected_codex_home()?;
-        let quota = Self::quota_at(&home).await?;
+        let quota = Self::quota_at(&home, Source::Desktop).await?;
         ensure!(
             self.selected_codex_home()? == home,
             "Codex 目录已变化，请刷新额度"
         );
-        Ok(quota)
+        Ok(serde_json::to_value(quota)?)
     }
 
-    async fn quota_at(home: &Path) -> Result<Value> {
-        let preflight = Self::preflight_at(home.to_owned()).await?;
+    async fn quota_at(home: &Path, source: Source) -> Result<bridge_codex::CodexQuotaSnapshot> {
+        let preflight = Self::preflight_at(home.to_owned(), source).await?;
         ensure!(
             preflight["status"] == "ready",
             "Codex 原生运行时未通过所有者核验：{}",
             preflight["reason"].as_str().unwrap_or("未知原因")
         );
-        let snapshot = Codex::new(home.to_owned())
+        Codex::new(home.to_owned())
+            .with_account_source(source)
             .quota_snapshot()
             .await
-            .map_err(|_| anyhow::anyhow!("无法读取当前 Codex 额度"))?;
-        Ok(serde_json::to_value(snapshot)?)
+            .map_err(|_| anyhow::anyhow!("无法读取当前 Codex 额度"))
     }
 
     async fn codex_profile_snapshot(&self, value: Value) -> Result<Value> {
@@ -991,8 +1047,21 @@ impl Console {
         } else {
             self.default_home.clone()
         };
-        let mut snapshot = serde_json::to_value(Codex::new(home).profile_snapshot().await?)?;
-        snapshot["ownerVerified"] = json!(preflight["status"] == "ready");
+        ensure!(
+            preflight["status"] == "ready",
+            "Codex 原 App 尚未通过运行时核验"
+        );
+        let mut snapshot = serde_json::to_value(
+            Codex::new(home.clone())
+                .with_account_source(Source::Desktop)
+                .profile_snapshot()
+                .await?,
+        )?;
+        ensure!(
+            self.selected_codex_home()? == home,
+            "Codex 目录已变化，请刷新资料诊断"
+        );
+        snapshot["ownerVerified"] = json!(true);
         Ok(snapshot)
     }
 
@@ -1119,13 +1188,8 @@ impl Console {
         } else {
             self.default_home.clone()
         };
-        let runtime = match tokio::task::spawn_blocking({
-            let home = home.clone();
-            move || LocalRuntime::discover(home)
-        })
-        .await
-        {
-            Ok(Ok(runtime)) => runtime,
+        let runtime = match Self::local_runtime(home, Source::Desktop).await {
+            Ok(runtime) => runtime,
             _ => {
                 return Ok(codex_account_switch_preflight_projection(
                     &id,
@@ -1137,7 +1201,7 @@ impl Console {
                 ));
             }
         };
-        if !runtime.daemon_socket_exists() {
+        if !runtime.is_hosted() && !runtime.daemon_socket_exists() {
             return Ok(codex_account_switch_preflight_projection(
                 &id,
                 "blocked",
@@ -1229,7 +1293,11 @@ impl Console {
                     ));
                 }
             };
-        if owner_before != owner_after {
+        let current_home = self
+            .selected_codex_home()
+            .ok()
+            .and_then(|path| path.canonicalize().ok());
+        if owner_before != owner_after || current_home.as_deref() != Some(runtime.home()) {
             return Ok(codex_account_switch_preflight_projection(
                 &id,
                 "unknown",
@@ -1598,7 +1666,9 @@ impl Console {
         };
         let observation = Codex::new(home).observe(thread).await?;
         let live = self.live_sessions.read().await.get(&thread).cloned();
-        let active_turn = if let Some(live) = live {
+        let active_turn = if observation.loaded
+            && let Some(live) = live
+        {
             live.active_turn().await?
         } else {
             None
@@ -2138,10 +2208,16 @@ impl Console {
         // Release the registry read guard before probing or removing a stale connection.
         let existing = self.live_sessions.read().await.get(&input.thread).cloned();
         if let Some(live) = existing {
-            if let Ok(owner) = live.owner().await
-                && let Ok(Some(status)) = live.live_status().await
-            {
-                return project_live_session(input.thread, &owner, status, false);
+            if let Ok(owner) = live.owner().await {
+                match live.live_status().await {
+                    Ok(Some(status)) => {
+                        return project_live_session(input.thread, &owner, status, false);
+                    }
+                    Ok(None) if live.verify_archived().await.is_ok() => {
+                        bail!("请先在已归档列表中恢复会话")
+                    }
+                    _ => {}
+                }
             }
             self.live_sessions.write().await.remove(&input.thread);
             live.close().await;
@@ -2152,10 +2228,13 @@ impl Console {
         } else {
             self.default_home.clone()
         };
-        let runtime = tokio::task::spawn_blocking(move || LocalRuntime::discover(home))
-            .await
-            .context("Codex 运行时探测任务失败")??;
-        let codex = Codex::new(runtime.home().to_path_buf());
+        let codex = Codex::new(home.clone());
+        let source = codex.provenance(input.thread).await?.source;
+        let runtime =
+            tokio::task::spawn_blocking(move || LocalRuntime::discover_for_source(home, source))
+                .await
+                .context("Codex 运行时探测任务失败")??;
+        let hosted = runtime.is_hosted();
         let pending = PendingCodexThread::prepare(
             runtime,
             &codex,
@@ -2166,36 +2245,46 @@ impl Console {
         .await
         .context("无法安全核验 Codex 会话身份")?;
         let was_loaded = pending.was_loaded();
-        let receipts = self.receipts.clone();
-        let can_resume = tokio::task::spawn_blocking(move || receipts.reserve_resume(input.thread))
-            .await
-            .context("会话恢复回执任务失败")??;
-        if !can_resume {
-            bail!("上次恢复结果尚未确认；请先检查 Codex 会话，不会自动重复恢复");
-        }
-        let live = match pending.resume(Duration::from_secs(15)).await {
-            Ok(live) => live,
-            Err(ResumeFailure::NotSent(error)) => {
-                let receipts = self.receipts.clone();
-                let thread = input.thread;
-                let _ = tokio::task::spawn_blocking(move || receipts.finish_resume(thread, false))
-                    .await;
-                bail!("Codex 未恢复会话；未提交任何消息：{error}");
-            }
-            Err(ResumeFailure::Unknown(error)) => {
-                bail!("Codex 恢复结果尚未确认；不会自动重复恢复：{error}");
-            }
-        };
-        let receipts = self.receipts.clone();
-        let thread = input.thread;
-        if let Err(error) =
-            tokio::task::spawn_blocking(move || receipts.finish_resume(thread, true))
+        let live = if hosted {
+            pending
+                .attach_loaded()
                 .await
-                .context("会话恢复回执任务失败")?
-        {
-            live.close().await;
-            return Err(error);
-        }
+                .context("无法接入原 App 已加载的 Codex 会话")?
+        } else {
+            let receipts = self.receipts.clone();
+            let can_resume =
+                tokio::task::spawn_blocking(move || receipts.reserve_resume(input.thread))
+                    .await
+                    .context("会话恢复回执任务失败")??;
+            if !can_resume {
+                bail!("上次恢复结果尚未确认；请先检查 Codex 会话，不会自动重复恢复");
+            }
+            let live = match pending.resume(Duration::from_secs(15)).await {
+                Ok(live) => live,
+                Err(ResumeFailure::NotSent(error)) => {
+                    let receipts = self.receipts.clone();
+                    let thread = input.thread;
+                    let _ =
+                        tokio::task::spawn_blocking(move || receipts.finish_resume(thread, false))
+                            .await;
+                    bail!("Codex 未恢复会话；未提交任何消息：{error}");
+                }
+                Err(ResumeFailure::Unknown(error)) => {
+                    bail!("Codex 恢复结果尚未确认；不会自动重复恢复：{error}");
+                }
+            };
+            let receipts = self.receipts.clone();
+            let thread = input.thread;
+            if let Err(error) =
+                tokio::task::spawn_blocking(move || receipts.finish_resume(thread, true))
+                    .await
+                    .context("会话恢复回执任务失败")?
+            {
+                live.close().await;
+                return Err(error);
+            }
+            live
+        };
         let live = Arc::new(live);
         let owner = live.owner().await?;
         let status = live
@@ -2209,14 +2298,45 @@ impl Console {
         project_live_session(input.thread, &owner, status, !was_loaded)
     }
 
+    async fn codex_session_detach(&self, value: Value) -> Result<Value> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            thread: Uuid,
+        }
+        let Request { thread } = serde_json::from_value(value).context("会话断开请求无效")?;
+        ensure!(!thread.is_nil(), "会话标识无效");
+        let _write = self.acquire_write_gate().await;
+        let _resume = self.resume_lock.lock().await;
+        let live = self.live_sessions.read().await.get(&thread).cloned();
+        if let Some(live) = live {
+            ensure!(live.is_hosted(), "CLI 连接请使用独立的挂起操作");
+            self.live_sessions.write().await.remove(&thread);
+            live.close().await;
+        }
+        Ok(json!({"thread":thread,"detached":true}))
+    }
+
+    async fn local_runtime(home: PathBuf, source: Source) -> Result<LocalRuntime> {
+        tokio::task::spawn_blocking(move || {
+            if cfg!(windows) {
+                LocalRuntime::discover_for_source(home, source)
+            } else {
+                LocalRuntime::discover(home)
+            }
+        })
+        .await
+        .context("Codex 原生运行时发现任务失败")?
+    }
+
     async fn codex_creator(&self, source: Source) -> Result<OwnerSession> {
         #[cfg(windows)]
         self.native_accounts.check_codex_selection()?;
-        let home = self.selected_codex_home()?;
-        let runtime = tokio::task::spawn_blocking(move || LocalRuntime::discover(home))
-            .await
-            .context("Codex 原生运行时发现任务失败")??;
+        let runtime = Self::local_runtime(self.selected_codex_home()?, source).await?;
         let connection = match source {
+            #[cfg(windows)]
+            Source::Desktop => runtime.connect_existing(Duration::from_secs(5)).await,
+            #[cfg(not(windows))]
             Source::Desktop => runtime.connect_app_creator().await,
             Source::Cli => runtime.connect_cli_creator().await,
             _ => bail!("此来源未开放创建"),
@@ -2673,6 +2793,10 @@ impl Console {
             },
         )
         .await?;
+        ensure!(
+            delivery != Delivery::Rejected,
+            "Codex 未接收归档设置；未修改聊天"
+        );
         Ok(json!({
             "thread":input.thread,
             "requestId":input.id,
@@ -2851,18 +2975,46 @@ impl Console {
         }))
     }
 
+    async fn desktop_questions(&self, thread: Uuid) -> Result<DesktopQuestions> {
+        ensure!(!thread.is_nil(), "会话标识无效");
+        let live = self.live_session(thread).await?;
+        let owner = live.owner().await?;
+        ensure!(
+            cfg!(all(windows, target_arch = "x86_64")),
+            "异步问题仅支持 Windows x64 本机 Codex CLI/IDE"
+        );
+        ensure!(
+            owner.thread.thread_id == thread
+                && matches!(owner.thread.source, Source::Cli | Source::Ide),
+            "异步问题只支持本机 Codex CLI/IDE"
+        );
+        let mut requests = Vec::new();
+        for request in live.pending_async_questions().await? {
+            let id = request["id"].as_str().context("异步问题请求标识无效")?;
+            let skipped = self.receipts.async_question_skips(&owner, id)?;
+            if let Some(visible) = visible_async_question_request(request, &skipped) {
+                requests.push(visible);
+            }
+        }
+        ensure!(
+            live.owner().await? == owner && Arc::ptr_eq(&live, &self.live_session(thread).await?),
+            "异步问题连接已变化"
+        );
+        Ok(DesktopQuestions {
+            live,
+            owner,
+            requests,
+        })
+    }
+
     async fn codex_session_questions(&self, value: Value) -> Result<Value> {
         let input: CodexSessionThreadRequest =
             serde_json::from_value(value).context("异步问题请求无效")?;
-        ensure!(!input.thread.is_nil(), "会话标识无效");
-        let live = self.live_session(input.thread).await?;
-        let owner = live.owner().await?;
-        validate_async_question_owner(&owner)?;
-        let questions = live.pending_async_questions().await?;
+        let pending = self.desktop_questions(input.thread).await?;
         Ok(json!({
             "thread":input.thread,
             "ownerVerified":true,
-            "questions":questions
+            "questions":pending.requests
         }))
     }
 
@@ -3727,10 +3879,36 @@ impl Console {
         );
     }
 
+    async fn codex_session_skip_question(&self, value: Value) -> Result<Value> {
+        let input: CodexSessionSkipQuestionRequest =
+            serde_json::from_value(value).context("异步问题跳过请求无效")?;
+        let _write = self.acquire_write_gate().await;
+        let pending = self.desktop_questions(input.thread).await?;
+        let request = pending.request(&input.request_id)?;
+        ensure!(
+            request["params"]["questions"]
+                .as_array()
+                .is_some_and(|questions| {
+                    questions
+                        .iter()
+                        .any(|question| question["id"] == input.question_id)
+                }),
+            "此问题已处理或已过期"
+        );
+        self.receipts
+            .skip_async_question(&pending.owner, &input.request_id, &input.question_id)?;
+        Self::emit_live_event(&self.live_event_app, input.thread);
+        Ok(json!({
+            "thread":input.thread,
+            "requestId":input.request_id,
+            "questionId":input.question_id,
+            "status":"skipped"
+        }))
+    }
+
     async fn codex_session_answer(&self, value: Value) -> Result<Value> {
         let input: CodexSessionAnswerRequest =
             serde_json::from_value(value).context("异步问题回应请求无效")?;
-        ensure!(!input.thread.is_nil(), "会话标识无效");
         ensure!(
             !input.request_id.trim().is_empty()
                 && input.request_id.len() <= 1_024
@@ -3738,48 +3916,21 @@ impl Console {
             "异步问题请求标识无效"
         );
         let _write = self.acquire_write_gate().await;
-        let live = self.live_session(input.thread).await?;
-        let owner = live.owner().await?;
-        validate_async_question_owner(&owner)?;
-        let requests = live.pending_async_questions().await?;
-        let request = requests
-            .into_iter()
-            .find(|request| request["id"].as_str() == Some(input.request_id.as_str()))
-            .context("此异步问题已处理或已过期")?;
-        let question_ids = request["params"]["questions"]
-            .as_array()
-            .context("异步问题内容已变化")?
-            .iter()
-            .map(|question| {
-                question["id"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .context("异步问题标识无效")
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let mut answers = std::collections::BTreeMap::new();
-        for (question_id, values) in input.answers {
-            ensure!(values.len() == 1, "每个异步问题必须提供一个答案");
-            answers.insert(question_id, values.into_iter().next().unwrap_or_default());
-        }
-        let reply = async_question_reply_text(&request, &question_ids, &answers)
-            .context("请回答所有当前问题")?;
-        let submission = async_question_submission_id(input.thread, &input.request_id, &reply);
+        let pending = self.desktop_questions(input.thread).await?;
+        let request = pending.request(&input.request_id)?;
+        let (submission, operation) =
+            prepare_async_question_answer(input.thread, request, input.answers)?;
         let delivery = submit(
-            live.as_ref(),
+            pending.live.as_ref(),
             self.receipts.as_ref(),
-            &owner,
+            &pending.owner,
             submission,
-            Operation::AnswerAsyncQuestion {
-                request_id: input.request_id,
-                question_ids,
-                answers,
-            },
+            operation,
         )
         .await?;
         Ok(json!({
             "thread":input.thread,
-            "requestId":request["id"],
+            "requestId":input.request_id,
             "status":delivery
         }))
     }
@@ -3797,8 +3948,18 @@ impl Console {
         let directory = self.directory.clone();
         let legacy = self.legacy_data_dir.clone();
         let home = self.default_home.parent().map(Path::to_owned);
+        #[cfg(windows)]
+        let codex_home = self
+            .local_profiles()
+            .account_home("desktop")
+            .ok()
+            .map(|identity| PathBuf::from(identity.canonical_path));
         let inventory = tokio::task::spawn_blocking(move || {
             let mut inventory = crate::client_inventory::snapshot(&directory, legacy.as_deref());
+            #[cfg(windows)]
+            if let Some(home) = codex_home {
+                codex_hosted::project(&mut inventory, &home);
+            }
             if let Some(home) = home {
                 crate::client_inventory::include_antigravity(&mut inventory, &home);
             }
@@ -3831,14 +3992,36 @@ impl Console {
             )
             .await;
         }
-        let write = if matches!(value["operation"].as_str(), Some("save" | "remove")) {
+        let operation = value["operation"].as_str();
+        let program_change = matches!(operation, Some("set-application" | "scan-codex"));
+        let write = if program_change || matches!(operation, Some("save" | "remove")) {
             Some(self.acquire_write_gate().await)
         } else {
             None
         };
         #[cfg(windows)]
+        if program_change {
+            ensure!(
+                self.native_accounts.pending()?.is_none(),
+                "请先核对上次接入切换"
+            );
+            if operation == Some("scan-codex") || value["family"] == "codex" {
+                ensure!(
+                    !self.receipts.has_pending_codex_writes()?,
+                    "请先核对上次接入切换"
+                );
+            }
+            #[cfg(target_arch = "x86_64")]
+            if value["family"] == "claude" {
+                ensure!(
+                    !self.claude_desktop.in_use(),
+                    "请先停用 Claude Desktop 接入"
+                );
+            }
+        }
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         let busy = self.zcode_login.has_pending()? || self.zcode_relay.lock().await.is_some();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let busy = false;
         let profiles = self.local_profiles();
         tokio::task::spawn_blocking(move || {
@@ -3933,7 +4116,7 @@ impl Console {
             self.zcode_user_home()?,
         )?;
         let _write = self.acquire_write_gate().await;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         ensure!(
             !self.zcode_login.has_pending()?,
             "请先完成或取消当前 ZCode 登录，再更换远控链接"
@@ -3963,20 +4146,24 @@ impl Console {
 
     fn zcode_official_auth_status(&self, value: Value) -> Result<Value> {
         ensure!(value.is_null(), "ZCode 官方登录状态读取不接受客户端参数");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let status = bridge_storage::read_zcode_login_status(
-                &self.directory.root().join("zcode-official-auth.dpapi"),
+                &bridge_storage::zcode_login_path(self.directory.root()),
             )?;
             Ok(json!({
                 "configured": status.configured,
                 "provider": status.provider,
                 "name": status.name,
-                "secureStorage": "windows-dpapi",
+                "secureStorage": match std::env::consts::OS {
+                    "windows" => "windows-dpapi",
+                    "linux" => "linux-secret-service",
+                    _ => "macos-profile-vault",
+                },
                 "reason": if status.configured { "Rust 安全存储中存在官方登录" } else { "尚未保存 Rust 官方登录" }
             }))
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             Ok(json!({
                 "configured": false,
@@ -3990,7 +4177,7 @@ impl Console {
 
     async fn zcode_official_login_status(&self, value: Value) -> Result<Value> {
         ensure!(value.is_null(), "ZCode 登录状态读取不接受客户端参数");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let connection = self.current_zcode_relay().await;
             let mut status = self
@@ -4001,7 +4188,7 @@ impl Console {
             }
             Ok(status)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             Ok(json!({
                 "supported":false,
@@ -4013,7 +4200,7 @@ impl Console {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     async fn zcode_official_login_start(&self, app: tauri::AppHandle) -> Result<Value> {
         let _write = self.acquire_write_gate().await;
         ensure!(
@@ -4042,7 +4229,7 @@ impl Console {
             .parse::<Uuid>()
             .context("ZCode 登录流程标识无效")?;
         ensure!(!flow_id.is_nil(), "ZCode 登录流程标识无效");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let _write = self.acquire_write_gate().await;
             let connected = self.zcode_relay.lock().await.is_some();
@@ -4053,7 +4240,7 @@ impl Console {
                     status
                 })
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = flow_id;
             bail!("当前平台尚未接入 Rust ZCode 官方登录")
@@ -4081,10 +4268,10 @@ impl Console {
         )?
         .context("无法读取受信的本机 ZCode MID")?;
         link.require_local_mid(&local_mid)?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let status = bridge_storage::read_zcode_login_status(
-                &self.directory.root().join("zcode-official-auth.dpapi"),
+                &bridge_storage::zcode_login_path(self.directory.root()),
             )?;
             Ok(json!({
                 "ready": status.configured,
@@ -4095,7 +4282,7 @@ impl Console {
                 "networkContacted": false
             }))
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (link, local_mid);
             bail!("当前平台尚未接入 Rust ZCode 官方 Relay")
@@ -4105,7 +4292,7 @@ impl Console {
     async fn zcode_official_connect(&self, value: Value) -> Result<Value> {
         ensure!(value.is_null(), "ZCode 官方连接不接受客户端参数");
         let _write = self.acquire_write_gate().await;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         ensure!(
             !self.zcode_login.has_pending()?,
             "请先完成或取消当前 ZCode 登录，再连接官方远控"
@@ -4131,9 +4318,9 @@ impl Console {
             self.zcode_user_home()?,
         )?
         .context("无法读取受信的本机 ZCode MID")?;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
-            let login_path = self.directory.root().join("zcode-official-auth.dpapi");
+            let login_path = bridge_storage::zcode_login_path(self.directory.root());
             let login = ZcodeLoginWriteGuard::capture(&login_path)?;
             let jwt = bridge_storage::with_zcode_login(&login_path, |secret| {
                 secret.with_jwt(|value| OfficialJwt::new(value.to_owned()))
@@ -4184,7 +4371,7 @@ impl Console {
             self.monitor_zcode_relay(relay, login).await?;
             Ok(result)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let _ = (link, local_mid);
             bail!("当前平台尚未接入 Rust ZCode 官方 Relay")
@@ -4230,7 +4417,7 @@ impl Console {
     async fn zcode_official_forget(&self, value: Value) -> Result<Value> {
         ensure!(value.is_null(), "ZCode 官方登出不接受客户端参数");
         let _write = self.acquire_write_gate().await;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let status = self.zcode_login.status(&self.directory, false)?;
             if let Some(flow_id) = status["flowId"].as_str() {
@@ -4245,12 +4432,12 @@ impl Console {
                     .await
                     .terminate(&epoch, RelayTermination::Disconnected);
             }
-            let path = self.directory.root().join("zcode-official-auth.dpapi");
+            let path = bridge_storage::zcode_login_path(self.directory.root());
             let guard = ZcodeLoginWriteGuard::capture(&path)?;
             bridge_storage::clear_zcode_login_guarded(&path, &guard)?;
             self.zcode_login.status(&self.directory, false)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             bail!("当前平台尚未接入 Rust ZCode 官方登录")
         }
@@ -4260,6 +4447,7 @@ impl Console {
         let directory = &self.directory;
         match action {
             "snapshot" => self.snapshot().await,
+            "cloudStatus" | "cloud" => cloud::action(self, action, value).await,
             "checkUpdate" | "skipUpdate" | "updateVersions" | "downloadUpdate" | "updateCache"
             | "installUpdate" => {
                 let _write = if action == "installUpdate" {
@@ -4296,6 +4484,18 @@ impl Console {
             }
             "pairing" | "devices" => bail!("桌面版不提供 HTTP Gateway 或手机配对"),
             "accounts" => {
+                #[cfg(windows)]
+                if value["action"] == "initializeDesktopRuntime" {
+                    return self.codex_hosted_initialize(value).await;
+                }
+                #[cfg(windows)]
+                if value["action"] == "cancelDesktopRuntimeInitialization" {
+                    return self.codex_hosted_cancel_initialize(value).await;
+                }
+                #[cfg(windows)]
+                if value["action"] == "releaseDesktopRuntime" {
+                    return self.codex_hosted_release(value).await;
+                }
                 if value.get("expectedRevision").is_some() {
                     self.api_archive_action(value).await
                 } else if value.get("action").and_then(Value::as_str) == Some("details") {
@@ -4384,6 +4584,7 @@ impl Console {
             "codexCliCreation" => self.codex_cli_creation(value).await,
             "codexSessionCreate" => self.codex_session_create(value).await,
             "codexSessionResume" => self.codex_session_resume(value).await,
+            "codexSessionDetach" => self.codex_session_detach(value).await,
             "codexSessionSend" => self.codex_session_send(value).await,
             "codexSessionContinueTask" => self.codex_session_continue(value).await,
             "codexSessionConnections" => {
@@ -4406,6 +4607,7 @@ impl Console {
             "codexSessionRespond" => self.codex_session_respond(value).await,
             "codexSessionQuestions" => self.codex_session_questions(value).await,
             "codexSessionAnswer" => self.codex_session_answer(value).await,
+            "codexSessionSkipQuestion" => self.codex_session_skip_question(value).await,
             "codexSessionModelCatalog" => self.codex_session_model_catalog(value).await,
             "codexSessionModel" => self.codex_session_model(value).await,
             "codexSessionSkills" => self.codex_session_skills(value).await,
@@ -4452,14 +4654,17 @@ impl Console {
             "claudeSessionApprovals" => self.claude_session_approvals(value).await,
             "claudeSessionRespond" => self.claude_session_respond(value).await,
             "codexIdentity" => {
-                let home = if directory.configured() {
-                    directory.read()?.codex_home
-                } else {
-                    self.default_home.clone()
-                };
-                Ok(serde_json::to_value(
-                    Codex::new(home).identity_snapshot().await?,
-                )?)
+                ensure!(value.is_null(), "Codex 身份读取不接受客户端参数");
+                let home = self.selected_codex_home()?;
+                let snapshot = Codex::new(home.clone())
+                    .with_account_source(Source::Desktop)
+                    .verified_identity_snapshot()
+                    .await?;
+                ensure!(
+                    self.selected_codex_home()? == home,
+                    "Codex 目录已变化，请刷新身份"
+                );
+                Ok(serde_json::to_value(snapshot)?)
             }
             "language" => Ok(json!(directory.desktop_language()?)),
             "setLanguage" => {
@@ -4535,13 +4740,22 @@ impl Console {
                 self.claude_desktop_action(value).await
             }
             "desktopSessions" if value["action"] == "toggle-client" => {
-                codex_entry_toggle(&value)?;
-                bail!("桌面版不提供 Gateway 客户端接入控制")
+                #[cfg(windows)]
+                {
+                    return self.codex_hosted_toggle(value).await;
+                }
+                #[cfg(not(windows))]
+                {
+                    codex_entry_toggle(&value)?;
+                    bail!("桌面版不提供 Gateway 客户端接入控制")
+                }
             }
             "desktopSessions" if value["action"] == "status" => {
+                let (binding, plugin) = dsh::binding_status(directory)?;
                 let status = json!({
                 "gatewayRunning":false,
-                "deepseekBinding":dsh::binding_status(directory)?,
+                "deepseekBinding":binding,
+                "deepseekPlugin":plugin,
                 "deepseekHome":"",
                 "claudeWorkspace":"",
                 "backends":{
@@ -4861,18 +5075,6 @@ fn model_settings_failure(error: ModelSettingsFailure) -> anyhow::Error {
         | ModelSettingsFailure::Unavailable(message)
         | ModelSettingsFailure::Unknown(message) => message,
     })
-}
-
-fn validate_async_question_owner(owner: &bridge_domain::CodexOwnerIdentity) -> Result<()> {
-    ensure!(
-        cfg!(all(windows, target_arch = "x86_64")),
-        "异步问题仅支持 Windows x64 本机 Codex CLI/IDE"
-    );
-    ensure!(
-        matches!(owner.thread.source, Source::Cli | Source::Ide),
-        "异步问题只支持本机 Codex CLI/IDE"
-    );
-    Ok(())
 }
 
 fn notification_error(error: notifications::NotificationError) -> anyhow::Error {
@@ -5460,7 +5662,7 @@ async fn desktop_action(
         if !value.is_null() {
             return Err("ZCode 登录启动不接受客户端参数".into());
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let app = window.app_handle().clone();
             return console
@@ -5469,7 +5671,7 @@ async fn desktop_action(
                 .await
                 .map_err(|_| "无法启动安全的 ZCode 官方登录窗口".to_owned());
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             return Err("当前平台尚未接入 Rust ZCode 官方登录".into());
         }
@@ -5570,13 +5772,12 @@ async fn zcode_login_complete(
     window: tauri::WebviewWindow,
     console: tauri::State<'_, Console>,
     flow_id: String,
-    jwt: String,
-    provider: String,
-    name: String,
+    session: bridge_zcode::BrowserSession,
 ) -> Result<Value, String> {
-    let jwt = OfficialJwt::new(jwt)
+    let (jwt, provider, name) = session
+        .into_login()
         .map_err(|_| "ZCode 登录结果无效；请在安全登录窗口中重新登录".to_owned())?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
         let flow_id = flow_id
             .parse::<Uuid>()
@@ -5605,7 +5806,7 @@ async fn zcode_login_complete(
             .await
             .map_err(|_| "ZCode 登录结果未保存；请先刷新状态或重新开始登录".to_owned());
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (window, console, flow_id, jwt, provider, name);
         Err("当前平台尚未接入 Rust ZCode 官方登录".into())
@@ -5807,6 +6008,11 @@ pub fn run() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    mod application_paths;
+    #[cfg(windows)]
+    mod hosted_codex;
+
     use super::*;
     use bridge_codex::CodexIdentityKind;
     use bridge_codex::accounts::codex_account_usage_projection;
@@ -7355,20 +7561,37 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg_attr(
+        target_os = "linux",
+        ignore = "requires an isolated Secret Service session"
+    )]
     #[tokio::test]
-    async fn zcode_official_forget_clears_only_the_rust_dpapi_login() -> Result<()> {
+    async fn zcode_official_forget_clears_only_the_rust_login() -> Result<()> {
         let root = tempfile::tempdir()?;
         let directory = Directory::open(root.path().join("profile"))?;
-        let auth_path = directory.root().join("zcode-official-auth.dpapi");
+        let auth_path = bridge_storage::zcode_login_path(directory.root());
         bridge_storage::save_zcode_login(&auth_path, "fixture.jwt", "zai", "Fixture")?;
         let console = Console::new(directory, root.path().join("codex"))?;
+
+        let before = console
+            .action("zcodeOfficialAuthStatus", Value::Null)
+            .await?;
+        assert_eq!(before["configured"], true);
+        assert_eq!(before["name"], "Fixture");
+        assert!(!before.to_string().contains("fixture.jwt"));
+        #[cfg(target_os = "linux")]
+        assert_eq!(before["secureStorage"], "linux-secret-service");
 
         let status = console.action("zcodeOfficialForget", Value::Null).await?;
 
         assert_eq!(status["configured"], false);
         assert_eq!(status["connected"], false);
+        assert!(!bridge_storage::read_zcode_login_status(&auth_path)?.configured);
+        #[cfg(windows)]
         assert!(!auth_path.exists());
+        #[cfg(unix)]
+        assert!(auth_path.is_file());
         assert!(console.zcode_relay.lock().await.is_none());
         assert!(
             console
@@ -8028,6 +8251,18 @@ mod tests {
             .await
             .expect_err("answers must not implicitly resume a thread");
         assert!(error.to_string().contains("请先明确恢复"));
+        let mut skip = json!({"thread":thread,"requestId":"async:turn:item","questionId":"q-1"});
+        let error = console
+            .action("codexSessionSkipQuestion", skip.clone())
+            .await
+            .expect_err("skipping must not implicitly resume a thread");
+        assert!(error.to_string().contains("请先明确恢复"));
+        skip["answers"] = json!({});
+        let error = console
+            .action("codexSessionSkipQuestion", skip)
+            .await
+            .expect_err("skip must reject answer fields");
+        assert!(error.to_string().contains("异步问题跳过请求无效"));
         Ok(())
     }
 
@@ -8448,10 +8683,13 @@ mod tests {
     #[test]
     fn account_usage_projection_matches_original_overview_shape_without_identity_secrets()
     -> Result<()> {
-        let quota = json!({
-            "status":"ready",
-            "updatedAt":123456,
-            "identity":{
+        use bridge_codex::{
+            CodexQuotaBucket, CodexQuotaSnapshot, CodexQuotaWindow, CodexQuotaWindowKind,
+        };
+        let quota = CodexQuotaSnapshot {
+            status: "ready",
+            updated_at: 123456,
+            identity: serde_json::from_value(json!({
                 "status":"ready",
                 "kind":"chatgpt",
                 "name":"person@example.invalid",
@@ -8462,12 +8700,19 @@ mod tests {
                 "model":"gpt-fixture",
                 "accessToken":"secret-token",
                 "owner":"private-owner"
-            },
-            "limits":[{"id":"codex","name":"Codex","windows":[{
-                "kind":"primary","remainingPercent":63.0,"windowDurationMins":300.0,"resetsAt":123999.0
-            }]}]
-        });
-        let (id, model, usage) = codex_account_usage_projection(quota)?;
+            }))?,
+            limits: vec![CodexQuotaBucket {
+                id: "codex".into(),
+                name: "Codex".into(),
+                windows: vec![CodexQuotaWindow {
+                    kind: CodexQuotaWindowKind::Primary,
+                    remaining_percent: Some(63.0),
+                    window_duration_mins: Some(300.0),
+                    resets_at: Some(123999.0),
+                }],
+            }],
+        };
+        let (id, model, usage) = codex_account_usage_projection(quota.clone())?;
         assert_eq!(id.len(), 79);
         assert_eq!(model.as_deref(), Some("gpt-fixture"));
         assert!(id.starts_with("codex-readonly-"));
@@ -8482,11 +8727,9 @@ mod tests {
         );
         assert!(!usage.to_string().contains("secret-token"));
         assert!(!usage.to_string().contains("private-owner"));
-        assert!(codex_account_usage_projection(json!({
-            "status":"ready","updatedAt":123456,"identity":{
-                "status":"ready","kind":"external","name":"API","profile":"magpie","provider":"route"
-            },"limits":[]
-        })).is_err());
+        let mut external = quota;
+        external.identity.kind = CodexIdentityKind::External;
+        assert!(codex_account_usage_projection(external).is_err());
         Ok(())
     }
 
@@ -8591,6 +8834,7 @@ mod tests {
             kind: CodexIdentityKind::Chatgpt,
             name: "person@example.invalid".into(),
             email: Some("person@example.invalid".into()),
+            workspace_fingerprint: Some([1; 32]),
             plan_type: Some("plus".into()),
             profile: Some("work".into()),
             provider: "openai".into(),
@@ -8781,11 +9025,7 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn codex_account_switch_preflight_verifies_credentials_but_stops_at_missing_runtime()
-    -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let legacy = root.path().join("legacy");
+    fn saved_chatgpt_fixture(legacy: &Path) -> Result<(String, &'static str)> {
         let accounts = legacy.join("accounts");
         let id = "c".repeat(32);
         let account_id = "account-fixture";
@@ -8813,6 +9053,17 @@ mod tests {
                 "id_token":id_token
             }}))?,
         )?;
+        Ok((id, id_token))
+    }
+
+    #[tokio::test]
+    async fn codex_account_switch_preflight_verifies_credentials_but_stops_at_missing_runtime()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let legacy = root.path().join("legacy");
+        let (id, id_token) = saved_chatgpt_fixture(&legacy)?;
+        let accounts = legacy.join("accounts");
+        let auth_path = accounts.join(&id).join("auth.json");
         let index_before = std::fs::read(accounts.join("index.json"))?;
         let auth_before = std::fs::read(&auth_path)?;
         let directory = Directory::open(root.path().join("profile"))?;
@@ -9588,7 +9839,7 @@ mod tests {
             .await?;
         assert_eq!(auth_status["configured"], false);
         assert!(auth_status.get("jwt").is_none());
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let prepare = console
                 .action("zcodeOfficialPrepare", Value::Null)
@@ -9608,20 +9859,14 @@ mod tests {
                     .is_none()
             );
             assert!(console.zcode_relay.lock().await.is_none());
-            assert!(
-                !console
-                    .directory
-                    .root()
-                    .join("zcode-official-auth.dpapi")
-                    .exists()
-            );
+            assert!(!bridge_storage::zcode_login_path(console.directory.root()).exists());
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
             let prepare_error = console
                 .action("zcodeOfficialPrepare", Value::Null)
                 .await
-                .expect_err("non-Windows preflight must remain fail-closed");
+                .expect_err("unsupported-platform preflight must remain fail-closed");
             assert!(prepare_error.to_string().contains("当前平台尚未接入"));
         }
 
@@ -9639,13 +9884,13 @@ mod tests {
                 .current_owner()
                 .is_none()
         );
-        assert!(
-            !console
-                .directory
-                .root()
-                .join("zcode-official-auth.dpapi")
-                .exists()
-        );
+        for name in [
+            "zcode-official-auth.dpapi",
+            "zcode-official-auth.sqlite3",
+            ".credential-vault",
+        ] {
+            assert!(!console.directory.root().join(name).exists());
+        }
 
         for action in ["zcodeOfficialConnect", "zcodeOfficialDisconnect"] {
             let error = console

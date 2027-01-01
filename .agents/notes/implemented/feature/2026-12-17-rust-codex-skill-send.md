@@ -8,9 +8,11 @@ Rust Gateway 已能读取本机原生 Skill 目录，并能显式恢复 Windows 
 
 ## Decision
 
+刷新响应按[当前目录协议](2026-12-17-rust-codex-skill-catalog.md)解析。强制刷新与按原始路径计算标识在同一次发送中完成。目标目录缺失、同一路径重复或启用证据不完整时，停止本次发送。
+
 `POST /api/sessions/{id}/send` 接受最多 8 个 Skill ID；附件、引用和非默认发送模式仍 fail closed。`bridge-app::submit` 在回执预留前拒绝超过上限，并对 ID 排序去重后再做 owner 检查、回执指纹和分发，因此同一提交 UUID 不会因 ID 顺序不同被视为不同内容，而不同 Skill 集合仍会触发内容冲突。
 
-`LiveCodexThread::dispatch_send` 持有既有 per-session operation lock，核对预期 owner、proxy generation、连接状态和 idle thread，再通过同一个已验证 app-server client 对 owner thread cwd 执行 `skills/list {cwds:[cwd],forceReload:true}`。它只接受精确匹配 cwd、未禁用且具有非空 `name/path` 的 Skill，以原始路径 UTF-8 的 SHA-256 ID 解析全部请求项；任何缺失、禁用、跨 cwd 或目录失败都在 `turn/start` 前拒绝。强刷后重新读取 thread 状态，若此间已变为非 idle 就拒绝；随后再次核验相同 runtime owner 和连接代次，再立即发送标准文本项及原生 `{type:"skill",name,path}` 项。客户端只提交 ID，Rust 不信任客户端提供的路径或名称。未知写结果保持未知回执，同一 UUID 不会再次发送。
+`LiveCodexThread::dispatch_send` 持有既有 per-session operation lock，核对预期 owner、proxy generation、连接状态和 idle thread，再通过同一个已验证 app-server client 对 owner thread cwd 执行 `skills/list {cwds:[cwd],forceReload:true}`。它只接受精确匹配 cwd、明确启用且具有非空 `name/path` 的 Skill，以原始路径 UTF-8 的 SHA-256 ID 解析全部请求项；任何缺失、禁用、跨 cwd 或目录失败都在 `turn/start` 前拒绝。强刷后重新读取 thread 状态，若此间已变为非 idle 就拒绝；随后再次核验相同 runtime owner 和连接代次，再立即发送标准文本项及原生 `{type:"skill",name,path}` 项。客户端只提交 ID，Rust 不信任客户端提供的路径或名称。未知写结果保持未知回执，同一 UUID 不会再次发送。
 
 此写路径保持现有本机 Windows x64 owner-proof 门槛。远端 HostId、Linux/macOS 写入仍不可用；只读分页 Skill catalog 不是写入授权来源。
 

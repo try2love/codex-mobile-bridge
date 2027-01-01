@@ -8,13 +8,15 @@ Windows Tauri 目前只列出 Codex 已登记的 SSH HostId；旧 Python Gateway
 
 ## Decision
 
-Windows Tauri 通过受管 `hostId` 执行远端读取。每次操作都从当前受信 Codex home 的唯一登记重新解析 alias；Tauri 前端不得提交 SSH alias、命令、远端路径、凭据或 helper 路径。远端操作继续使用现有严格 OpenSSH 选项与 v13 typed stdio helper，不建立 Bridge 管理通道或常驻远端服务。列表、历史页、模型目录和 observe 共享四个同步读取槽位；满载时立即失败，不排入无界队列。每个 transport call 都有阶段性超时，取消任务会丢弃/终止 SSH 子进程。
+Windows Tauri 通过受管 `hostId` 执行远端读取。每次操作都从当前受信 Codex home 的唯一登记重新解析 alias；Tauri 前端不得提交 SSH alias、命令、远端路径、凭据或 helper 路径。远端操作继续使用现有严格 OpenSSH 选项与 v15 typed stdio helper，不建立 Bridge 管理通道或常驻远端服务。列表、历史页、模型目录和 observe 共享四个同步读取槽位；满载时立即失败，不排入无界队列。每个 transport call 都有阶段性超时，取消任务会丢弃/终止 SSH 子进程。
 
 协议 v9 增加 [Claude 保存历史](../feature/2026-12-20-rust-tauri-claude-readonly-history.md)。SSH 和 WSL 都在独立只读模式接受 `ClaudeRead`，校验来源摘要、会话身份、类型、页界限和能力。普通 Codex 模式拒绝该查询。Windows 经 WSL 和回环 OpenSSH 复测读取、CLI 新建与回执通过。
 
 协议 v11 将[远端 Claude 控制](../feature/2026-12-28-tauri-claude-remote-control.md)的会话标题、当前模型、思考强度、目录身份与手动压缩回执纳入类型校验。
 
-协议 v13 支持[Claude Skill 选择](../feature/2026-12-29-rust-claude-skills.md)和[保存的 Codex 子智能体](../feature/2026-12-28-rust-codex-subagent-history.md)。助手核验父线程到子线程的派生关系，握手只接受 v13。主机登记与随包摘要仍须逐次匹配。只读模式继续拒绝控制请求。
+当前修订 16 同时提供[Claude Skill 选择](../feature/2026-12-29-rust-claude-skills.md)、[保存的 Codex 子智能体](../feature/2026-12-28-rust-codex-subagent-history.md)和[已保存文件补丁](../../implemented/feature/2026-12-29-rust-codex-recorded-file-review.md)的类型化读取。助手核验派生关系、签名历史游标和文件序号，握手只接受 v15。主机登记与随包摘要仍须逐次匹配。独立 Claude 只读模式继续拒绝 Codex 和控制请求。
+
+修订 16 的 [SSH 交互终端](../feature/2026-12-29-rust-ssh-workbench-terminal.md)属于 Linux CLI 本机管理入口的独立授权，不改变 Tauri 的命令宿主边界，也不把历史读取通道升级成终端权限。
 
 Windows 安装包从同一 Rust 客户端构建工作流产生的 Linux x64 helper artifact 取得 `bridge-remote` 与 manifest，并在打包及运行时分别校验确切路径、平台、架构、版本、大小和 SHA-256。此摘要证明内容一致，不被表述为发布者签名；预览部署只使用可追溯到当前构建提交的包内 artifact。发布签名/attestation 闭环另行完成前，不从任意 URL 下载 helper，也不把本地摘要当作可信来源证明。
 

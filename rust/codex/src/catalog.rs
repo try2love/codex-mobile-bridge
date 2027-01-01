@@ -8,6 +8,7 @@ use bridge_domain::{
 };
 pub(crate) use bridge_model_catalog::valid_model_id;
 use bridge_model_catalog::{ApiCatalogRequest, fetch_models};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -545,12 +546,11 @@ async fn enrich_api_models(requester: &dyn CatalogRequests, models: &mut [Model]
     else {
         return;
     };
-    let native = response
-        .get("data")
-        .and_then(Value::as_array)
+    let Ok(page) = native_model_page(&response) else {
+        return;
+    };
+    let native = page
         .into_iter()
-        .flatten()
-        .filter_map(normalize_model)
         .map(|model| (model.id.clone(), model))
         .collect::<std::collections::HashMap<_, _>>();
     for model in models.iter_mut().filter(|model| model.efforts.is_empty()) {
@@ -559,6 +559,70 @@ async fn enrich_api_models(requester: &dyn CatalogRequests, models: &mut [Model]
             model.default_effort = metadata.default_effort.clone();
         }
     }
+}
+
+fn native_skills(response: &Value, cwd: &str) -> Result<(Vec<Skill>, Vec<String>)> {
+    let entries = response["data"]
+        .as_array()
+        .context("Codex skills/list returned an invalid data array")?;
+    let mut matching = entries.iter().filter(|entry| entry["cwd"] == cwd);
+    let entry = matching
+        .next()
+        .context("Codex skills/list omitted the requested cwd")?;
+    ensure!(
+        matching.next().is_none(),
+        "Codex skills/list repeated the requested cwd"
+    );
+    let errors = entry["errors"]
+        .as_array()
+        .context("Codex skills/list omitted errors")?;
+    ensure!(
+        errors
+            .iter()
+            .all(|err| err["message"].is_string() && err["path"].is_string()),
+        "Codex skills/list returned an invalid error"
+    );
+    let rows = entry["skills"]
+        .as_array()
+        .context("Codex skills/list omitted skills")?;
+    let mut paths = HashSet::new();
+    let mut skills = Vec::new();
+    for row in rows {
+        let Some(path) = row["path"].as_str().filter(|path| !path.is_empty()) else {
+            continue;
+        };
+        // Selection is keyed by path. A second row cannot override a disabled one.
+        ensure!(
+            paths.insert(path),
+            "Codex skills/list repeated a skill path"
+        );
+        let (Some(name), Some(description), Some(scope)) = (
+            row["name"].as_str(),
+            row["description"].as_str(),
+            row["scope"].as_str(),
+        ) else {
+            continue;
+        };
+        if row["enabled"] != true
+            || name.is_empty()
+            || !matches!(scope, "user" | "repo" | "system" | "admin")
+        {
+            continue;
+        }
+        let display_name = row["interface"]["displayName"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .unwrap_or(name);
+        skills.push(Skill {
+            id: hex::encode(Sha256::digest(path.as_bytes())),
+            path: path.to_owned(),
+            name: name.to_owned(),
+            description: description.to_owned(),
+            scope: Some(scope.to_owned()),
+            display_name: display_name.to_owned(),
+        });
+    }
+    Ok((skills, errors.iter().map(Value::to_string).collect()))
 }
 
 pub async fn read_skills_with(
@@ -594,67 +658,7 @@ pub async fn read_skills_with(
         .await
         .context("read the native Codex Skill catalog")?;
 
-    let mut skills = Vec::new();
-    let mut errors = Vec::new();
-    for entry in response
-        .get("data")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        if entry.get("cwd").and_then(Value::as_str) != Some(cwd) {
-            continue;
-        }
-        if let Some(values) = entry.get("errors").and_then(Value::as_array) {
-            errors.extend(values.iter().filter(|value| !value.is_null()).map(|value| {
-                value
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| value.to_string())
-            }));
-        }
-        for skill in entry
-            .get("skills")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if skill.get("enabled").and_then(Value::as_bool) == Some(false) {
-                continue;
-            }
-            let (Some(path), Some(name)) = (
-                skill.get("path").and_then(Value::as_str),
-                skill.get("name").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            if path.is_empty() || name.is_empty() {
-                continue;
-            }
-            let display_name = skill
-                .get("interface")
-                .and_then(|interface| interface.get("displayName"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(name)
-                .to_owned();
-            skills.push(Skill {
-                id: hex::encode(Sha256::digest(path.as_bytes())),
-                path: path.to_owned(),
-                name: name.to_owned(),
-                description: skill
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                scope: skill
-                    .get("scope")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                display_name,
-            });
-        }
-    }
+    let (skills, errors) = native_skills(&response, cwd)?;
 
     let mut selected_ids = HashSet::new();
     for id in ids {
@@ -732,48 +736,11 @@ pub async fn resolve_skills_for_send_with(
         .request("skills/list", json!({"cwds":[cwd],"forceReload":true}))
         .await
         .context("刷新 Codex Skill 目录")?;
-    let mut available = HashMap::new();
-    for entry in response
-        .get("data")
-        .and_then(Value::as_array)
+    let (skills, _) = native_skills(&response, cwd)?;
+    let mut available = skills
         .into_iter()
-        .flatten()
-    {
-        if entry.get("cwd").and_then(Value::as_str) != Some(cwd) {
-            continue;
-        }
-        for skill in entry
-            .get("skills")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if skill.get("enabled").and_then(Value::as_bool) == Some(false) {
-                continue;
-            }
-            let (Some(path), Some(name)) = (
-                skill.get("path").and_then(Value::as_str),
-                skill.get("name").and_then(Value::as_str),
-            ) else {
-                continue;
-            };
-            if path.is_empty() || name.is_empty() {
-                continue;
-            }
-            let id = hex::encode(Sha256::digest(path.as_bytes()));
-            available.insert(
-                id.clone(),
-                Skill {
-                    id,
-                    path: path.to_owned(),
-                    name: name.to_owned(),
-                    description: String::new(),
-                    scope: None,
-                    display_name: name.to_owned(),
-                },
-            );
-        }
-    }
+        .map(|skill| (skill.id.clone(), skill))
+        .collect::<HashMap<_, _>>();
     identifiers
         .into_iter()
         .map(|id| {
@@ -929,18 +896,7 @@ async fn read_model_pages(requester: &dyn CatalogRequests) -> Result<Vec<Model>>
             )
             .await
             .context("read the native Codex model catalog")?;
-        let rows = response
-            .get("data")
-            .and_then(Value::as_array)
-            .context("Codex model/list returned an invalid data array")?;
-        ensure!(
-            rows.len() <= PAGE_LIMIT as usize,
-            "Codex model/list exceeded the requested page size"
-        );
-        for row in rows {
-            let Some(model) = normalize_model(row) else {
-                continue;
-            };
+        for model in native_model_page(&response)? {
             if identifiers.insert(model.id.clone()) {
                 models.push(model);
             }
@@ -970,95 +926,104 @@ async fn read_model_pages(requester: &dyn CatalogRequests) -> Result<Vec<Model>>
     Ok(models)
 }
 
-fn normalize_model(row: &Value) -> Option<Model> {
-    if row.get("hidden").and_then(Value::as_bool) == Some(true)
-        || row
-            .get("visibility")
-            .and_then(Value::as_str)
-            .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "hide" | "hidden"))
-    {
-        return None;
-    }
-    let id = row
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .or_else(|| row.get("id").and_then(Value::as_str))?;
-    if !valid_model_id(id) {
-        return None;
-    }
-    let name = row
-        .get("displayName")
-        .and_then(Value::as_str)
-        .filter(|value| valid_text(value, 512) && !value.trim().is_empty())
-        .unwrap_or(id)
-        .to_owned();
-    let description = row
-        .get("description")
-        .and_then(Value::as_str)
-        .filter(|value| valid_text(value, 4096))
-        .unwrap_or_default()
-        .to_owned();
-    let mut efforts = Vec::new();
-    if let Some(values) = row
-        .get("supportedReasoningEfforts")
-        .and_then(Value::as_array)
-    {
-        for effort in values
-            .iter()
-            .filter_map(|entry| entry.get("reasoningEffort").and_then(Value::as_str))
-        {
-            if valid_effort(effort) && !efforts.iter().any(|known| known == effort) {
-                efforts.push(effort.to_owned());
-            }
-        }
-    }
-    let default_effort = row
-        .get("defaultReasoningEffort")
-        .and_then(Value::as_str)
-        .filter(|value| valid_text(value, 200) && !value.trim().is_empty())
-        .map(str::to_owned);
-    let default_service_tier = row
-        .get("defaultServiceTier")
-        .and_then(Value::as_str)
-        .filter(|value| valid_text(value, 200) && !value.trim().is_empty())
-        .map(str::to_owned);
-
-    Some(Model {
-        id: id.to_owned(),
-        name,
-        description,
-        efforts,
-        default_effort,
-        is_default: row.get("isDefault").and_then(Value::as_bool) == Some(true),
-        fast_tier: fast_tier(row),
-        default_service_tier,
-    })
+// In app-server v2, id identifies the catalog row and model is the value to
+// send to the runtime. A provider's separate HTTP /models feed has its own schema.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NativeModel {
+    id: String,
+    model: String,
+    display_name: String,
+    description: String,
+    hidden: bool,
+    is_default: bool,
+    default_reasoning_effort: String,
+    supported_reasoning_efforts: Vec<NativeEffort>,
+    #[serde(default)]
+    service_tiers: Vec<NativeTier>,
+    default_service_tier: Option<String>,
 }
 
-fn fast_tier(row: &Value) -> Option<String> {
-    row.get("serviceTiers")
-        .and_then(Value::as_array)?
-        .iter()
-        .find(|tier| {
-            let Some(id) = tier.get("id").and_then(Value::as_str) else {
-                return false;
-            };
-            valid_text(id, 200)
-                && (matches!(id, "fast" | "priority")
-                    || tier
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .is_some_and(|name| {
-                            matches!(
-                                name.trim().to_ascii_lowercase().as_str(),
-                                "fast" | "priority"
-                            )
-                        }))
-        })
-        .and_then(|tier| tier.get("id").and_then(Value::as_str))
-        .filter(|value| valid_text(value, 200))
-        .map(str::to_owned)
+#[derive(Deserialize)]
+struct NativeEffort {
+    #[serde(rename = "reasoningEffort")]
+    level: String,
+    #[serde(rename = "description")]
+    _description: String,
+}
+
+#[derive(Deserialize)]
+struct NativeTier {
+    id: String,
+    name: String,
+    #[serde(rename = "description")]
+    _description: String,
+}
+
+fn native_model_page(response: &Value) -> Result<Vec<Model>> {
+    let rows = response["data"]
+        .as_array()
+        .context("Codex model/list returned an invalid data array")?;
+    ensure!(
+        rows.len() <= PAGE_LIMIT as usize,
+        "Codex model/list exceeded the requested page size"
+    );
+    let mut models = Vec::new();
+    for row in rows {
+        ensure!(row.get("visibility").is_none(), "obsolete model visibility");
+        let model = NativeModel::deserialize(row)
+            .map_err(|_| anyhow::anyhow!("Codex model/list returned an invalid model"))?;
+        if let Some(model) = normalize_model(model) {
+            models.push(model);
+        }
+    }
+    Ok(models)
+}
+
+fn normalize_model(row: NativeModel) -> Option<Model> {
+    if row.hidden
+        || !valid_model_id(&row.id)
+        || !valid_model_id(&row.model)
+        || !valid_effort(&row.default_reasoning_effort)
+    {
+        return None;
+    }
+    let name = if valid_text(&row.display_name, 512) && !row.display_name.trim().is_empty() {
+        row.display_name
+    } else {
+        row.model.clone()
+    };
+    let mut efforts = Vec::new();
+    for effort in row.supported_reasoning_efforts {
+        if valid_effort(&effort.level) && !efforts.contains(&effort.level) {
+            efforts.push(effort.level);
+        }
+    }
+    let fast_tier = row.service_tiers.into_iter().find(|tier| {
+        !tier.id.is_empty()
+            && valid_text(&tier.id, 200)
+            && (matches!(tier.id.as_str(), "fast" | "priority")
+                || matches!(
+                    tier.name.trim().to_ascii_lowercase().as_str(),
+                    "fast" | "priority"
+                ))
+    });
+    Some(Model {
+        id: row.model,
+        name,
+        description: if valid_text(&row.description, 4096) {
+            row.description
+        } else {
+            String::new()
+        },
+        efforts,
+        default_effort: Some(row.default_reasoning_effort),
+        is_default: row.is_default,
+        fast_tier: fast_tier.map(|tier| tier.id),
+        default_service_tier: row
+            .default_service_tier
+            .filter(|s| valid_text(s, 200) && !s.trim().is_empty()),
+    })
 }
 
 fn valid_text(value: &str, limit: usize) -> bool {
@@ -1213,6 +1178,14 @@ mod tests {
         json!({"data":rows,"nextCursor":next_cursor})
     }
 
+    fn native_model(model: &str, name: &str) -> Value {
+        json!({
+            "id": format!("catalog-{model}"), "model": model, "displayName": name,
+            "description":"", "hidden":false, "isDefault":false,
+            "defaultReasoningEffort":"medium", "supportedReasoningEfforts":[]
+        })
+    }
+
     pub(super) async fn serve_api_catalog(
         status: &str,
         body: Vec<u8>,
@@ -1226,7 +1199,11 @@ mod tests {
         let address = listener.local_addr()?;
         let status = status.to_owned();
         let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(15), listener.accept())
+                    .await
+                    .expect("catalog request did not reach the loopback service")
+                    .unwrap();
             let mut request = Vec::new();
             let mut buffer = [0; 1024];
             loop {
@@ -1351,7 +1328,7 @@ mod tests {
             "model": "group/模型",
             "model_providers": {"magpie": {"base_url":"http://127.0.0.1:3425/v1"}}
         }));
-        let page = native_models(json!([{"model":"group/模型"}]), Value::Null);
+        let page = native_models(json!([native_model("group/模型", "模型")]), Value::Null);
         for changed in [false, true] {
             let mut latest = config.clone();
             if changed {
@@ -1453,7 +1430,7 @@ mod tests {
         }));
         let requests = FakeRequests::with_responses([
             magpie_config,
-            native_models(json!([{"model":"group/route"}]), Value::Null),
+            native_models(json!([native_model("group/route", "Route")]), Value::Null),
         ]);
         let catalog =
             read_active_with(&requests, fixture_cwd(), "magpie", Path::new("/missing")).await?;
@@ -1506,7 +1483,7 @@ mod tests {
         }));
         let requests = FakeRequests::with_responses([
             config,
-            native_models(json!([{"model":"route/模型"}]), Value::Null),
+            native_models(json!([native_model("route/模型", "模型")]), Value::Null),
         ]);
         let catalog = read_active_with(
             &requests,
@@ -1580,13 +1557,13 @@ mod tests {
             })),
             native_models(
                 json!([{
-                    "model":"group/auto-gpt-6-1-sol",
+                    "id":"catalog-auto", "model":"group/auto-gpt-6-1-sol", "hidden":false,
                     "displayName":"Auto GPT 6.1",
                     "description":"Routing group",
-                    "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"}],
+                    "supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High"},{"reasoningEffort":"xhigh","description":"Extra"}],
                     "defaultReasoningEffort":"xhigh",
                     "isDefault":true,
-                    "serviceTiers":[{"id":"fast","name":"Fast"}],
+                    "serviceTiers":[{"id":"fast","name":"Fast","description":"Priority"}],
                     "defaultServiceTier":"fast"
                 }]),
                 Value::Null,
@@ -1692,9 +1669,10 @@ mod tests {
             })),
             native_models(
                 json!([{
-                    "model":"route/深度思考",
+                    "id":"catalog-deep", "model":"route/深度思考", "hidden":false,
+                    "description":"", "isDefault":false, "defaultReasoningEffort":"high",
                     "displayName":"深度思考路由",
-                    "supportedReasoningEfforts":[{"reasoningEffort":"high"}]
+                    "supportedReasoningEfforts":[{"reasoningEffort":"high","description":"High"}]
                 }]),
                 Value::Null,
             ),
@@ -1756,6 +1734,14 @@ mod tests {
     #[tokio::test]
     async fn model_pages_preserve_unicode_and_routes_filter_hidden_invalid_and_duplicate_ids()
     -> Result<()> {
+        let mut hidden = native_model("hidden-model", "Hidden");
+        hidden["hidden"] = json!(true);
+        let mut last = native_model("last-model", "Last");
+        last["supportedReasoningEfforts"] = json!([
+            {"reasoningEffort":"high","description":"High"},
+            {"reasoningEffort":"high","description":"Repeated"},
+            {"reasoningEffort":"invalid level","description":"Invalid"}
+        ]);
         let requests = FakeRequests::with_responses([
             catalog_config(json!({
                 "model_provider":"openai",
@@ -1763,33 +1749,25 @@ mod tests {
             })),
             native_models(
                 json!([
-                    {"model":"group/auto-gpt-6-1-sol","displayName":"Routing group"},
-                    {"id":"xmy:日卡/deepseek-v4.1-flash","displayName":"日卡模型"},
-                    {"id":"hidden-model","hidden":true},
-                    {"id":"visible-hidden-model","visibility":"hide"},
-                    {"id":"bad model"},
-                    {"id":"\n"},
-                    {"id":"bad\u{200b}format"},
-                    {"id":"duplicate-model","displayName":"first"}
+                    native_model("group/auto-gpt-6-1-sol", "Routing group"),
+                    native_model("xmy:日卡/deepseek-v4.1-flash", "日卡模型"),
+                    hidden,
+                    native_model("bad model", "Invalid space"),
+                    native_model("\n", "Invalid control"),
+                    native_model("bad\u{200b}format", "Invalid format"),
+                    native_model("duplicate-model", "first")
                 ]),
                 json!("page-2"),
             ),
             native_models(
                 json!([
-                    {"id":"duplicate-model","displayName":"second"},
-                    {"id":"group/auto-gpt-6-1-sol","displayName":"duplicate route"},
-                    {"id":"new-model","displayName":"New model"}
+                    native_model("duplicate-model", "second"),
+                    native_model("group/auto-gpt-6-1-sol", "duplicate route"),
+                    native_model("new-model", "New model")
                 ]),
                 json!("page-3"),
             ),
-            native_models(
-                json!([
-                    {"id":"last-model","supportedReasoningEfforts":[
-                        {"reasoningEffort":"high"},{"reasoningEffort":"high"},{"reasoningEffort":""}
-                    ]}
-                ]),
-                Value::Null,
-            ),
+            native_models(json!([last]), Value::Null),
         ]);
 
         let result = read_with(&requests, fixture_cwd(), "openai").await?;
@@ -1836,6 +1814,32 @@ mod tests {
 
         assert!(read_with(&requests, fixture_cwd(), "magpie").await.is_err());
         assert_eq!(requests.calls().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn native_models_require_current_rows_even_after_a_valid_page() {
+        let valid = native_model("route/model", "Model");
+        for field in [
+            "id",
+            "model",
+            "displayName",
+            "description",
+            "hidden",
+            "isDefault",
+            "defaultReasoningEffort",
+            "supportedReasoningEfforts",
+        ] {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            let requests = FakeRequests::with_responses([
+                native_models(json!([valid]), json!("page-2")),
+                native_models(json!([missing]), Value::Null),
+            ]);
+            assert!(read_model_pages(&requests).await.is_err(), "{field}");
+        }
+        let mut obsolete = valid;
+        obsolete["visibility"] = json!("hide");
+        assert!(native_model_page(&json!({"data":[obsolete]})).is_err());
     }
 
     #[tokio::test]
@@ -1898,6 +1902,74 @@ mod tests {
         assert_eq!(requests.calls().len(), 1);
     }
 
+    fn native_skill(name: &str) -> Value {
+        json!({
+            "name": name, "path": format!("/skills/{name}/SKILL.md"),
+            "description": "test skill", "scope": "user", "enabled": true,
+            "pluginId": null
+        })
+    }
+
+    #[tokio::test]
+    async fn skill_picker_and_send_require_current_unambiguous_native_permissions() -> Result<()> {
+        let cwd = fixture_cwd();
+        let skill = native_skill("alpha");
+        let id = hex::encode(Sha256::digest(b"/skills/alpha/SKILL.md"));
+        let entry = json!({"cwd":cwd,"errors":[],"skills":[skill]});
+        let mut invalid = Vec::new();
+        for field in ["enabled", "description", "scope", "name", "path"] {
+            let mut row = entry.clone();
+            row["skills"][0].as_object_mut().unwrap().remove(field);
+            invalid.push(row);
+        }
+        for value in [json!(false), json!("true"), json!(1), Value::Null] {
+            let mut row = entry.clone();
+            row["skills"][0]["enabled"] = value;
+            invalid.push(row);
+        }
+        let mut old_scope = entry.clone();
+        old_scope["skills"][0]["scope"] = json!("project");
+        invalid.push(old_scope);
+        for row in invalid {
+            let data = json!({"data":[row]});
+            let requests = FakeRequests::with_responses([data.clone(), data]);
+            let ids = std::slice::from_ref(&id);
+            let catalog = read_skills_with(&requests, cwd, "", 0, 20, ids, false).await?;
+            assert!(
+                catalog.skills.is_empty() && catalog.selected_skills.is_empty(),
+                "{row}"
+            );
+            assert!(
+                resolve_skills_for_send_with(&requests, cwd, ids)
+                    .await
+                    .is_err(),
+                "{row}"
+            );
+        }
+        let mut disabled = skill.clone();
+        disabled["enabled"] = json!(false);
+        for data in [
+            json!({"data":[entry,entry]}),
+            json!({"data":[{"cwd":cwd,"skills":[skill]}]}),
+            json!({"data":[{"cwd":cwd,"errors":["legacy"],"skills":[skill]}]}),
+            json!({"data":[{"cwd":cwd,"errors":[],"skills":[disabled,skill]}]}),
+        ] {
+            let requests = FakeRequests::with_responses([data.clone(), data]);
+            let ids = std::slice::from_ref(&id);
+            assert!(
+                read_skills_with(&requests, cwd, "", 0, 20, ids, false)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                resolve_skills_for_send_with(&requests, cwd, ids)
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn native_skills_are_scoped_normalized_searched_and_paginated() -> Result<()> {
         let cwd = fixture_cwd();
@@ -1908,14 +1980,14 @@ mod tests {
             "/work/other"
         };
         let requests = FakeRequests::with_responses([json!({"data":[
-            {"cwd":cwd_string,"errors":["skill warning"],"skills":[
-                {"path":"/skills/alpha.md","name":"alpha","description":"first skill","scope":"user","interface":{"displayName":"Alpha Skill"}},
-                {"path":"/skills/beta.md","name":"beta","description":"second skill","enabled":true},
+            {"cwd":cwd_string,"errors":[{"message":"skill warning","path":"/skills/bad.md"}],"skills":[
+                {"path":"/skills/alpha.md","name":"alpha","description":"first skill","scope":"user","enabled":true,"interface":{"displayName":"Alpha Skill"}},
+                {"path":"/skills/beta.md","name":"beta","description":"second skill","scope":"repo","enabled":true},
                 {"path":"/skills/disabled.md","name":"disabled","enabled":false},
                 {"path":"","name":"missing path"}
             ]},
-            {"cwd":other_cwd,"errors":["wrong scope"],"skills":[
-                {"path":"/skills/foreign.md","name":"foreign"}
+            {"cwd":other_cwd,"errors":[],"skills":[
+                native_skill("foreign")
             ]}
         ]})]);
         let alpha_id = hex::encode(Sha256::digest(b"/skills/alpha.md"));
@@ -1939,7 +2011,10 @@ mod tests {
         assert_eq!(catalog.selected_skills.len(), 2);
         assert_eq!(catalog.selected_skills[0].id, alpha_id);
         assert_eq!(catalog.selected_skills[0].display_name, "Alpha Skill");
-        assert_eq!(catalog.errors, vec!["skill warning"]);
+        assert_eq!(
+            catalog.errors,
+            vec![json!({"message":"skill warning","path":"/skills/bad.md"}).to_string()]
+        );
         assert_eq!(catalog.offset, 0);
         assert_eq!(catalog.limit, 20);
         assert_eq!(catalog.cache.state, "fresh");
@@ -1961,7 +2036,7 @@ mod tests {
         let cwd_string = cwd.to_string_lossy();
         let requests = FakeRequests::with_responses([json!({"data":[{
             "cwd":cwd_string,
-            "skills":[{"path":"/skills/alpha.md","name":"alpha"}]
+            "errors":[], "skills":[native_skill("alpha")]
         }]})]);
         let catalog = read_skills_with(&requests, cwd, "missing", 23, 20, &[], false).await?;
 
@@ -1984,15 +2059,15 @@ mod tests {
         let alpha_id = hex::encode(Sha256::digest(b"/skills/alpha/SKILL.md"));
         let beta_id = hex::encode(Sha256::digest(b"/skills/beta/SKILL.md"));
         let requests = FakeRequests::with_responses([json!({"data":[
-            {"cwd":cwd_string,"skills":[
-                {"path":"/skills/alpha/SKILL.md","name":"alpha"},
-                {"path":"/skills/beta/SKILL.md","name":"beta","enabled":true},
+            {"cwd":cwd_string,"errors":[],"skills":[
+                native_skill("alpha"),
+                native_skill("beta"),
                 {"path":"/skills/disabled/SKILL.md","name":"disabled","enabled":false},
                 {"path":"","name":"missing-path"},
                 {"path":"/skills/missing-name/SKILL.md","name":""}
             ]},
-            {"cwd":foreign_cwd,"skills":[
-                {"path":"/skills/foreign/SKILL.md","name":"foreign"}
+            {"cwd":foreign_cwd,"errors":[],"skills":[
+                native_skill("foreign")
             ]}
         ]})]);
 
@@ -2025,7 +2100,7 @@ mod tests {
         let identifier = hex::encode(Sha256::digest(b"/skills/missing/SKILL.md"));
         let requests = FakeRequests::with_responses([json!({"data":[{
             "cwd":cwd.to_string_lossy(),
-            "skills":[{"path":"/skills/disabled/SKILL.md","name":"disabled","enabled":false}]
+            "errors":[], "skills":[{"path":"/skills/disabled/SKILL.md","name":"disabled","enabled":false}]
         }]})]);
 
         assert!(

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const {webcrypto, createHmac} = require('node:crypto');
-const config = {cwd:'D:/fixture', request:'request.json', response:'response.json', token:'test', generation:'run', reconnect:true,connectorRevision:20};
+const config = {cwd:'D:/fixture', request:'request.json', response:'response.json', token:'test', generation:'run', reconnect:true,connectorRevision:21};
 const pack = value => {
   const payload = JSON.stringify({connectorRevision:config.connectorRevision, generation:'run', ...value});
   return JSON.stringify({payload,signature:createHmac('sha256','test').update(payload).digest('hex')});
@@ -17,7 +17,10 @@ const api = {
   async readFileAtCwd() { return {contents:request}; },
   async writeSessionFile(sid,path,text) { if(failWrites>0){failWrites--;throw Error('temporary write failure');}response=JSON.parse(JSON.parse(text).payload); return {hash:'ok'}; },
   async getAll() { if(catalogHung)return new Promise(()=>{});return [{sessionId:'local_test',cwd:'D:/fixture',title:'Codex Bridge Connector',oauthToken:'SECRET'}]; },
-  async getSupportedCommands(options) {assert.ok(options && typeof options==='object' && !Array.isArray(options));return options;},
+  async getSupportedCommands(options) {
+    assert.deepEqual({...options},{sessionId:'local_test'});
+    return [{name:'review',description:'Review',userInvocable:true}];
+  },
   async getContextUsageSummary() {usageCalls.push('summary');return {totalTokens:42000,rawMaxTokens:200000,categories:[],private:'SECRET'};},
   async getContextUsage() {usageCalls.push('full');return null;},
   async getSession(id) { return {sessionId:id, oauthToken:'SECRET',promptSuggestion:'continue this task'}; },
@@ -111,7 +114,7 @@ const waitFor = async predicate => {
   for(const surface of ['code','cowork'])for(const args of [[],['local_test'],[{}],[{sessionId:'local_test',cwd:'D:/fixture'}],[{sessionId:'local_test'}]]){
     const current=++seq;request=pack({generation:'next',type:'request',seq:current,surface,method:'getSupportedCommands',args,expires:Date.now()/1000+10});
     await waitFor(()=>response.seq===current && response.done);
-    if(args[0]?.sessionId&&!args[0].cwd)assert.deepEqual(response.result,{sessionId:'local_test'});
+    if(args[0]?.sessionId&&!args[0].cwd)assert.deepEqual(response.result,[{name:'review',description:'Review',userInvocable:true}]);
     else assert.match(response.error,/会话标识/);
   }
   request=pack({generation:'next',type:'request',seq:++seq,surface:'code',method:'mobileDetail',args:['local_test'],expires:Date.now()/1000+10});

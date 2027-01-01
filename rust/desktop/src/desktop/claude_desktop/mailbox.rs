@@ -392,8 +392,8 @@ mod tests {
         envelope["signature"] = json!("0".repeat(64));
         ensure!(slot.verify(&serde_json::to_vec(&envelope)?).is_err());
         for override_field in [
-            json!({"connectorRevision":19}),
-            json!({"connectorRevision":20.0}),
+            json!({"connectorRevision":REVISION - 1}),
+            json!({"connectorRevision":REVISION as f64}),
             json!({"generation":"previous"}),
         ] {
             let mut data = slot.verify(&valid)?;

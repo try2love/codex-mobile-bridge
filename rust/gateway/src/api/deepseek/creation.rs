@@ -196,18 +196,13 @@ async fn create_once(service: &Gateway, access: &Access, request: Request) -> Re
         .unwrap(),
     )
     .into();
-    let accepted = |session: Uuid, replayed: bool| {
-        Json(json!({"status":"ready","id":id,"replayed":replayed,"result":{"id":session}}))
-            .into_response()
-    };
-    let unknown = |replayed: bool| {
-        Json(json!({"status":"unknown","id":id,"replayed":replayed,"message":"请检查 Harness 原生会话，新建结果待核对"})).into_response()
-    };
     let receipts = service.receipts.clone();
     match spawn_blocking(move || receipts.reserve_creation(id, intent, binding)).await {
         Ok(Ok(CreationReservation::Reserved)) => {}
-        Ok(Ok(CreationReservation::Unknown)) => return unknown(true),
-        Ok(Ok(CreationReservation::Created { thread_id, .. })) => return accepted(thread_id, true),
+        Ok(Ok(CreationReservation::Unknown)) => return unknown(id, true),
+        Ok(Ok(CreationReservation::Created { thread_id, .. })) => {
+            return accepted(id, thread_id, true);
+        }
         _ => return changed(),
     }
     let prepared = match target.prepare(selection, request.title).await {
@@ -219,14 +214,33 @@ async fn create_once(service: &Gateway, access: &Access, request: Request) -> Re
             })
             .await;
             if !matches!(released, Ok(Ok(()))) {
-                return unknown(false);
+                return unknown(id, false);
             }
             return Json(json!({"status":"blocked","id":id,"message":"请重新核对 Harness 项目、模型、思考强度和标题"})).into_response();
         }
     };
     let Ok(session) = prepared.dispatch(|| access.active(service)).await else {
-        return unknown(false);
+        return unknown(id, false);
     };
+    record_created(service, id, intent, binding, session).await
+}
+
+pub(super) fn accepted(id: Uuid, session: Uuid, replayed: bool) -> Response {
+    Json(json!({"status":"ready","id":id,"replayed":replayed,"result":{"id":session}}))
+        .into_response()
+}
+
+pub(super) fn unknown(id: Uuid, replayed: bool) -> Response {
+    Json(json!({"status":"unknown","id":id,"replayed":replayed,"message":"请检查 Harness 原生会话，新建结果待核对"})).into_response()
+}
+
+pub(super) async fn record_created(
+    service: &Gateway,
+    id: Uuid,
+    intent: [u8; 32],
+    binding: [u8; 32],
+    session: Uuid,
+) -> Response {
     let receipts = service.receipts.clone();
     let saved = spawn_blocking(move || {
         receipts.record_created(id, intent, binding, session)?;
@@ -234,7 +248,12 @@ async fn create_once(service: &Gateway, access: &Access, request: Request) -> Re
     })
     .await;
     match saved {
-        Ok(Ok(())) => accepted(session, false),
-        _ => unknown(false),
+        Ok(Ok(())) => {
+            service
+                .updates
+                .list_changed(crate::api::pins::Provider::Deepseek);
+            accepted(id, session, false)
+        }
+        _ => unknown(id, false),
     }
 }

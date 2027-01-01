@@ -8,6 +8,8 @@ const path = require('node:path');
 const {createHash, generateKeyPairSync, verify} = require('node:crypto');
 const {buildManifest, writeManifest} = require('../scripts/package-rust-update-manifest.cjs');
 const {downloadPayload, signDownloads} = require('../scripts/sign-rust-update.cjs');
+const {assemble} = require('../scripts/assemble-rust-release.cjs');
+const {createPublisher} = require('./fixtures/rust-release-publisher.cjs');
 
 function digest(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
@@ -83,19 +85,10 @@ test('Rust download metadata rechecks the archives and refuses an unrelated rele
 test('a test publisher signs download and Windows install separately and leaves the offline manifest untouched', async t => {
   const value = await fixture();
   t.after(value.cleanup);
-  const {publicKey, privateKey} = generateKeyPairSync('ed25519');
-  const scripts = path.join(value.directory, 'scripts');
-  const keys = path.join(value.directory, 'desktop/features/updates');
-  await fsp.mkdir(scripts, {recursive:true});
-  await fsp.mkdir(keys, {recursive:true});
-  await fsp.writeFile(path.join(keys, 'update-public-key.pem'), publicKey.export({type:'spki', format:'pem'}));
-  await fsp.copyFile(require.resolve('../package.json'), path.join(value.directory, 'package.json'));
-  for (const file of ['sign-rust-update.cjs', 'package-rust-update-manifest.cjs']) {
-    await fsp.copyFile(path.join(__dirname, '../scripts', file), path.join(scripts, file));
-  }
+  const {publicKey, privateKey, script} = createPublisher(value.directory);
   await addAsset(value.directory, 'bridge-desktop-windows-x64.zip', Buffer.from('zip'));
   const candidate = writeManifest(value.directory);
-  const signer = require(path.join(scripts, 'sign-rust-update.cjs'));
+  const signer = require(script);
   const envelope = JSON.parse(signer.signDownloads(value.directory, '测试', privateKey));
   const bytes = Buffer.from(envelope.payload, 'base64');
   assert.ok(verify(null, bytes, publicKey, Buffer.from(envelope.signature, 'base64')));
@@ -116,4 +109,42 @@ test('a test publisher signs download and Windows install separately and leaves 
   await fsp.appendFile(path.join(value.directory, setup), 'changed');
   assert.throws(() => signer.signWindowsInstaller(value.directory, privateKey), /Checksum mismatch/);
   assert.deepEqual(JSON.parse(await fsp.readFile(path.join(value.directory, 'rust-update-candidate.json'), 'utf8')), candidate);
+});
+
+test('assembly checks each platform before publishing a complete, immutable directory', async t => {
+  const value = await fixture();
+  t.after(value.cleanup);
+  const builds = path.join(value.directory, 'builds');
+  const output = path.join(value.directory, 'release');
+  const setup = 'Codex-Mobile-Bridge-' + require('../package.json').version + '-Windows-x64-Setup.exe';
+  const folder = target => path.join(builds, 'bridge-desktop-' + target + '-rust-build');
+  const packages = [];
+  for (const target of ['windows-x64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64']) {
+    const linux = target.startsWith('linux');
+    const files = ['bridge-desktop-' + target + (linux ? '.tar.gz' : '.zip')];
+    if (target === 'windows-x64') files.push(setup);
+    if (linux) files.push('bridge-cli-' + target + '.tar.gz');
+    await fsp.mkdir(folder(target), {recursive: true});
+    for (const file of files) {
+      await addAsset(folder(target), file, Buffer.from(file));
+      packages.push(file, file + '.sha256');
+    }
+    writeManifest(folder(target), undefined, {includeInstaller: target === 'windows-x64'});
+  }
+  const windows = folder('windows-x64');
+  await addAsset(windows, setup, Buffer.from('different build'));
+  assert.throws(() => assemble(builds, output), /mismatch for windows-x64/);
+  await addAsset(windows, setup, Buffer.from(setup));
+  const arm = folder('linux-arm64');
+  const cli = 'bridge-cli-linux-arm64.tar.gz';
+  await fsp.appendFile(path.join(arm, cli), 'changed');
+  assert.throws(() => assemble(builds, output), /Checksum mismatch/);
+  await addAsset(arm, cli, Buffer.from(cli));
+  writeManifest(arm, undefined, {version: '1.0.0'});
+  assert.throws(() => assemble(builds, output), /mismatch for linux-arm64/);
+  assert.deepEqual(await fsp.readdir(value.directory), ['builds']);
+  writeManifest(arm);
+  assemble(builds, output);
+  assert.deepEqual((await fsp.readdir(output)).sort(), packages.sort());
+  assert.throws(() => assemble(builds, output), /already exists/);
 });

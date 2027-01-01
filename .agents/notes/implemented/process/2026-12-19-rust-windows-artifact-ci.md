@@ -10,7 +10,7 @@ Rust Windows 的 workflow 之前只执行 workspace 编译。它没有生成可�
 
 `.github/workflows/rust-client.yml` 增加独立 `remote-helper` job，在 Ubuntu x64 构建 `bridge-remote`，校验 helper manifest 的 SHA-256 后上传固定名称 `bridge-remote-linux-x64`。跨平台 `client` job 依赖该 job；Windows runner 下载 helper 到 `.local/remote-helper/linux-x64`，调用 `scripts/package-rust-windows.ps1` 生成 `bridge-desktop-windows-x64.zip` 和 checksum sidecar，重新计算 ZIP 摘要，并执行 `scripts/test-rust-windows-preview-install.ps1` 的隔离安装、篡改拒绝、崩溃恢复、幂等与回滚测试。只有 Windows job 上传 `bridge-desktop-windows-x64` ZIP 与 `.sha256`；Linux 和 macOS 的既有编译、测试与 Linux 包流程保持不变。
 
-本地默认 `build:windows` 与正式 legacy release 入口分离，详见 [Windows Rust 本地默认打包入口](2026-12-21-windows-local-rust-package-entrypoint.md)。
+Windows 的[本地打包命令](2026-12-21-windows-local-rust-package-entrypoint.md)和发行作业共用 Rust 脚本。各平台交付、组装与签名边界见[运行链切换](2026-12-30-rust-runtime-cutover.md)。
 
 CI 使用 artifact 传递 helper，而不是从 Windows runner 重新交叉编译 Linux binary。helper manifest 仍由 Linux 打包脚本生成并在 Windows 包脚本中再次核对；安装测试只使用工作树 `.tmp` fixture，不访问真实安装目录、注册表、Codex 进程或用户会话。
 

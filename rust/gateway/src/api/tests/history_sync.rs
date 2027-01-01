@@ -1,5 +1,114 @@
 use super::*;
 
+mod recorded_files;
+
+#[tokio::test]
+async fn body_windows_verify_unicode_prefixes_and_reject_stale_or_ambiguous_ranges() {
+    let fixture = api_fixture(None);
+    let thread = Uuid::new_v4();
+    seed_codex_history(&fixture, thread);
+    let text = "😀界".repeat(18_000);
+    append(
+        &fixture,
+        thread,
+        [
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"window"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"text","text":"Read a long reply"}]}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"text","text":text}]}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"window"}}),
+        ],
+    );
+    let page = sync(&fixture, thread, "turnLimit=1").await;
+    let row = page["rows"].as_array().unwrap().last().unwrap();
+    assert_eq!(row["bodyChars"], 36_000);
+    assert_eq!(
+        row["bodyHash"],
+        hex::encode(&Sha256::digest(text.as_bytes())[..12])
+    );
+    let key = row["key"].as_str().unwrap();
+    let version = row["version"].as_str().unwrap();
+    let preview = row["text"].as_str().unwrap();
+    let preview_chars = preview.chars().count();
+    let preview_hash = hex::encode(&Sha256::digest(preview.as_bytes())[..12]);
+    let old = "0".repeat(24);
+    let hint = format!(
+        "turnLimit=1&known={key}:{old}&prefix={key}:{preview_chars}:{preview_hash}:36000:{}",
+        row["bodyHash"].as_str().unwrap()
+    );
+    let hinted = sync(&fixture, thread, &hint).await;
+    let restored = hinted["rows"].as_array().unwrap().last().unwrap();
+    assert_eq!(hinted["bodySync"], 1);
+    assert_eq!(restored["textOffset"], preview_chars);
+    assert_eq!(restored["text"], "");
+    assert_eq!(restored["bodyBase"], old);
+    let rejected = sync(
+        &fixture,
+        thread,
+        &hint.replace(&preview_hash, &"0".repeat(24)),
+    )
+    .await;
+    let unchanged = rejected["rows"].as_array().unwrap().last().unwrap();
+    assert_eq!(unchanged["text"], preview);
+    assert!(unchanged.get("textOffset").is_none());
+    let request = format!("mode=body&key={key}&version={version}&blocks=2");
+    let prefix: String = text.chars().take(6000).collect();
+    let hash = hex::encode(&Sha256::digest(prefix.as_bytes())[..12]);
+    let body = sync(&fixture, thread, &format!("{request}&reuse=0:6000:{hash}")).await;
+    assert_eq!(body["kept"], json!([6000, 0]));
+    assert_eq!(body["reusedBytes"], prefix.len());
+    assert_eq!(body["next"], 32_000);
+    assert_eq!(
+        body["text"],
+        text.chars().skip(6000).take(26_000).collect::<String>()
+    );
+    let tail = sync(
+        &fixture,
+        thread,
+        &format!("mode=body&key={key}&version={version}&blocks=1&offset=32000"),
+    )
+    .await;
+    assert_eq!(tail["text"], text.chars().skip(32_000).collect::<String>());
+    assert_eq!(tail["next"], Value::Null);
+    let full = sync(
+        &fixture,
+        thread,
+        &format!("{request}&reuse=0:6000:{}", "0".repeat(24)),
+    )
+    .await;
+    assert!(full.get("kept").is_none());
+    assert_eq!(full["text"], text.chars().take(32_000).collect::<String>());
+    for suffix in [
+        "&blocks=17".to_owned(),
+        "&offset=1".to_owned(),
+        "&fileIndex=0".to_owned(),
+        format!("&ifVersion={version}"),
+        format!("&reuse=0:6000:{hash}&reuse=0:6000:{hash}"),
+        format!("&reuse=2:1:{hash}"),
+        format!("&reuse=0:16001:{hash}"),
+    ] {
+        let path = format!("/api/sessions/{thread}/sync?host=local&{request}{suffix}");
+        assert_eq!(
+            api_request(&fixture, Method::GET, &path, Value::Null)
+                .await
+                .0,
+            StatusCode::BAD_REQUEST,
+            "{suffix}"
+        );
+    }
+    let stale = format!(
+        "/api/sessions/{thread}/sync?host=local&mode=body&key={key}&version={}&blocks=2",
+        "0".repeat(24)
+    );
+    assert_eq!(
+        api_request(&fixture, Method::GET, &stale, Value::Null)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(fixture.service.live_sessions.read().await.is_empty());
+    assert_eq!(fixture.fake.state.lock().unwrap().launches, 0);
+}
+
 async fn sync(fixture: &ApiFixture, thread: Uuid, query: &str) -> Value {
     let path = format!("/api/sessions/{thread}/sync?host=local&{query}");
     let (status, value) = api_request(fixture, Method::GET, &path, Value::Null).await;

@@ -226,6 +226,42 @@ function Assert-RemoteHelperMetadata([string]$Path, [string]$ExpectedVersion) {
     Assert-LinuxX64Executable $helperPath
 }
 
+function Assert-HostedComponentMetadata([string]$Path, [string]$Version) {
+    $component = Join-Path $Path 'resources\codex\bridge-codex-hosted-windows-x64'
+    $image = Join-Path $component 'bridge-codex-hosted.exe'
+    $metadata = Get-Content -LiteralPath (Join-Path $component 'bridge-codex-hosted.manifest.json') -Raw | ConvertFrom-Json
+    Assert-ExactProperties $metadata @('formatVersion', 'version', 'protocol', 'platform', 'architecture', 'executable', 'sha256', 'size') 'Hosted component manifest'
+    Assert-PositiveInteger $metadata.formatVersion 'Hosted component manifest formatVersion'
+    Assert-PositiveInteger $metadata.size 'Hosted component manifest size'
+    if ($metadata.formatVersion -ne 1 -or $metadata.version -cne $Version -or
+        $metadata.protocol -cne 'cmb-codex-hosted/1' -or $metadata.platform -cne 'windows' -or
+        $metadata.architecture -cne 'x86_64' -or $metadata.executable -cne 'bridge-codex-hosted.exe' -or
+        $metadata.sha256 -cne (Get-Sha256Hex $image) -or $metadata.size -ne (Get-Item -LiteralPath $image).Length) {
+        throw 'The Hosted component does not match its current versioned manifest.'
+    }
+    $bytes = [IO.File]::ReadAllBytes($image)
+    if ($bytes.Length -lt 88 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5A4D) {
+        throw 'The Hosted component is not a Windows executable.'
+    }
+    $header = [BitConverter]::ToUInt32($bytes, 0x3C)
+    if ($header -lt 64 -or $header -gt ($bytes.Length - 6) -or
+        [BitConverter]::ToUInt32($bytes, $header) -ne 0x00004550 -or
+        [BitConverter]::ToUInt16($bytes, $header + 4) -ne 0x8664) {
+        throw 'The Hosted component is not a Windows x64 executable.'
+    }
+}
+
+function Get-PayloadDirectories([object[]]$Files) {
+    @(foreach ($file in $Files) {
+        $parts = ([string]$file.path).Split('/')
+        $current = ''
+        for ($index = 0; $index -lt ($parts.Length - 1); $index++) {
+            $current = if ([string]::IsNullOrEmpty($current)) { $parts[$index] } else { "$current/$($parts[$index])" }
+            $current
+        }
+    }) | Sort-Object -Unique -CaseSensitive
+}
+
 function Read-PreviewManifest([string]$Path) {
     Assert-NoReparseTree $Path
     $manifestPath = Join-Path $Path 'preview-manifest.json'
@@ -236,7 +272,7 @@ function Read-PreviewManifest([string]$Path) {
         $helperVersion = [string]$manifest.version
         $productVersion = [string]$manifest.version
         $versionPattern = '^\d+\.\d+\.\d+$'
-    } elseif ($manifest.formatVersion -eq 6) {
+    } elseif ($manifest.formatVersion -in @(6, 7)) {
         Assert-ExactProperties $manifest @('formatVersion', 'product', 'version', 'identifier', 'helperVersion', 'platform', 'architecture', 'executable', 'sha256', 'files') 'Windows preview manifest'
         $helperVersion = [string]$manifest.helperVersion
         $productVersion = [string]$manifest.version
@@ -253,7 +289,7 @@ function Read-PreviewManifest([string]$Path) {
         $manifest.platform -cne 'windows' -or $manifest.architecture -cne 'x64' -or
         $manifest.executable -cne 'Codex Mobile Bridge.exe' -or
         $productVersion -cnotmatch $versionPattern -or $helperVersion -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$' -or
-        $manifest.files.Count -ne 6 -or
+        $manifest.files.Count -ne $(if ($manifest.formatVersion -eq 7) { 8 } else { 6 }) -or
         [string]$manifest.sha256 -cnotmatch '^[0-9a-f]{64}$') {
         throw 'Unsupported Windows preview manifest.'
     }
@@ -265,15 +301,22 @@ function Read-PreviewManifest([string]$Path) {
         'resources/remote/bridge-remote-linux-x64/bridge-remote',
         'resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json'
     )
+    if ($manifest.formatVersion -eq 7) {
+        $expectedNames += @(
+            'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe',
+            'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json'
+        )
+    }
     $manifestNames = @($manifest.files | ForEach-Object { [string]$_.path } | Sort-Object)
     $sortedExpectedNames = @($expectedNames | Sort-Object -CaseSensitive)
     if ([string]::Join("`n", $manifestNames) -cne [string]::Join("`n", $sortedExpectedNames)) {
         throw 'The preview manifest contains an unexpected file list.'
     }
     Assert-ExactFileSet $Path @($expectedNames + 'preview-manifest.json')
-    Assert-ExactDirectorySet $Path @('resources', 'resources/remote', 'resources/remote/bridge-remote-linux-x64')
+    Assert-ExactDirectorySet $Path @(Get-PayloadDirectories @($manifest.files))
     Assert-FileManifest $Path @($manifest.files)
     Assert-RemoteHelperMetadata $Path $helperVersion
+    if ($manifest.formatVersion -eq 7) { Assert-HostedComponentMetadata $Path $helperVersion }
     $executable = Join-Path $Path $manifest.executable
     $bytes = [IO.File]::ReadAllBytes($executable)
     if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5A4D) {
@@ -547,6 +590,9 @@ function Test-PreviewTree([string]$Path, [object]$Transaction) {
         } catch {
             return $false
         }
+    }
+    if (@($Transaction.previewFiles | Where-Object { $_.path -clike 'resources/codex/*' }).Count -gt 0) {
+        try { Assert-HostedComponentMetadata $Path ([string]$Transaction.helperVersion) } catch { return $false }
     }
     return $true
 }
@@ -846,7 +892,7 @@ if ($Action -eq 'Install') {
         }
         Assert-FileManifest $stage @($manifest.files)
         Assert-ExactFileSet $stage @($manifest.files | ForEach-Object { [string]$_.path })
-        Assert-ExactDirectorySet $stage @('resources', 'resources/remote', 'resources/remote/bridge-remote-linux-x64')
+        Assert-ExactDirectorySet $stage @(Get-PayloadDirectories @($manifest.files))
         Complete-InstallTransaction $recordData $recordPath
     } finally {
         if ((Test-Path -LiteralPath $stage) -and

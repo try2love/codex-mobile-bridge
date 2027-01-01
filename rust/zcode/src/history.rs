@@ -154,6 +154,15 @@ pub struct SavedMessageRow {
     pub activity_input_length: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_output_offset: Option<usize>,
+    #[serde(skip)]
+    pub recorded_edit: Option<SavedEdit>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SavedEdit {
+    pub path: String,
+    pub before: String,
+    pub after: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -690,6 +699,7 @@ impl SavedHistorySnapshot {
                         attachments,
                         activity_input_length: None,
                         activity_output_offset: None,
+                        recorded_edit: None,
                     });
                 }
             } else {
@@ -710,6 +720,7 @@ impl SavedHistorySnapshot {
                     attachments,
                     activity_input_length: None,
                     activity_output_offset: None,
+                    recorded_edit: None,
                 });
             }
         }
@@ -1097,6 +1108,33 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
+fn saved_edit(state: &Value) -> Option<SavedEdit> {
+    let meta = &state["metadata"];
+    let edit = &meta["filediff"];
+    if state["status"] != "completed"
+        || [state, meta, edit].iter().any(|record| {
+            !record["error"].is_null()
+                || record["truncated"] == true
+                || record["isError"] == true
+                || record["success"] == false
+        })
+    {
+        return None;
+    }
+    let path = edit["file"].as_str()?;
+    if state["input"]
+        .get("filePath")
+        .is_some_and(|target| target != path)
+    {
+        return None;
+    }
+    Some(SavedEdit {
+        path: path.to_owned(),
+        before: edit["before"].as_str()?.to_owned(),
+        after: edit["after"].as_str()?.to_owned(),
+    })
+}
+
 fn build_process_part(part: &TranscriptPartRow, turn_id: Option<&str>) -> SavedMessageRow {
     let part_type = part
         .data
@@ -1146,6 +1184,7 @@ fn build_process_part(part: &TranscriptPartRow, turn_id: Option<&str>) -> SavedM
             attachments: None,
             activity_input_length: Some(input_chars),
             activity_output_offset: Some(output_offset),
+            recorded_edit: state.and_then(saved_edit),
         }
     } else {
         let text = part
@@ -1171,6 +1210,7 @@ fn build_process_part(part: &TranscriptPartRow, turn_id: Option<&str>) -> SavedM
             attachments: None,
             activity_input_length: None,
             activity_output_offset: None,
+            recorded_edit: None,
         }
     }
 }

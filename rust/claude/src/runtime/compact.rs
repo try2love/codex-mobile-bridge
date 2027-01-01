@@ -10,19 +10,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub(super) fn supported(initialization: &Value) -> bool {
-    let Some(commands) = initialization["commands"].as_array() else {
-        return false;
-    };
-    let mut matches = commands.iter().filter(|item| {
-        item.as_str()
-            .or_else(|| item["name"].as_str())
-            .is_some_and(|name| name.trim().eq_ignore_ascii_case("compact"))
-    });
-    matches.next().is_some_and(|command| {
-        command["name"] == "compact"
-            && command["builtin"] == true
-            && command["hostLineRunsOwn"] == true
-    }) && matches.next().is_none()
+    crate::skills::builtin_compact(&initialization["commands"])
+        .is_some_and(|command| command["hostLineRunsOwn"] == true)
 }
 
 impl ClaudeCliRuntime {

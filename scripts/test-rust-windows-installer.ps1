@@ -1,4 +1,7 @@
-param([string]$HistoryDirectory)
+param(
+    [string]$HistoryDirectory,
+    [ValidateSet('2.2.2', '2.2.3')][string]$HistoryVersion = '2.2.2'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -171,7 +174,7 @@ if ($HistoryDirectory) {
     # Only create an isolated registration. A published Setup would otherwise
     # use the original product GUID and the current user's real updater cache.
     $history = Join-Path $stage 'history'
-    & node (Join-Path $PSScriptRoot 'verify-rust-windows-history.cjs') $HistoryDirectory $history
+    & node (Join-Path $PSScriptRoot 'verify-rust-windows-history.cjs') $HistoryDirectory $history $HistoryVersion
     if ($LASTEXITCODE) { throw 'Published Windows baseline verification failed.' }
     $original = Join-Path $history 'payload'
     $program = Join-Path $original 'Codex Mobile Bridge.exe'
@@ -182,7 +185,7 @@ if ($HistoryDirectory) {
     $profile = Join-Path $history 'profile.json'
     [IO.File]::WriteAllText($log, 'original log')
     [IO.File]::WriteAllText($profile, 'separate profile')
-    $legacyName = 'Codex Mobile Bridge 2.2.2'
+    $legacyName = "Codex Mobile Bridge $HistoryVersion"
     $command = '"' + $oldUninstaller + '" /currentuser'
     $null = New-Item -Path $registered
     $null = New-Item -Path $uninstall
@@ -190,8 +193,16 @@ if ($HistoryDirectory) {
         Set-ItemProperty -LiteralPath $registered -Name InstallLocation -Value $original
         Set-ItemProperty -LiteralPath $uninstall -Name UninstallString -Value $command
         Set-ItemProperty -LiteralPath $uninstall -Name DisplayName -Value $legacyName
-        Set-ItemProperty -LiteralPath $uninstall -Name DisplayVersion -Value '2.2.2'
+        Set-ItemProperty -LiteralPath $uninstall -Name DisplayVersion -Value $HistoryVersion
         Invoke-Fixture $setup '/S --bridge-upgrade' 33
+        $otherVersion = if ($HistoryVersion -ceq '2.2.2') { '2.2.3' } else { '2.2.2' }
+        Set-ItemProperty -LiteralPath $uninstall -Name DisplayVersion -Value $otherVersion
+        Invoke-Fixture $setup '/S --bridge-migrate' 33
+        if ((Get-FileHash -LiteralPath $program).Hash -cne $originalHash -or
+            (Get-Item -LiteralPath $uninstall).GetValue('BridgeRustInstallV1')) {
+            throw 'A mismatched published version changed the original installation.'
+        }
+        Set-ItemProperty -LiteralPath $uninstall -Name DisplayVersion -Value $HistoryVersion
         $extra = Join-Path $original 'additional.txt'
         [IO.File]::WriteAllText($extra, 'keep')
         Invoke-Fixture $setup '/S --bridge-migrate' 33
@@ -205,7 +216,7 @@ if ($HistoryDirectory) {
         $migrated = $updated.BridgeRustInstallV1 | ConvertFrom-Json
         if ($updated.DisplayName -cne "Codex Mobile Bridge $($manifest.version)" -or
             $updated.DisplayVersion -cne $manifest.version -or $updated.UninstallString -cne $command -or
-            $migrated.backups.Count -ne 1 -or $migrated.backups[0].build.version -cne '2.2.2' -or
+            $migrated.backups.Count -ne 1 -or $migrated.backups[0].build.version -cne $HistoryVersion -or
             (Get-FileHash -LiteralPath $program).Hash -ine $manifest.sha256) {
             throw 'The published package migration did not reach the expected Rust installation.'
         }
@@ -230,7 +241,7 @@ if ($HistoryDirectory) {
         Assert-FixtureDirectory $history
         Assert-FixtureDirectory $original
         Set-ItemProperty -LiteralPath $uninstall -Name DisplayName -Value $legacyName
-        Set-ItemProperty -LiteralPath $uninstall -Name DisplayVersion -Value '2.2.2'
+        Set-ItemProperty -LiteralPath $uninstall -Name DisplayVersion -Value $HistoryVersion
         Set-ItemProperty -LiteralPath $uninstall -Name BridgeRustInstallV1 -Value ($interrupted | ConvertTo-Json -Depth 8 -Compress)
         [IO.Directory]::Move($original, $newDirectory)
         Invoke-Fixture $setup '/S --bridge-recover' 0 300000
@@ -247,14 +258,14 @@ if ($HistoryDirectory) {
         [IO.File]::WriteAllText($oldLog, 'original log')
         Invoke-Fixture $setup '/S --bridge-rollback' 0 300000
         $restored = Get-ItemProperty -LiteralPath $uninstall
-        if ($restored.DisplayName -cne $legacyName -or $restored.DisplayVersion -cne '2.2.2' -or
+        if ($restored.DisplayName -cne $legacyName -or $restored.DisplayVersion -cne $HistoryVersion -or
             $restored.UninstallString -cne $command -or (Get-Item -LiteralPath $uninstall).GetValue('BridgeRustInstallV1') -or
             (Get-FileHash -LiteralPath $program).Hash -cne $originalHash -or
             (Get-FileHash -LiteralPath $oldUninstaller).Hash -cne $uninstallerHash -or
             [IO.File]::ReadAllText($log) -cne 'original log' -or [IO.File]::ReadAllText($profile) -cne 'separate profile') {
             throw 'Published installation or registration was not restored.'
         }
-        Write-Output 'Published 2.2.2 files, isolated registration, migration, changed backup rejection and rollback passed.'
+        Write-Output "Published $HistoryVersion files, isolated registration, migration, changed backup rejection and rollback passed."
     } finally {
         if ((Get-ItemProperty -LiteralPath $registered).InstallLocation -ceq $original -and
             (Get-ItemProperty -LiteralPath $uninstall).UninstallString -ceq $command) {

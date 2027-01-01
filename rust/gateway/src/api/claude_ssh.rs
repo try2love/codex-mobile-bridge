@@ -1,5 +1,5 @@
 //! The web client names a registry entry, never an SSH alias, directory or command.
-use super::{Gateway, codex_enabled, error};
+use super::{Gateway, codex_enabled, error, pins};
 use axum::{http::StatusCode, response::Response};
 use bridge_codex::ManagedSshHost;
 use bridge_domain::claude::{ClaudePage, ClaudeRead, ClaudeSession};
@@ -62,6 +62,10 @@ fn unavailable() -> Response {
 }
 
 impl Target {
+    pub(super) fn display_scope(&self) -> String {
+        pins::scope(pins::Provider::Claude, ("ssh", &self.scope))
+    }
+
     pub(super) async fn for_session(service: &Gateway, id: &str) -> Option<Self> {
         let (scope, _) = id.strip_prefix("claude:remote-")?.split_once('-')?;
         targets(service)
@@ -122,11 +126,12 @@ pub(super) async fn list(service: &Gateway, host_id: &str) -> Result<Value, Resp
     let ClaudePage::List(page) = target.read(service, ClaudeRead::List {}).await? else {
         return Err(unavailable());
     };
-    let rows: Vec<_> = page
+    let mut rows: Vec<_> = page
         .sessions
         .iter()
         .map(|row| target.session(row))
         .collect();
+    pins::decorate(service, target.display_scope(), &mut rows).await?;
     Ok(
         json!({"hostId":host_id,"sessions":rows,"connected":page.connected,"readOnly":true,
         "complete":page.complete,"hasMore":page.has_more}),
@@ -153,7 +158,13 @@ pub(super) async fn detail(
     else {
         return Err(unavailable());
     };
-    let row = target.session(&session);
+    let mut row = target.session(&session);
+    pins::decorate(
+        service,
+        target.display_scope(),
+        std::slice::from_mut(&mut row),
+    )
+    .await?;
     Ok(
         json!({"session":row,"capabilities":row["capabilities"],"connected":true,"readOnly":true,
         "messages":messages,"turns":turns,"history":history,"notice":""}),

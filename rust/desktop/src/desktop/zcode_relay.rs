@@ -6,16 +6,16 @@ use tokio::sync::{Mutex, MutexGuard};
 
 pub(super) struct Connection {
     pub(super) reader: MonitoredRelay,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     login: bridge_storage::ZcodeLoginWriteGuard,
 }
 
 impl Connection {
     fn bound(&self, console: &Console) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if self
             .login
-            .verify_current(&console.directory.root().join("zcode-official-auth.dpapi"))
+            .verify_current(&bridge_storage::zcode_login_path(console.directory.root()))
             .is_err()
         {
             return false;
@@ -82,7 +82,7 @@ impl Console {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub(super) async fn monitor_zcode_relay(
         &self,
         relay: bridge_zcode::VerifiedAgentRelay,

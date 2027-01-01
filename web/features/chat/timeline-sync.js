@@ -209,6 +209,18 @@ class ChatTimelineSync {
   async mergeRecent(page,source){
     const write=this.writeRevision;
     const index=page.index||[],recent=this.recent||[];
+    const generation=page.meta?.historyGeneration,previous=this.value?.meta?.historyGeneration;
+    // A Codex revert replaces the tail, possibly outside the page. Ordinary
+    // appends change sourceVersion but keep the same history generation.
+    if(generation&&previous&&generation!==previous){
+      this.clearRevision++;
+      this.previewBodies.clear();
+      this.clearWindow();
+      this.deferred=null;this.value=null;
+      this.accept(page,{reset:true});
+      this.recent=index;this.recentRange=page.range;
+      return;
+    }
     const overlaps=(left,right)=>left.some(row=>right.some(other=>other.key===row.key));
     let joined=false,openProcesses;
     if(this.host.cached&&(index.length||!(page.session||page.meta)?.loadingHistory)){
@@ -253,7 +265,8 @@ class ChatTimelineSync {
       if(this.watching()&&!window.BridgePageLifecycle?.cancelled(error))this.host.syncNotice?.();
     }finally{this.reconciling=false;}
   }
-  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses}={}){
+  accept(page,{cached=false,history=false,range=false,joined=false,openProcesses,reset=false}={}){
+    if(history&&page.meta?.historyGeneration&&this.value?.meta?.historyGeneration!==page.meta.historyGeneration)return;
     const pending=!cached&&!history&&page.index?.length===0&&(page.session||page.meta)?.loadingHistory;
     if(cached&&!history){
       const current=this.value?.session||this.value?.meta;
@@ -322,7 +335,7 @@ class ChatTimelineSync {
     if(!pending&&!range&&!joined&&(history||!this.before||!overlap)){
       this.before=page.before;this.hasMore=!!page.hasMore;
     }
-    this.paint({cached:cached||!!pending&&!!this.host.cached,history});
+    this.paint({cached:cached||!!pending&&!!this.host.cached,history,reset});
     if(!history)window.BridgeReadDiagnostics?.record(cached?'preview':pending?'pending':page.index?.length?'render':'empty');
     this.host.readFeedback?.contentChanged();
     if(pending)this.host.readFeedback?.pending?.();

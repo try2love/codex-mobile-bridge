@@ -192,11 +192,18 @@ fn ssh_console_rechecks_confirmation_and_never_reports_success_without_hello() -
     let temp = tempfile::tempdir()?;
     let codex = temp.path().join("codex");
     fs::create_dir(&codex)?;
+    let db = rusqlite::Connection::open(codex.join(".codex-global-state.sqlite"))?;
+    db.execute_batch(
+        "CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key))",
+    )?;
     let register = |alias: &str| {
-        let hosts = serde_json::json!({"codex-managed-remote-connections":[
+        let hosts = serde_json::json!([
             {"hostId":"host-1","alias":alias,"displayName":"Demo\u{202e}host"}
-        ]});
-        fs::write(codex.join(".codex-global-state.json"), hosts.to_string())
+        ]);
+        db.execute(
+            "INSERT OR REPLACE INTO settings VALUES('global', 'codex-managed-remote-connections', ?1)",
+            [hosts.to_string()],
+        )
     };
     register("fake-host")?;
     let data = temp.path().join("data");
@@ -323,6 +330,15 @@ fn interactive_setup_returns_to_invalid_field_then_stops_only_after_confirmation
         wait_for(&mut child, &mut output, &chunks, "网关运行中")?;
         let (_, _, url) = read_service_status(&profile_root)?;
         wait_for_listener(&url, true)?;
+        type_bytes(&mut stdin, b"c")?;
+        wait_for(&mut child, &mut output, &chunks, "云账号网页访问")?;
+        type_bytes(&mut stdin, b"a")?;
+        wait_for(&mut child, &mut output, &chunks, "账号服务")?;
+        type_bytes(&mut stdin, b"https://example.invalid\rtest\rqrsnc")?;
+        wait_for(&mut child, &mut output, &chunks, "•••••")?;
+        ensure!(!plain_text(&output).contains("qrsnc"));
+        type_bytes(&mut stdin, b"\x1b\x1b")?;
+        ensure!(!profile_root.join("cloud-web.json").exists());
         type_bytes(&mut stdin, b"S")?;
         wait_for(
             &mut child,

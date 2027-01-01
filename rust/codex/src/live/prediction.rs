@@ -98,8 +98,13 @@ impl LiveCodexThread {
         self.sample_account().await
     }
 
-    pub async fn prediction_account(&self) -> Result<String> {
-        Ok(self.prediction_identity().await?.scope)
+    pub async fn joined_account(&self) -> Result<String> {
+        ensure!(
+            matches!(self.owner.thread.source, Source::Cli | Source::Ide),
+            CHANGED
+        );
+        self.owner().await?;
+        Ok(self.sample_account().await?.scope)
     }
 
     // A busy turn has no prediction, but still owns its unsent draft.

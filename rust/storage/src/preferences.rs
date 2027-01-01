@@ -120,6 +120,11 @@ struct Language {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientApplications {
+    // Absent entries inherit the legacy registration. An empty path explicitly
+    // selects automatic discovery, even if a legacy registration still exists.
+    pub codex: Option<PathBuf>,
+    pub claude: Option<PathBuf>,
+    pub deepseek: Option<PathBuf>,
     pub zcode: Option<PathBuf>,
     pub antigravity_app: Option<PathBuf>,
     pub antigravity_ide: Option<PathBuf>,
@@ -249,17 +254,45 @@ impl Directory {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(rename_all = "kebab-case")]
-enum DisplayKey {
-    Appearance,
-    ComposerPreferences,
+// The original list controls persist one choice per field and client. Never
+// persist search terms, conversation identifiers or arbitrary profile names.
+fn valid_list_preference(key: &str, fields: &Map<String, Value>) -> bool {
+    let Some((field, client)) = key.split_once(':') else {
+        return false;
+    };
+    let Some(choice) = fields.get("value").and_then(Value::as_str) else {
+        return false;
+    };
+    if fields.len() != 1 {
+        return false;
+    }
+    let family = match client.split_once(':') {
+        None => client,
+        Some((family @ ("codex" | "claude" | "deepseek"), id))
+            if id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+        {
+            family
+        }
+        _ => return false,
+    };
+    match (field, family) {
+        ("list-mode", "codex" | "claude" | "deepseek" | "antigravity" | "zcode") => {
+            matches!(choice, "recent" | "project")
+        }
+        ("list-source", "codex") => matches!(choice, "all" | "desktop" | "cli" | "ide" | "wsl"),
+        ("list-source", "claude") => matches!(choice, "all" | "code" | "cowork" | "cli"),
+        ("list-source", "antigravity") => matches!(choice, "all" | "app" | "cli" | "ide"),
+        _ => false,
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DisplayChange {
-    key: DisplayKey,
+    key: String,
     value: Map<String, Value>,
     #[serde(default)]
     if_absent: bool,
@@ -269,7 +302,7 @@ pub struct DisplayChange {
 #[serde(deny_unknown_fields)]
 pub struct DisplaySnapshot {
     pub revision: u64,
-    values: BTreeMap<DisplayKey, Map<String, Value>>,
+    values: BTreeMap<String, Map<String, Value>>,
 }
 
 fn check_depth(value: &Value, depth: usize) -> Result<()> {
@@ -289,8 +322,13 @@ impl DisplaySnapshot {
     fn encode(&self) -> Result<Vec<u8>> {
         ensure!(self.revision <= MAX_REVISION, "显示设置版本无效");
         // The values map is depth zero. Each named preferences object is depth one.
-        for item in self.values.values().flat_map(|fields| fields.values()) {
-            check_depth(item, 2)?;
+        for (key, fields) in &self.values {
+            if !matches!(key.as_str(), "appearance" | "composer-preferences") {
+                ensure!(valid_list_preference(key, fields), "会话列表设置无效");
+            }
+            for item in fields.values() {
+                check_depth(item, 2)?;
+            }
         }
         let mut raw = serde_json::to_vec_pretty(self)?;
         raw.push(b'\n');
@@ -440,6 +478,62 @@ mod tests {
         assert_eq!(DisplayPreferences::open(&directory)?.snapshot().revision, 0);
         fs::write(directory.root().join(DESKTOP_FILE), b"{")?;
         assert_eq!(directory.desktop_theme(), DesktopTheme::System);
+        Ok(())
+    }
+
+    #[test]
+    fn list_preferences_validate_client_scope_on_import_and_reload() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = Directory::open(temp.path().join("profile"))?;
+        let mut store = DisplayPreferences::open(&dir)?;
+        let profile = format!("claude:{}", "ab".repeat(16));
+        for (key, value) in [
+            ("list-source:codex", "wsl"),
+            ("list-source:claude", "cli"),
+            (&format!("list-source:{profile}"), "cowork"),
+            (&format!("list-mode:{profile}"), "project"),
+            ("list-source:antigravity", "ide"),
+            ("list-mode:deepseek", "recent"),
+            ("list-mode:zcode", "project"),
+        ] {
+            let change = serde_json::from_value(json!({"key":key,"value":{"value":value}}))?;
+            assert!(store.update(change).unwrap());
+        }
+        let saved = fs::read(&store.path)?;
+        let mut store = DisplayPreferences::open(&dir)?;
+        assert_eq!(store.snapshot().encode()?, saved);
+        for (key, value) in [
+            ("list-source:claude", json!({"value":"desktop"})),
+            ("list-source:deepseek", json!({"value":"all"})),
+            ("list-mode:codex:../", json!({"value":"project"})),
+            (
+                "list-mode:codex:0123456789ABCDEF0123456789ABCDEF",
+                json!({"value":"project"}),
+            ),
+            (
+                "list-source:antigravity:0123456789abcdef0123456789abcdef",
+                json!({"value":"app"}),
+            ),
+            ("list-mode:claude", json!({"value":"all"})),
+            ("list-mode:zcode", json!({"value":[]})),
+            (
+                "list-mode:zcode",
+                json!({"value":"recent","query":"private"}),
+            ),
+        ] {
+            let change = serde_json::from_value(json!({"key":key,"value":value,"ifAbsent":true}))?;
+            assert!(matches!(
+                store.update(change),
+                Err(DisplayWriteError::Invalid(_))
+            ));
+        }
+        assert_eq!(store.snapshot().encode()?, saved);
+        assert_eq!(fs::read(&store.path)?, saved);
+        fs::write(
+            &store.path,
+            br#"{"revision":1,"values":{"list-source:codex":{"value":"cowork"}}}"#,
+        )?;
+        assert!(DisplayPreferences::open(&dir).is_err());
         Ok(())
     }
 

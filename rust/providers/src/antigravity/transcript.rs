@@ -1,5 +1,6 @@
 use super::{Page, Session, checked_bytes, local_path, present, timestamp};
 use anyhow::{Context, Result, ensure};
+use bridge_domain::recorded_edit::{EditEvidence, RecordedEdit};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -218,10 +219,48 @@ pub(super) fn image(
     Ok((image.path, image.mime))
 }
 
+fn applied_edit(call: &Value, name: &str) -> Option<RecordedEdit> {
+    let args = &call["args"];
+    if call["status"] != "DONE"
+        || call
+            .get("error_message")
+            .is_some_and(|m| !m.is_null() && m != "")
+        || !args.is_object()
+        || [call, args].iter().any(|row| {
+            !row["error"].is_null()
+                || row["truncated"] == true
+                || row["success"] == false
+                || row["isError"] == true
+                || row["is_error"] == true
+        })
+    {
+        return None;
+    }
+    let (path, old, new) = match name {
+        "edit_file" if args.get("TargetFile").is_none() => ("Path", "Target", "Replacement"),
+        "replace_file_content" if args.get("Path").is_none() => {
+            ("TargetFile", "TargetContent", "ReplacementContent")
+        }
+        "write_file" if args.get("TargetFile").is_none() => ("Path", "OldContent", "Content"),
+        "write_to_file" if args.get("Path").is_none() => {
+            ("TargetFile", "OldContent", "CodeContent")
+        }
+        _ => return None,
+    };
+    let whole = old == "OldContent";
+    let before = if whole && args["IsNewFile"] == true {
+        ""
+    } else {
+        args[old].as_str()?
+    };
+    RecordedEdit::replacement(args[path].as_str()?, before, args[new].as_str()?, whole)
+}
+
 fn messages(
     session: &Session,
     steps: Vec<(u64, Step)>,
     sources: &mut HashMap<String, ImageSource>,
+    edits: &mut HashMap<String, EditEvidence>,
 ) -> Result<Vec<Value>> {
     let mut turn = steps.first().map_or(0, |(i, _)| *i);
     let mut result: Vec<Value> = vec![];
@@ -267,6 +306,15 @@ fn messages(
                     tool["toolName"] = json!(name);
                     tool["activityInputLength"] = json!(name.chars().count());
                     tool["activityOutputOffset"] = tool["activityInputLength"].clone();
+                    if step.truncated_fields.as_ref().is_none_or(Vec::is_empty)
+                        && !matches!(step.status.as_deref(), Some("ERROR" | "FAILED"))
+                        && let Some(applied) = applied_edit(call, name)
+                    {
+                        edits.insert(
+                            format!("step-{i}-tool-{n}"),
+                            EditEvidence::Applied(vec![applied]),
+                        );
+                    }
                     pending.push_back(result.len());
                     result.push(tool);
                     ensure!(result.len() <= 50_000, "Antigravity 工具步骤超过限制");
@@ -327,7 +375,12 @@ fn messages(
 
 pub(super) fn task_entries(session: &Session) -> Result<(Vec<Value>, bool)> {
     let transcript = read(session)?;
-    let rows = messages(session, transcript.steps, &mut HashMap::new())?;
+    let rows = messages(
+        session,
+        transcript.steps,
+        &mut HashMap::new(),
+        &mut HashMap::new(),
+    )?;
     let mut entries = Vec::new();
     let mut remaining = 64 * 1024;
     let mut truncated = false;
@@ -360,7 +413,8 @@ pub(super) fn page(session: Session, before: Option<&str>, limit: usize) -> Resu
         .find(|(_, step)| step.kind.as_deref() == Some("USER_INPUT"))
         .and_then(|(_, step)| step.step_index);
     let mut sources = HashMap::new();
-    let mut messages = messages(&session, steps, &mut sources)?;
+    let mut edits = HashMap::new();
+    let mut messages = messages(&session, steps, &mut sources, &mut edits)?;
     if let Some(cursor) = before {
         let (epoch, offset) = cursor.split_once('.').context("历史游标无效")?;
         let end = offset.parse::<usize>()?;
@@ -386,6 +440,7 @@ pub(super) fn page(session: Session, before: Option<&str>, limit: usize) -> Resu
         session: session.summary,
         messages,
         images,
+        edits,
         revision,
         before,
         completion,

@@ -37,7 +37,7 @@ test('helper send only targets an already-loaded owner and never replays unknown
   const transport = read('rust/transport/src/target.rs');
   const helper = read('rust/remote/src/main.rs');
   const receipts = read('rust/remote/src/write_receipts.rs');
-  assert.match(protocol, /const VERSION: u16 = 13/);
+  assert.match(protocol, /const VERSION: u16 = 16/);
   assert.match(protocol, /Send\s*\{\s*thread: Uuid,\s*request: Uuid,\s*text: String/);
   assert.match(transport, /text\.len\(\) <= 30 \* 1024/);
   assert.match(transport, /character\.is_control\(\) && !matches!\(character, '\\n' \| '\\t'\)/);

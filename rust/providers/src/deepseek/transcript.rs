@@ -1,5 +1,6 @@
 use super::{INVALID, ImageSource};
 use anyhow::{Result, ensure};
+use bridge_domain::recorded_edit::{EditEvidence, RecordedEdit, valid_path};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -9,6 +10,7 @@ struct Turn {
     started: Option<Value>,
     ended: Option<Value>,
     last_answer: Option<usize>,
+    completed_answer: Option<(usize, u64)>,
 }
 
 fn clock(event: &Value) -> Option<Value> {
@@ -27,10 +29,91 @@ fn ending(reason: &Value) -> Option<&'static str> {
     }
 }
 
+fn intact(record: &Value) -> bool {
+    record.is_object()
+        && record["error"].is_null()
+        && record.get("success").is_none_or(|v| v == true)
+        && ["truncated", "isError", "is_error", "cut_for_size"]
+            .iter()
+            .all(|field| record.get(field).is_none_or(|v| v == false))
+}
+
+fn edit_evidence(kind: &str, data: &Value) -> Option<EditEvidence> {
+    let call_id = |value: &Value| {
+        value
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .map(str::to_owned)
+    };
+    if kind == "tool/call" {
+        let name = data["name"].as_str()?;
+        if !matches!(
+            name,
+            "edit" | "write" | "apply_patch" | "str_replace_editor"
+        ) || !intact(data)
+        {
+            return None;
+        }
+        let path = if matches!(name, "edit" | "write") {
+            let args: Value = serde_json::from_str(data["arguments"].as_str()?).ok()?;
+            Some(
+                args["file_path"]
+                    .as_str()
+                    .filter(|s| valid_path(s))?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        return Some(EditEvidence::Call {
+            id: call_id(&data["callId"])?,
+            path,
+        });
+    }
+    let message = &data["message"];
+    let source = &message["source"];
+    let meta = &data["meta"];
+    if kind != "tool/result"
+        || source["kind"] != "tool"
+        || message["isError"] != false
+        || ![data, message, meta].into_iter().all(intact)
+    {
+        return None;
+    }
+    let diffs = meta["diffs"].as_array()?;
+    if diffs.is_empty() || diffs.len() > 128 {
+        return None;
+    }
+    let edits = diffs
+        .iter()
+        .filter_map(|diff| {
+            if !intact(diff) || diff.get("status").is_some_and(|s| s != "completed") {
+                return None;
+            }
+            let old = match diff.get("oldText")? {
+                Value::Null => "",
+                value => value.as_str()?,
+            };
+            RecordedEdit::replacement(
+                diff["path"].as_str()?,
+                old,
+                diff["newText"].as_str()?,
+                false,
+            )
+        })
+        .collect();
+    Some(EditEvidence::Result {
+        id: call_id(&source["callId"])?,
+        edits,
+    })
+}
+
 pub(super) fn messages(
+    edits: &mut HashMap<String, EditEvidence>,
     records: &[Value],
     endpoint: uuid::Uuid,
     mut image: impl FnMut(ImageSource) -> String,
+    fork_point: impl Fn(u64) -> Result<Option<String>>,
 ) -> Result<Vec<Value>> {
     let mut turns = HashMap::<String, Turn>::new();
     let mut result = Vec::new();
@@ -57,10 +140,13 @@ pub(super) fn messages(
             "turn/start" if explicit.is_some() => {
                 turn.status = Some("inProgress");
                 turn.started = clock(event);
+                turn.last_answer = None;
+                turn.completed_answer = None;
             }
             "turn/end" if explicit.is_some() => {
                 turn.status = ending(&data["reason"]);
                 turn.ended = clock(event);
+                turn.completed_answer = turn.last_answer.map(|answer| (answer, seq));
                 current = None;
             }
             "user/message" | "assistant/message" => {
@@ -73,7 +159,18 @@ pub(super) fn messages(
                     &mut image,
                 )?;
             }
-            "tool/call" | "tool/result" | "todo/write" => result.push(activity(seq, kind, data)),
+            "tool/call" | "tool/result" | "todo/write" => {
+                if let Some(edit) = edit_evidence(kind, data) {
+                    edits.insert(seq.to_string(), edit);
+                    // Keep the proposed arguments and the full receipt out of the activity text.
+                    result.push(
+                        json!({"id":seq.to_string(),"role":"activity","kind":"fileChange",
+                        "title":"编辑文件","text":"","attachments":[]}),
+                    );
+                } else {
+                    result.push(activity(seq, kind, data));
+                }
+            }
             _ => continue,
         }
         for (offset, row) in result[first..].iter_mut().enumerate() {
@@ -91,13 +188,16 @@ pub(super) fn messages(
         if let Some(status) = turn.status {
             row["turnStatus"] = json!(status);
             if row["role"] == "assistant" {
-                row["phase"] = json!(
-                    if status == "completed" && turn.last_answer == Some(index) {
-                        "final_answer"
-                    } else {
-                        "commentary"
+                row["phase"] = json!("commentary");
+                if status == "completed"
+                    && let Some((answer, seq)) = turn.completed_answer
+                    && answer == index
+                {
+                    row["phase"] = json!("final_answer");
+                    if let Some(point) = fork_point(seq)? {
+                        row["forkMessageId"] = json!(point);
                     }
-                );
+                }
             }
         }
         if let Some(time) = &turn.started {

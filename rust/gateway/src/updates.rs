@@ -1,4 +1,4 @@
-use crate::{auth::RequestClient, server::Gateway};
+use crate::{api::pins::Provider, auth::RequestClient, server::Gateway};
 use axum::{
     Json,
     extract::{
@@ -23,6 +23,8 @@ use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 use tokio::time::{Instant, timeout};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+mod harness;
 
 const PROTOCOL: &str = "bridge.updates.v1";
 
@@ -74,11 +76,19 @@ enum Key {
     List,
     Activity(Arc<[Uuid]>),
     Session(Uuid),
-    Terminal { thread: Uuid, id: Uuid, pty: bool },
+    Terminal {
+        host: String,
+        thread: Uuid,
+        id: Uuid,
+        pty: bool,
+    },
     ClaudeList,
     ClaudeSession(Uuid),
-    DeepseekList,
-    DeepseekSession(String),
+    DeepseekList(Uuid),
+    DeepseekSession {
+        generation: Uuid,
+        id: String,
+    },
     ZcodeList,
     ZcodeSession(String),
     AntigravityList,
@@ -106,12 +116,18 @@ impl Subscription {
                 } if crate::workspace::local_access(service)
                     && provider == "codex"
                     && entry.is_empty()
-                    && host == "local"
+                    && (host == "local"
+                        || cfg!(target_os = "linux")
+                            && !host.is_empty()
+                            && host.len() <= 256
+                            && !host.starts_with("wsl:")
+                            && !host.chars().any(char::is_control))
                     && !id.is_nil()
                     && !terminal.is_nil()
                     && matches!(mode.as_str(), "command" | "pty") =>
                 {
                     Some(Key::Terminal {
+                        host,
                         thread: id,
                         id: terminal,
                         pty: mode == "pty",
@@ -141,12 +157,8 @@ impl Subscription {
                 {
                     Some(Key::AntigravityList)
                 }
-                Spec::List { provider, entry }
-                    if provider == "deepseek"
-                        && entry.is_empty()
-                        && service.deepseek.current().is_some() =>
-                {
-                    Some(Key::DeepseekList)
+                Spec::List { provider, entry } if provider == "deepseek" && entry.is_empty() => {
+                    Some(Key::DeepseekList(service.deepseek.current()?.generation))
                 }
                 Spec::List { provider, entry } if provider == "claude" && entry.is_empty() => {
                     Some(Key::ClaudeList)
@@ -175,11 +187,11 @@ impl Subscription {
                         .filter(|id| !id.is_nil())
                         .map(Key::Session),
                     "claude" => service.claude.session_uuid(&id).map(Key::ClaudeSession),
-                    "deepseek"
-                        if service.deepseek.current().is_some()
-                            && crate::api::deepseek::valid_id(&id) =>
-                    {
-                        Some(Key::DeepseekSession(id))
+                    "deepseek" if crate::api::deepseek::valid_id(&id) => {
+                        Some(Key::DeepseekSession {
+                            generation: service.deepseek.current()?.generation,
+                            id,
+                        })
                     }
                     "antigravity"
                         if service.antigravity.current().is_some()
@@ -205,8 +217,10 @@ type Versions = HashMap<Key, Option<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Invalidation {
+    List(Provider),
     Session(Uuid),
     Claude { id: Uuid, login: String },
+    Deepseek { generation: Uuid, id: String },
 }
 
 pub struct Updates {
@@ -214,6 +228,7 @@ pub struct Updates {
     watched: Mutex<HashMap<Uuid, Vec<Key>>>,
     versions: watch::Sender<Arc<Versions>>,
     live_invalidations: broadcast::Sender<Invalidation>,
+    harness: harness::Listeners,
 }
 
 impl Updates {
@@ -236,6 +251,7 @@ impl Updates {
             watched: Mutex::default(),
             versions: watch::channel(Arc::new(initial)).0,
             live_invalidations,
+            harness: harness::Listeners::default(),
         });
         let weak = Arc::downgrade(&hub);
         tokio::spawn(shutdown.run_until_cancelled_owned(async move {
@@ -360,17 +376,7 @@ impl Updates {
                         }
                     }
                 }
-                let watched: Vec<_> = keys
-                    .iter()
-                    .filter(|key| matches!(key, Key::DeepseekList | Key::DeepseekSession(_)))
-                    .collect();
-                if !watched.is_empty() {
-                    // One read of the top-level summaries covers all watchers.
-                    let stamp = deepseek.revision().await;
-                    for key in watched {
-                        values.insert(key.clone(), stamp);
-                    }
-                }
+                harness::reconcile(&deepseek, &keys, &mut values).await;
                 if !values.is_empty() {
                     hub.versions.send_if_modified(|current| {
                         // Settings may have changed while revisions() was pending.
@@ -401,6 +407,10 @@ impl Updates {
         self.versions.send_modify(|versions| {
             Arc::make_mut(versions).insert(Key::DisplayPreferences, Some(revision));
         });
+    }
+
+    pub(crate) fn list_changed(&self, provider: Provider) {
+        let _ = self.live_invalidations.send(Invalidation::List(provider));
     }
 
     pub fn invalidate_session(&self, thread_id: Uuid) {
@@ -443,6 +453,10 @@ fn subscribe(service: Arc<Gateway>, headers: HeaderMap, keys: Vec<Key>) -> mpsc:
             .clone()
             .run_until_cancelled_owned(async move {
                 let _guard = guard;
+                let _listeners: Vec<_> = keys.iter().filter_map(|key| match key {
+                    Key::DeepseekSession { generation, id } => hub.watch_deepseek(&service.deepseek, *generation, id),
+                    _ => None,
+                }).collect();
                 // Terminal stamps are private to this login, never part of the
                 // shared version map even if another user picked the same UUID.
                 let mut terminal_stamps = Versions::new();
@@ -453,9 +467,15 @@ fn subscribe(service: Arc<Gateway>, headers: HeaderMap, keys: Vec<Key>) -> mpsc:
                     let mut changed = Vec::new();
                     let mut unavailable = Vec::new();
                     for (index, key) in keys.iter().enumerate() {
-                        if let Key::Terminal { thread, id, pty } = key {
+                        if let Key::Terminal { host, thread, id, pty } = key {
                             let stamp = if crate::workspace::local_access(&service) {
-                                service.terminals.revision(&login, *thread, *id, *pty).await
+                                if host=="local" {service.terminals.revision(&login, *thread, *id, *pty).await}
+                                else {
+                                    #[cfg(target_os="linux")]
+                                    { service.terminals.remote.revision(&crate::terminals::remote::Key{owner:login.clone(),host:host.clone(),thread:*thread,id:*id}, *pty).await }
+                                    #[cfg(not(target_os="linux"))]
+                                    { None }
+                                }
                             } else { None };
                             if terminal_stamps.insert(key.clone(), stamp) != Some(stamp) {
                                 if stamp.is_some() { changed.push(index) } else { unavailable.push(index) }
@@ -494,15 +514,24 @@ fn subscribe(service: Arc<Gateway>, headers: HeaderMap, keys: Vec<Key>) -> mpsc:
                         result=versions.changed()=>if result.is_err(){break;},
                         result=live_invalidations.recv()=>{
                             let indices = match result {
+                                Ok(Invalidation::List(provider)) => keys.iter().enumerate().filter_map(|(index, key)| {
+                                    (key.list_provider() == Some(provider)).then_some(index)
+                                }).collect(),
                                 Ok(Invalidation::Session(thread_id)) => invalidation_indices(&keys, Some(thread_id)),
                                 Ok(Invalidation::Claude { id, login: owner }) if service.local_management && login == owner => {
                                     keys.iter().enumerate().filter_map(|(index, key)| (*key == Key::ClaudeSession(id)).then_some(index)).collect()
                                 }
                                 Ok(Invalidation::Claude { .. }) => continue,
+                                Ok(Invalidation::Deepseek { generation, id }) => {
+                                    if !service.deepseek.active(generation) { continue; }
+                                    let target = Key::DeepseekSession { generation, id };
+                                    keys.iter().enumerate().filter_map(|(index, key)| (*key == target).then_some(index)).collect()
+                                }
                                 Err(broadcast::error::RecvError::Lagged(_)) => invalidation_indices(&keys, None),
                                 Err(broadcast::error::RecvError::Closed) => break,
                             };
                             if !indices.is_empty() {
+                                if service.auth.session_owner(&headers).as_deref() != Some(login.as_str()) { break; }
                                 let frame = json!({"changed":indices,"unavailable":[]});
                                 if !matches!(
                                     timeout(Duration::from_secs(5), send.send(frame.to_string())).await,
@@ -522,12 +551,27 @@ fn subscribe(service: Arc<Gateway>, headers: HeaderMap, keys: Vec<Key>) -> mpsc:
     receive
 }
 
+impl Key {
+    fn list_provider(&self) -> Option<Provider> {
+        match self {
+            Self::List => Some(Provider::Codex),
+            Self::ClaudeList => Some(Provider::Claude),
+            Self::DeepseekList(_) => Some(Provider::Deepseek),
+            Self::ZcodeList => Some(Provider::Zcode),
+            Self::AntigravityList => Some(Provider::Antigravity),
+            _ => None,
+        }
+    }
+}
+
 fn invalidation_indices(keys: &[Key], thread_id: Option<Uuid>) -> Vec<usize> {
     keys.iter()
         .enumerate()
         .filter_map(|(index, key)| match key {
+            _ if thread_id.is_none() && key.list_provider().is_some() => Some(index),
             Key::Session(id) if thread_id.is_none_or(|expected| *id == expected) => Some(index),
             Key::ClaudeSession(_) if thread_id.is_none() => Some(index),
+            Key::DeepseekSession { .. } if thread_id.is_none() => Some(index),
             Key::AntigravitySession(id)
                 if thread_id.is_none_or(|expected| expected.to_string() == *id) =>
             {
@@ -729,7 +773,7 @@ mod tests {
         ];
         assert_eq!(invalidation_indices(&keys, Some(id)), vec![1]);
         assert_eq!(invalidation_indices(&keys, Some(other)), vec![2]);
-        assert_eq!(invalidation_indices(&keys, None), vec![1, 2]);
+        assert_eq!(invalidation_indices(&keys, None), vec![0, 1, 2]);
     }
 
     #[test]
@@ -748,11 +792,11 @@ mod tests {
     }
 
     #[test]
-    fn lagged_live_invalidation_resynchronizes_only_subscribed_sessions() {
+    fn lagged_live_invalidation_resynchronizes_subscribed_lists_and_sessions() {
         let first = Uuid::new_v4();
         let keys = [Key::Clients, Key::List, Key::Session(first)];
 
-        assert_eq!(invalidation_indices(&keys, None), vec![2]);
+        assert_eq!(invalidation_indices(&keys, None), vec![1, 2]);
     }
 
     #[tokio::test]
@@ -763,6 +807,7 @@ mod tests {
             watched: Mutex::default(),
             versions: watch::channel(Arc::default()).0,
             live_invalidations,
+            harness: harness::Listeners::default(),
         };
         let mut incoming = updates.live_invalidations.subscribe();
         let thread_id = Uuid::new_v4();

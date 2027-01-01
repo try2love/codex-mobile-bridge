@@ -12,6 +12,8 @@ CC Switch 与 Magpie 会管理 Codex 的有效提供商、模型目录和路由�
 
 ## Decision
 
+按当前 Codex 原生 `model/list` 响应区分目录行标识 `id` 和执行者使用的 `model`。原版选择器用后者提交。两者缺一、缺少显示名、描述、隐藏和默认标记、默认推理强度或可选强度列表、混入旧 `visibility` 字段时拒绝整页。读取自定义供应商的 HTTP 模型列表另有格式，不能把其中的单个 ID 当成原生行的两个标识。
+
 会话模型目录通过已认证的 `GET /api/sessions/{id}/catalog?kind=models` 读取；当前 HTTP Gateway 服务入口为 Linux `bridge-cli`，Tauri 桌面不承载该 route。下述 Windows Gateway SSH 路由记录的是早期桌面内嵌 Gateway 预览能力，不表示当前 Tauri 可访问。历史路由中，本机 Gateway 将本机 thread ID 交给 `ModelCatalogReader`；Windows Gateway 的已登记 SSH 路由另经版本化 Rust helper 将受管远端 thread ID 交给目标 `Codex` reader。读取器从目标 Codex 索引取得该线程 cwd 和原 provider，连接指定 home 下现有 app-server socket，并在结束后关闭私有代理；它不启动或恢复线程。SSH HostId 映射、当前版本 4 typed stdio 协议和严格只读边界见[SSH 只读 Gateway 路由](2026-12-17-rust-ssh-readonly-gateway.md)。
 
 模型读取先用该 cwd 请求 `config/read`（`includeLayers:false`），合并实际选中的 profile，再确认当前 provider 与线程索引身份相符。随后仅调用原生 `model/list`，每页请求 100 项、最多读取 10 页、排除隐藏项；分页游标重复、响应结构错误、活动配置无效或 provider 身份变化均失败关闭。有效 Unicode 模型 ID 和路由组 ID 保持原样，隐藏、重复、非法 ID 不进入公开目录。Magpie 来源根据当前生效 provider、目录路径或活动 endpoint 识别，不依据未启用的 provider 表项。
@@ -32,6 +34,8 @@ CC Switch 与 Magpie 会管理 Codex 的有效提供商、模型目录和路由�
 直接解析 `config.toml` 可避免 app-server 往返，但无法代表原生运行时对 profile 与 cwd 的有效配置合并，而且不同平台和用户配置边界会分叉，因此不采用。目录失败后改查普通 HTTP API 可能选择错误凭据或路由，且会把原生目录错误伪装成另一个来源，因此不采用。为目录查询启动或恢复会话可以覆盖更多离线场景，但会违反被动读取边界，因此不采用。
 
 ## Testing
+
+使用 Codex 0.180.0 导出的 v2 模型响应核对必填字段，并对照隔离原生进程返回的 12 个模型。合成用例分别改变行标识和执行值，核对隐藏项、旧字段、缺失字段及分页失败。
 
 `bridge-codex` 合成请求测试覆盖 CC Switch 风格的活动 profile/catalog 路由、活动/非活动 Magpie、endpoint 优先级、Unicode 与路由组 ID、隐藏/重复/非法模型、多页游标、错误响应和无 fallback。Gateway API 测试使用 fake `ModelCatalogReader` 检查响应字段、本机 host allowlist、kind 限制、认证和失败关闭。2026-12-17 通过 WSL/Linux x64 重跑目录测试 11 项、Gateway 目录测试 3 项、Codex 模型设置测试 3 项和 Gateway 模型设置测试 2 项，全部通过。
 

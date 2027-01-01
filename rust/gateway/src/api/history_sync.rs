@@ -1,7 +1,9 @@
 //! Read-only history negotiation for the existing Web and mobile workbench.
+mod body;
 mod files;
 mod projection;
 mod query;
+mod reviews;
 mod source;
 
 use super::{Gateway, Options, Shared, TransferOwner, error, remote_library};
@@ -323,6 +325,14 @@ async fn read(
         };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
         let mut invalidations = service.updates.subscribe_session_invalidations();
+        let _harness = match &source {
+            Source::Deepseek { id, generation, .. } if wait_ms > 0 && query.condition.is_some() => {
+                service
+                    .updates
+                    .watch_deepseek(&service.deepseek, *generation, id)
+            }
+            _ => None,
+        };
         loop {
             if !authorized() {
                 return error(StatusCode::UNAUTHORIZED, "请登录");
@@ -343,6 +353,8 @@ async fn read(
                     while let Ok(event) = invalidations.recv().await {
                         match (&source, event) {
                             (Source::Codex { id, remote: None, .. }, Invalidation::Session(thread)) if *id == thread => break,
+                            (Source::Deepseek { id, generation, .. }, Invalidation::Deepseek { id: changed, generation: owner })
+                                if *generation == owner && *id == changed => break,
                             (Source::Claude { id, remote: None, .. }, Invalidation::Claude { id: native, login })
                                 if service.local_management && login == owner && service.claude.session_uuid(id) == Some(native) => break,
                             _ => continue,
@@ -396,6 +408,16 @@ async fn synchronize(
         if scan.epoch.is_empty() {
             scan.latest_meta = batch.meta;
         }
+        // An older-page scan may discard the head before reaching its anchor.
+        if scan.latest_meta.get("latestUserTurnId").is_none()
+            && let Some(input) = batch
+                .rows
+                .iter()
+                .rev()
+                .find(|row| row.fork.is_some() && row.data["role"] == "user")
+        {
+            scan.latest_meta["latestUserTurnId"] = input.data["turnId"].clone();
+        }
         scan.epoch = batch.epoch;
         scan.before = batch.before;
         batch.rows.append(&mut scan.rows);
@@ -430,16 +452,47 @@ async fn synchronize(
             file,
         } = &query.mode
         {
+            if let Some(review) = view.reviews.get(key) {
+                let index = file.ok_or_else(invalid)?;
+                let version = version.as_deref().ok_or_else(invalid)?;
+                if version != review.version() {
+                    return Err(changed());
+                }
+                let mut meta = scan.latest_meta.clone();
+                source.decorate(service, &scan.epoch, &mut meta).await?;
+                if meta["activeTurnId"].as_str() == Some(&review.turn) {
+                    return Err(changed());
+                }
+                if query.file_context {
+                    return review.context(index, *offset);
+                }
+                return review
+                    .body(service, &source, index, *offset, query.condition.as_deref())
+                    .await;
+            }
+            if query.file_context {
+                return Err(changed());
+            }
             let Some(row) = scan.rows.iter().find(|row| row.key() == key) else {
                 return Err(changed());
             };
+            if query.blocks.is_some() && version.as_deref() != Some(row.version()) {
+                return Err(changed());
+            }
             let offset = if version.as_deref() == Some(row.version()) {
                 *offset
             } else {
                 0
             };
             let mut body = source
-                .body(service, row, offset, *file, query.condition.as_deref())
+                .body(
+                    service,
+                    row,
+                    offset,
+                    *file,
+                    query.condition.as_deref(),
+                    query.blocks,
+                )
                 .await?;
             files::attach(
                 service,
@@ -449,10 +502,14 @@ async fn synchronize(
                 &mut body,
             )
             .await;
+            body::pack(&mut body, &query.reuse);
             return Ok(body);
         }
         let mut meta = scan.latest_meta;
-        source.decorate(service, &scan.epoch, &mut meta).await;
+        source.decorate(service, &scan.epoch, &mut meta).await?;
+        if meta["access"]["canEditMessages"] == true {
+            view.enable_message_actions();
+        }
         let active = meta["activeTurnId"].as_str();
         let mut page = view.page(&query, more, !more && !scan.discarded, active)?;
         files::attach(service, &source, &meta, &scan.rows, &mut page).await;
@@ -465,4 +522,50 @@ async fn synchronize(
         return Ok(page);
     }
     Ok(service.history_scans.save(binding, query, scan))
+}
+
+pub(super) async fn fork_point(
+    service: &Gateway,
+    owner: &bridge_domain::ThreadProvenance,
+    key: &str,
+    version: &str,
+) -> Result<bridge_codex::live::fork::ForkPoint, Response> {
+    let source = Source::Codex {
+        id: owner.thread_id,
+        remote: None,
+        login: String::new(),
+    };
+    let mut before = None;
+    let mut epoch = None;
+    // Resolve the same opaque key the workbench received. Never accept a turn,
+    // item, or file position chosen independently by the browser.
+    for _ in 0..MAX_WINDOW_ROWS.div_ceil(100) {
+        let batch = source.load(service, before, 100).await?;
+        if batch.reset
+            || epoch.get_or_insert(batch.epoch.clone()) != &batch.epoch
+            || batch.meta["model_provider"] != owner.provider
+            || batch.meta["access"]["source"] != json!(owner.source)
+        {
+            return Err(changed());
+        }
+        if let Some(row) = batch.rows.into_iter().find(|row| row.key() == key) {
+            let cwd = std::path::PathBuf::from(batch.meta["cwd"].as_str().ok_or_else(changed)?);
+            let canonical = tokio::task::spawn_blocking(move || cwd.canonicalize())
+                .await
+                .map_err(|_| changed())?
+                .map_err(|_| changed())?;
+            if canonical != std::path::Path::new(owner.cwd.as_str()) {
+                return Err(changed());
+            }
+            return row
+                .fork
+                .filter(|_| row.data["version"] == version)
+                .ok_or_else(changed);
+        }
+        before = batch.before;
+        if before.is_none() {
+            break;
+        }
+    }
+    Err(changed())
 }

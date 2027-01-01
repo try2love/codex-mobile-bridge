@@ -20,7 +20,11 @@ Status: implemented
 
 原版客户端页通过原生选择器取得导出目录、扫描目录或绑定文件。Rust 只接受本次选择或扫描产生的候选，预览票据绑定目标实例、插件版本和登记修订。私有登记只保存已核验的身份。恢复时重新读取同实例的回环连接并复核目录及文件，页面只接收账号和模型的只读投影。绑定变化后清除先前面板的读取代次，再按新清单打开。第三方应用的退出与原生配置写入由原客户端控制，默认路径的[原生 API 应用](2026-12-25-rust-tauri-harness-native-api.md)与手动绑定互斥。
 
+原版插件页可在未连接时显示已绑定安装的版本、兼容性和重新加载状态。观察只读取私有登记与包清单，不能构造可用连接、返回认证内容或授权写入。包清单、实际加载插件与认证端点必须核对同一实例和当前 Bridge 协议修订。导出目录也必须能规范化并与目标档案核对；状态核验失败不保留上一实例的可用标记。
+
 Windows 临时目录可能使用 8.3 短名，插件写入规范长名。仅比较路径文本会漏掉同一档案，放宽到文件名相同又会混入其他实例。路径核验同时检查目录句柄对应的物理对象、父子关系和实例身份。Windows 与 Debian 的 `exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_restart` 从导出包启动 Node 夹具，覆盖扫描、绑定、重开、只读模型请求、凭据变化与解绑。真实第三方客户端另行验收。
+
+空档案也要提供 `sessionController.list` 和 `modelController.catalog`。无会话时列表返回空的 `items`。夹具与真实插件共用该启动契约，避免把空档案误判为接口缺失。只读绑定夹具无需注册发送、取消或恢复能力。
 
 ## Linux CLI 的 Rust 历史读取
 
@@ -44,11 +48,19 @@ Rust 使用认证后的 identity 动作核对端点、实例与插件修订。�
 
 ## 显式继续与原生控制
 
+停止针对当前回合。插件从同一执行者的 `ctx.agents.turnBoundaryOf(agent.session)` 读取 `openTurnStartSeq`。Rust 将它与列表、详情和可见的回合边界核对，纳入控制修订与停止回执。网关只向已授权的插件发送 `expectedTurnStartSeq`。插件在同一同步调用栈复核原生边界后调用 `sessionController.cancel`，只有原生明确接受才返回该序号。确认断开再归档也在请求工作区停止前核对边界，空闲目标须明确为 `null`。[官方回合投影](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/core/agent/src/projection.ts)
+
+仅凭网关末次读取能减少插件工作，但原生取消只接收会话 ID，两次进程调度之间可能已经换到下一回合。原生投影还允许核验起点已滚出四条消息窗口的长任务。投影不可用时收起停止，回执缺项时保留未知结果，不能重发。
+
 权限面板只向已经继续、空闲且可以发送的原执行者开放。访问修订绑定当前预设、可选项、模型、会话和端点。完全访问或免审批须额外确认。插件在同一会话调用 permissionPresets.setPreset，回读原生权限、账号、模型和回合后才更新绑定。通过重建会话切换权限会改变执行者和上下文，因而拒绝。旧权限下的草稿和建议不能自动进入新权限范围。
 
 当前登录的同一份绑定还约束[压缩和后台任务](2026-11-01-native-context-and-background-controls.md)、[原生标题](2026-11-04-native-session-renames.md)与[技能选择](2026-11-12-shared-composer-commands.md)。读取任务或技能前复核原执行者。两次读取之间插件重载、重新授权、账号或项目变化时丢弃结果。读取超时后，后台工作仍占用原名额直到实际退出。
 
-插件修订 13 的 `standaloneSuggestions` 能力和 `suggestionSeq` 共同证明[独立输入建议](2026-12-28-composer-suggestion-settings.md)可用。继续会话只授权本次登录访问该入口，读取、订阅、聚焦输入框和恢复都不会触发采样。每次生成需要单独点击。端点、清单与私有登记须符合[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)。
+原版菜单的[确认归档与恢复](2026-10-27-confirmed-disconnect-archive.md)提交详情页的 `controlRevision`。归档与模型、权限选择互斥，派发前撤销所有登录对该会话的绑定。即使回执丢失，旧页面也无法继续发送。恢复只修改已归档会话的成员关系，不能沿用已撤销的授权。
+
+插件修订 15 的 `standaloneSuggestions` 能力和 `suggestionSeq` 共同证明[独立输入建议](2026-12-28-composer-suggestion-settings.md)可用。继续会话只授权本次登录访问该入口，读取、订阅、聚焦输入框和恢复都不会触发采样。每次生成需要单独点击。端点、清单与私有登记须符合[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)。
+
+插件卸载时先调用 `server.close` 停止监听，再用 `closeAllConnections` 关闭在途连接，等关闭完成后只移除本代端点。先断开连接会让后来接入的请求延迟宿主退出。[Node.js 的关闭顺序](https://nodejs.org/docs/latest-v24.x/api/http.html#servercloseallconnections)与独立仓库的在途目录读取测试共同约束该行为。Windows 输入建议回归分别核验采样次数、原生操作记录和宿主退出。此前一次超时发生在最后的退出等待，日志没有记录当时的连接，无法确定那次超时的唯一原因。
 
 已登录的回环管理页按会话点击“继续”后，网关才将本次登录、档案启用代次、会话、原生执行者和账号来源绑定。已有执行者只需建立本地绑定。读取列表、历史和推送都不能恢复会话。最多保留 64 份绑定，每份有效一小时。原版工作台按插件能力开放发送、项目内引用、图片、停止、一次性审批和结构化提问。上传按绑定隔离，发送时复核项目目录和附件归属。停用先等在途写入结束，再撤销绑定。
 

@@ -2,6 +2,7 @@
 //! and one native conversation into observation and explicitly scoped writes.
 pub(in crate::api) mod attachments;
 mod follow_up;
+pub(in crate::api) mod side_chat;
 mod writes;
 use super::{Failure, Gateway, Shared, disabled, error, unavailable, valid_id};
 use anyhow::{Context, Result, ensure};
@@ -13,7 +14,7 @@ use axum::{
 };
 use bridge_domain::AntigravityModel;
 use bridge_providers::antigravity::{
-    Commands, CompletionProbe, NativeSession, Observation, PreparedMessage, WorkMode,
+    Commands, CompletionProbe, NativeSession, Observation, PreparedMessage, SideChat, WorkMode,
     needs_commands,
 };
 pub(in crate::api) use follow_up::{access_options, queue_action, set_access};
@@ -35,6 +36,7 @@ struct Binding {
     session: String,
     account: String,
     native: NativeSession,
+    sides: Mutex<Vec<SideChat>>,
     completion: tokio::sync::Mutex<Option<CachedCompletion>>,
     project: Option<bridge_platform::LocalDirectoryIdentity>,
     created: Instant,
@@ -86,16 +88,21 @@ impl Controls {
     }
 }
 
-async fn discover(
+pub(super) async fn discover(
     service: &Gateway,
     generation: Uuid,
+    login: &str,
     session: &str,
 ) -> Result<NativeSession, Failure> {
+    let side = service
+        .antigravity_controls
+        .side(generation, login, session);
     let session = session.to_owned();
     service
         .antigravity
         .read(generation, move |store| {
             store
+                .with_side_chat(side)
                 .native_session(&session, None)
                 .map_err(|_| Failure::NativeUnavailable)
         })
@@ -141,7 +148,7 @@ impl Binding {
     }
 
     async fn verify(&self, service: &Gateway) -> Result<()> {
-        let native = discover(service, self.generation, &self.session)
+        let native = discover(service, self.generation, &self.login, &self.session)
             .await
             .map_err(|_| anyhow::anyhow!("服务不可用"))?;
         ensure!(self.native == native && self.current(service));
@@ -154,6 +161,7 @@ impl Binding {
         self.verify(service).await?;
         let state = self.native.observe().await?;
         self.verify(service).await?;
+        *self.sides.lock().unwrap() = state.side_chats.clone().unwrap_or_default();
         Ok(state)
     }
 
@@ -195,12 +203,15 @@ impl Binding {
 
     async fn idle(self: &Arc<Self>, service: &Gateway) -> bool {
         let binding = self.clone();
+        let side = service
+            .antigravity_controls
+            .side(self.generation, &self.login, &self.session);
         service
             .antigravity
             .read(self.generation, move |store| {
                 binding
                     .native
-                    .verify_idle(&store)
+                    .verify_idle(&store.with_side_chat(side))
                     .map_err(|_| Failure::NativeUnavailable)
             })
             .await
@@ -287,7 +298,7 @@ pub(in crate::api) async fn decorate(
     }
     let controls = &service.antigravity_controls;
     let Some(binding) = controls.find(generation, login, session) else {
-        if let Ok(native) = discover(service, generation, session).await
+        if let Ok(native) = discover(service, generation, login, session).await
             && native.controllable()
         {
             meta["connected"] = json!(true);
@@ -317,6 +328,10 @@ pub(in crate::api) async fn decorate(
     meta["capabilities"]["manualModels"] = json!(false);
     meta["capabilities"]["manualEffort"] = json!(false);
     meta["access"]["canConfigure"] = json!(true);
+    if state.side_chats.is_some() && binding.project.is_some() && project == binding.project {
+        meta["capabilities"]["sideChat"] = json!(true);
+        meta["sideChatTarget"] = json!(state.side_chat_target(&binding.model_revision(&selection)));
+    }
     if let Some(selection) = &selection {
         meta["model"] = json!(selection.model);
         meta["effort"] = json!(selection.effort);
@@ -418,7 +433,7 @@ pub(in crate::api) async fn resume(
             Ok(value) => value,
             Err(response) => return response,
         };
-    let native = match discover(&service, generation, &input.session_id).await {
+    let native = match discover(&service, generation, &login, &input.session_id).await {
         Ok(native) if native.controllable() => native,
         Ok(_) => return disabled(),
         Err(reason) => return unavailable(reason),
@@ -434,11 +449,12 @@ pub(in crate::api) async fn resume(
         session: input.session_id,
         account,
         native,
+        sides: Default::default(),
         completion: Default::default(),
         created: Instant::now(),
     };
     let same = || async {
-        discover(&service, generation, &binding.session)
+        discover(&service, generation, &binding.login, &binding.session)
             .await
             .is_ok_and(|owner| owner == binding.native)
     };

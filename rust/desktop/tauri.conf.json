@@ -20,7 +20,14 @@
         "local": false,
         "remote": { "urls": ["https://zcode.z.ai/remote/v4*"] },
         "permissions": ["allow-zcode-login-complete"],
-        "platforms": ["windows"]
+        "platforms": ["macOS"]
+      }, {
+        "identifier": "zcode-login-origin",
+        "windows": ["zcode-login"],
+        "local": false,
+        "remote": { "urls": ["https://zcode.z.ai/"] },
+        "permissions": ["allow-zcode-login-complete"],
+        "platforms": ["windows", "linux"]
       }]
     }
   },

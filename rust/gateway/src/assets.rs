@@ -220,7 +220,7 @@ impl StaticCatalog {
         self.entries.get(path).map(|entry| entry.digest.as_str())
     }
 
-    #[cfg(test)]
+    #[cfg(any(target_os = "linux", test))]
     pub fn contains_public_asset(&self, path: &str) -> bool {
         path != "/" && self.entries.contains_key(path)
     }
@@ -578,7 +578,10 @@ fn encode_query_pairs(pairs: &[(String, String)]) -> String {
         .join("&")
 }
 
-fn rewrite_html_bytes(source: &[u8], mut rewrite: impl FnMut(&[u8]) -> Vec<u8>) -> Vec<u8> {
+pub(crate) fn rewrite_html_bytes(
+    source: &[u8],
+    mut rewrite: impl FnMut(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     const ATTRS: &[&[u8]] = &[
         b"data-bridge-src",
         b"data-bridge-href",
@@ -693,7 +696,10 @@ fn rewrite_manifest_bytes(source: &[u8], mut rewrite: impl FnMut(&[u8]) -> Vec<u
     out
 }
 
-fn rewrite_css_bytes(source: &[u8], mut rewrite: impl FnMut(&[u8]) -> Vec<u8>) -> Vec<u8> {
+pub(crate) fn rewrite_css_bytes(
+    source: &[u8],
+    mut rewrite: impl FnMut(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let mut out = Vec::with_capacity(source.len() + 4096);
     let mut i = 0;
     while i < source.len() {

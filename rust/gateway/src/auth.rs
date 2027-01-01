@@ -28,7 +28,14 @@ const MAX_FAILURE_ADDRESSES: usize = 256;
 
 pub(crate) enum LoginProof<'a> {
     VerifiedPassword,
-    Pair { token: &'a str, origin: &'a str },
+    #[cfg(any(target_os = "linux", test))]
+    CloudWeb {
+        expires: u64,
+    },
+    Pair {
+        token: &'a str,
+        origin: &'a str,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,8 +153,15 @@ struct Book {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct AutoBlock {
+    #[serde(default)]
+    id: Uuid,
     blocked_at: u64,
     attempts: u32,
+}
+pub(crate) struct BlockNotice {
+    pub id: Uuid,
+    pub ip: IpAddr,
+    pub attempts: u32,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +195,7 @@ where
                     .insert(
                         legacy.ip,
                         AutoBlock {
+                            id: Uuid::nil(),
                             blocked_at: legacy.blocked_at,
                             attempts: legacy.attempts,
                         },
@@ -349,6 +364,14 @@ impl Auth {
             state.book.auto_blocks.clear();
             changed = true;
         }
+        let mut block_ids = std::collections::HashSet::new();
+        for block in state.book.auto_blocks.values_mut() {
+            if block.id.is_nil() {
+                block.id = Uuid::new_v4();
+                changed = true;
+            }
+            anyhow::ensure!(block_ids.insert(block.id), "自动封禁事件标识重复");
+        }
         state.policy = state
             .policy
             .clone()
@@ -413,6 +436,10 @@ impl Auth {
 
     fn persist(&self, book: &Book) -> anyhow::Result<()> {
         if let Some(store) = &self.store {
+            let mut saved = book.clone();
+            saved
+                .sessions
+                .retain(|_, session| session.source != "cloud-web");
             let state = PersistedAuthState {
                 version: 1,
                 identity_digest: self.identity_digest.clone(),
@@ -422,7 +449,7 @@ impl Auth {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("认证规则锁已损坏"))?
                     .clone(),
-                book: book.clone(),
+                book: saved,
             };
             store.save(&serde_json::to_vec(&state)?)?;
         }
@@ -443,6 +470,20 @@ impl Auth {
     pub fn permitted(&self, address: IpAddr) -> bool {
         let book = self.book.lock().unwrap();
         self.permitted_locked(&book, address)
+    }
+    /// The book lock is held until a mutation is persisted or rolled back.
+    /// Project only committed block events, never session or pairing secrets.
+    pub(crate) fn notification_blocks(&self) -> Result<Vec<BlockNotice>, String> {
+        let book = self.book.lock().map_err(|_| "自动封禁状态暂不可用")?;
+        Ok(book
+            .auto_blocks
+            .iter()
+            .map(|(ip, block)| BlockNotice {
+                id: block.id,
+                ip: *ip,
+                attempts: block.attempts,
+            })
+            .collect())
     }
 
     fn permitted_locked(&self, book: &Book, address: IpAddr) -> bool {
@@ -491,6 +532,7 @@ impl Auth {
                 book.auto_blocks.insert(
                     address,
                     AutoBlock {
+                        id: Uuid::new_v4(),
                         blocked_at: unix_seconds(),
                         attempts: attempt_count as u32,
                     },
@@ -654,6 +696,23 @@ impl Auth {
         } else {
             unix_seconds().saturating_add(u64::from(hours) * 3600)
         };
+        let (source, expires_at) = match proof {
+            #[cfg(any(target_os = "linux", test))]
+            LoginProof::CloudWeb { expires } => {
+                if device_key.is_some() || !address.is_loopback() || expires <= unix_seconds() {
+                    return Err(LoginFailure::Denied);
+                }
+                (
+                    "cloud-web",
+                    if expires_at == 0 {
+                        expires
+                    } else {
+                        expires.min(expires_at)
+                    },
+                )
+            }
+            _ => ("direct", expires_at),
+        };
         next.sessions.insert(
             token_key(&token),
             Session {
@@ -663,7 +722,7 @@ impl Auth {
                 created_at: unix_seconds(),
                 last_seen: unix_seconds(),
                 name: String::new(),
-                source: "direct".into(),
+                source: source.into(),
                 trusted_device,
                 device_key,
                 routes: RouteBindingState::default(),
@@ -946,8 +1005,10 @@ impl Auth {
                 return Ok(());
             };
             let owner = owner.to_owned();
-            if book.sessions.remove(&owner).is_some() {
-                if let Err(error) = self.persist(&book) {
+            if let Some(ended) = book.sessions.remove(&owner) {
+                if ended.source != "cloud-web"
+                    && let Err(error) = self.persist(&book)
+                {
                     *book = previous;
                     return Err(error.to_string());
                 }
@@ -1291,6 +1352,32 @@ mod tests {
             migrated["book"]["autoBlocks"]["192.0.2.10"]["blockedAt"],
             123
         );
+        let first = auth.notification_blocks().map_err(anyhow::Error::msg)?[0].id;
+        assert!(!first.is_nil());
+        let reopened = Auth::open(&profile, AuthStateStore::open(&directory)?)?;
+        assert_eq!(
+            reopened.notification_blocks().map_err(anyhow::Error::msg)?[0].id,
+            first
+        );
+        // A version-1 object without event IDs is normalized once as well.
+        let mut object = migrated;
+        object["book"]["autoBlocks"]["192.0.2.10"]
+            .as_object_mut()
+            .unwrap()
+            .remove("id");
+        store.save(&serde_json::to_vec(&object)?)?;
+        let from_object = Auth::open(&profile, AuthStateStore::open(&directory)?)?;
+        let second = from_object
+            .notification_blocks()
+            .map_err(anyhow::Error::msg)?[0]
+            .id;
+        assert!(!second.is_nil());
+        assert_ne!(second, first);
+        let mut duplicate: Value = serde_json::from_slice(&store.load()?.unwrap())?;
+        duplicate["book"]["autoBlocks"]["192.0.2.11"] =
+            duplicate["book"]["autoBlocks"]["192.0.2.10"].clone();
+        store.save(&serde_json::to_vec(&duplicate)?)?;
+        assert!(Auth::open(&profile, AuthStateStore::open(&directory)?).is_err());
         Ok(())
     }
 

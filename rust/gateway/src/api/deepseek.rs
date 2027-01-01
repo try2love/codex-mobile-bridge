@@ -3,6 +3,7 @@
 mod control;
 mod creation;
 pub(crate) use control::Controls;
+pub(super) use control::projects;
 pub(super) use control::{decorate, routes, scoped_upload};
 
 use super::{
@@ -18,10 +19,11 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bridge_providers::deepseek::{
-    ImageSource, Notice, NotificationScanner, Page, Pinned, Verified,
+    ImageSource, Notice, NotificationScanner, Page, Pinned, SessionWatch, Verified,
 };
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path as FsPath, PathBuf},
     sync::Arc,
     time::Duration,
@@ -47,9 +49,7 @@ impl local_history::LocalStore for Verified {
         file.to_owned()
     }
     fn open(file: &FsPath, expected: &str) -> Result<Self> {
-        let pinned = Pinned::read(file)?;
-        ensure!(pinned.identity()? == expected, "Harness 档案已变化");
-        Self::load(&pinned)
+        Self::load_registered(file, expected)
     }
     fn configured(file: &FsPath) -> bool {
         file.file_name().is_some_and(|name| name == "binding.json") && file.is_file()
@@ -89,19 +89,40 @@ impl History {
         Self::new(file, enabled)
     }
 
-    async fn sessions(self: &Arc<Self>, generation: Uuid) -> Result<Vec<Value>, Failure> {
+    pub(super) async fn sessions(
+        self: &Arc<Self>,
+        generation: Uuid,
+    ) -> Result<Vec<Value>, Failure> {
         self.read(generation, |plugin| {
             plugin_read(plugin.sessions()).map_err(|_| Failure::Unavailable)
         })
         .await
     }
 
-    pub(crate) async fn revision(self: &Arc<Self>) -> Option<u64> {
-        let generation = self.current()?.generation;
+    pub(crate) async fn watch_session(
+        self: &Arc<Self>,
+        generation: Uuid,
+        id: String,
+    ) -> Option<SessionWatch> {
+        // Resolve the public ID under the normal directory and registration
+        // guards. The long wait must not hold one of the four history workers.
+        self.read_waiting(generation, move |plugin| {
+            plugin_read(plugin.watch_session(&id)).map_err(|_| Failure::Unavailable)
+        })
+        .await
+        .ok()
+    }
+
+    pub(crate) async fn revisions(
+        self: &Arc<Self>,
+        generation: Uuid,
+        selected: HashSet<String>,
+    ) -> Option<(u64, HashMap<String, u64>)> {
         // A burst of foreground reads must not look like a disconnected
         // plugin to all subscribed pages. Only one hub poll runs at a time.
         self.read_waiting(generation, move |plugin| {
-            plugin_read(plugin.watch_revision(generation)).map_err(|_| Failure::Unavailable)
+            plugin_read(plugin.watch_revisions(generation, &selected))
+                .map_err(|_| Failure::Unavailable)
         })
         .await
         .ok()
@@ -203,6 +224,13 @@ pub(super) async fn list(
     };
     match service.deepseek.sessions(entry.generation).await {
         Ok(mut sessions) => {
+            let scope = super::pins::scope(super::pins::Provider::Deepseek, &entry.identity);
+            if let Err(response) = super::pins::decorate(&service, scope, &mut sessions).await {
+                return response;
+            }
+            if !service.deepseek.active(entry.generation) {
+                return disabled();
+            }
             for session in &mut sessions {
                 session["access"] = access();
             }
@@ -285,6 +313,12 @@ pub(super) async fn detail(
         &mut page.session,
     )
     .await;
+    let scope = super::pins::scope(super::pins::Provider::Deepseek, &entry.identity);
+    if let Err(response) =
+        super::pins::decorate(&service, scope, std::slice::from_mut(&mut page.session)).await
+    {
+        return response;
+    }
     if !service.deepseek.active(entry.generation)
         || service.auth.session_owner(&headers) != Some(owner)
     {

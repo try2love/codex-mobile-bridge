@@ -7,8 +7,8 @@ use std::{fs, io::Write, path::Path};
 use tempfile::NamedTempFile;
 
 pub const PACKAGE: &str = "dsh-codex-mobile-bridge";
-pub const REVISION: u32 = 13;
-pub const CORE_VERSION: &str = env!("DSH_CORE_VERSION");
+pub const VERSION: &str = env!("DSH_PLUGIN_VERSION");
+pub const REVISION: u32 = 15;
 const ZIP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugin.zip"));
 const TGZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/plugin.tgz"));
 
@@ -25,7 +25,7 @@ pub fn export(directory: &Path) -> Result<Value> {
         "请选择插件包保存目录"
     );
     let directory_handle = Handle::from_path(directory)?;
-    let base = format!("{PACKAGE}-{}", env!("DSH_PLUGIN_VERSION"));
+    let base = format!("{PACKAGE}-{VERSION}");
     let zip_path = directory.join(format!("{base}.zip"));
     let tar_path = directory.join(format!("{base}.tgz"));
     for path in [&zip_path, &tar_path] {

@@ -169,12 +169,12 @@ class ChatTimeline {
     this.sync?.dispose();this.sync=null;this.syncTarget=null;this.sequence=-1;
     return this.start();
   }
-  renderSync({rows,files,before,hasMore,value,cached,history,process}){
+  renderSync({rows,files,before,hasMore,value,cached,history,process,reset}){
     const retained=new Set(rows.map(row=>row.key));
     for(const key of this.rows.keys())if(!retained.has(key)){this.rows.delete(key);this.nodes.delete(key);this.details.delete(key);}
     const meta=value?.meta||{requests:[]};
     if(process){before=this.before;hasMore=this.hasMore;}
-    this.apply({rows,files,before,hasMore,epoch:'sync',sequence:this.sequence+1,meta},this.epoch!=='sync',history||process,cached??this.cached??!value);
+    this.apply({rows,files,before,hasMore,epoch:'sync',sequence:this.sequence+1,meta},reset||this.epoch!=='sync',history||process,cached??this.cached??!value);
     if(this.turnRetained())this.syncNotice();
   }
   restore(anchor,bottom=false){

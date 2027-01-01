@@ -5,7 +5,7 @@ use std::sync::{
     mpsc,
 };
 
-const COMPLETED: &str = concat!(
+pub(super) const COMPLETED: &str = concat!(
     "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",",
     "\"object\":\"response\",\"status\":\"completed\",\"output\":[],",
     "\"usage\":{\"input_tokens\":1,\"output_tokens\":0,\"total_tokens\":1}}}\n\n"
@@ -166,29 +166,7 @@ async fn isolated_task_continuation() -> Result<()> {
         ("text/event-stream", COMPLETED)
     })
     .await?;
-    let root = tempfile::Builder::new().prefix("cmb-").tempdir()?;
-    fs::write(
-        root.path().join("config.toml"),
-        format!(
-            r#"
-cli_auth_credentials_store = "file"
-model_provider = "fixture"
-model = "gpt-5.4"
-check_for_update_on_startup = false
-[model_providers.fixture]
-name = "Local model"
-base_url = "{base}/v1"
-wire_api = "responses"
-requires_openai_auth = true
-supports_websockets = false
-"#
-        ),
-    )?;
-    fs::write(
-        root.path().join("auth.json"),
-        br#"{"auth_mode":"apikey","OPENAI_API_KEY":"test-only-continuation"}"#,
-    )?;
-    let fixture = Fixture::prepare(root)?;
+    let fixture = Fixture::loopback(&base, None)?;
     let checked = async {
         fixture.control("start")?;
         exercise(fixture.root.path(), &calls, unblock).await

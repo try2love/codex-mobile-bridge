@@ -1,10 +1,11 @@
-//! Exercise the original account page commands against a disposable native Codex daemon.
+//! Exercise the original account commands with a Hosted App and a separate CLI daemon.
 use super::*;
 use crate::verified_path::read_verified_file;
 use std::{env, fs, os::windows::process::CommandExt, process::Command};
 
 mod claude_release;
 mod continuation;
+mod questions;
 
 struct Fixture {
     root: tempfile::TempDir,
@@ -12,6 +13,36 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn loopback(base: &str, catalog: Option<Value>) -> Result<Self> {
+        let root = tempfile::Builder::new().prefix("cmb-").tempdir()?;
+        let mut config = String::new();
+        if let Some(models) = catalog {
+            let path = root.path().join("models.json");
+            fs::write(&path, serde_json::to_vec(&models)?)?;
+            config.push_str(&format!("model_catalog_json = {}\n", json!(path)));
+        }
+        config.push_str(&format!(
+            r#"
+cli_auth_credentials_store = "file"
+model_provider = "fixture"
+model = "gpt-5.4"
+check_for_update_on_startup = false
+[model_providers.fixture]
+name = "Local model"
+base_url = "{base}/v1"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = false
+"#
+        ));
+        fs::write(root.path().join("config.toml"), config)?;
+        fs::write(
+            root.path().join("auth.json"),
+            br#"{"auth_mode":"apikey","OPENAI_API_KEY":"test-only-loopback"}"#,
+        )?;
+        Self::prepare(root)
+    }
+
     fn prepare(root: tempfile::TempDir) -> Result<Self> {
         let runtime = LocalRuntime::discover(root.path())?;
         let fixture = Self {
@@ -159,10 +190,26 @@ async fn check_cli_creation(console: &Console, provider: &str) -> Result<()> {
 
 async fn check_account(root: &Path, provider: &str, expected: &[&str]) -> Result<()> {
     let console = Console::new(Directory::open(root.join("bridge"))?, root.to_owned())?;
-    // Exercise both possible first clients of the same native daemon.
+    // A running CLI with the same home must never stand in for the App.
+    ensure!(
+        console
+            .action("codexSessionCreationModels", Value::Null)
+            .await
+            .is_err()
+    );
+    ensure!(
+        console
+            .action("codexSessionCreate", json!({"id":Uuid::new_v4()}))
+            .await
+            .is_err()
+    );
     if provider == "magpie" {
         seed_cli_project(&console, root).await?;
     }
+    let mut app = hosted_codex::fixture_app(root)?
+        .env("CMB_HOSTED_CREATION_FIXTURE", "1")
+        .spawn()?;
+    hosted_codex::wait(&root.join("bridge-rust-hosted/active.json")).await?;
     let preflight = console.action("codexPreflight", Value::Null).await?;
     ensure!(
         preflight["status"] == "ready" && preflight["ownerVerified"] == true,
@@ -262,12 +309,12 @@ async fn check_account(root: &Path, provider: &str, expected: &[&str]) -> Result
         rows.len() == 3 && rows.iter().filter(|row| row["source"] == "cli").count() == 2,
         "unexpected thread count after disconnect"
     );
-    let app = rows
+    let app_row = rows
         .iter()
         .find(|row| row["id"] == created["thread"])
         .context("App thread missing after disconnect")?;
     ensure!(
-        app["source"] == "desktop" && app["model_provider"] == provider,
+        app_row["source"] == "desktop" && app_row["model_provider"] == provider,
         "saved source changed"
     );
     let history = console
@@ -279,6 +326,31 @@ async fn check_account(root: &Path, provider: &str, expected: &[&str]) -> Result
     );
     let receipt = console.action("codexSessionCreate", request).await?;
     ensure!(receipt["replayed"] == true && receipt["thread"] == created["thread"]);
+    fs::write(
+        root.join("created-thread.tmp"),
+        created["thread"].as_str().context("thread missing")?,
+    )?;
+    fs::rename(root.join("created-thread.tmp"), root.join("created-thread"))?;
+    ensure!(
+        tokio::time::timeout(Duration::from_secs(25), app.wait())
+            .await??
+            .success(),
+        "App did not confirm creation"
+    );
+    ensure!(
+        console
+            .action("codexSessionCreationModels", Value::Null)
+            .await
+            .is_err()
+    );
+    ensure!(
+        console
+            .action("codexSessionCreate", json!({"id":Uuid::new_v4()}))
+            .await
+            .is_err()
+    );
+    let cli = console.codex_creator(Source::Cli).await?;
+    cli.connection.client.close().await;
     eprintln!(
         "{provider} verified native owner, App and CLI model selection, empty threads and receipts, {} expected models, {} returned",
         expected.len(),
@@ -288,7 +360,7 @@ async fn check_account(root: &Path, provider: &str, expected: &[&str]) -> Result
 }
 
 #[tokio::test]
-#[ignore = "requires installed Windows x64 Codex and an explicit directory with both provider catalogs"]
+#[ignore = "requires CMB_TEST_CODEX, CMB_TEST_HOSTED_APP, CMB_TEST_HOSTED_ADAPTER and CMB_TEST_PROVIDER_CATALOGS"]
 async fn isolated_windows_provider_catalogs_through_account_commands() -> Result<()> {
     let catalogs = PathBuf::from(
         env::var_os("CMB_TEST_PROVIDER_CATALOGS").context("missing catalog directory")?,

@@ -1,6 +1,9 @@
+#[cfg(test)]
+use crate::zcode_login_model::{MAX_JWT_BYTES, MAX_NAME_BYTES};
+use crate::zcode_login_model::{MAX_PLAINTEXT_BYTES, decode_login, encode_login};
+pub use crate::zcode_login_model::{ZcodeLoginSecret, ZcodeLoginStatus};
 use crate::{protect_zcode_login, unprotect_zcode_login};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
@@ -13,23 +16,9 @@ use zeroize::Zeroizing;
 
 const FORMAT: &[u8; 10] = b"CMBZAUTH1\0";
 const MAX_FILE_BYTES: usize = 128 * 1024;
-const MAX_JWT_BYTES: usize = 16_384;
-const MAX_NAME_BYTES: usize = 512;
-const MAX_PLAINTEXT_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ZcodeLoginStatus {
-    pub configured: bool,
-    pub provider: Option<String>,
-    pub name: Option<String>,
-}
-
-pub struct ZcodeLoginSecret {
-    #[allow(dead_code)]
-    jwt: Zeroizing<String>,
-    provider: String,
-    name: String,
+pub fn zcode_login_path(profile: &Path) -> PathBuf {
+    profile.join("zcode-official-auth.dpapi")
 }
 
 pub struct ZcodeLoginWriteGuard {
@@ -88,45 +77,6 @@ struct TargetSnapshot {
     digest: [u8; 32],
 }
 
-impl ZcodeLoginSecret {
-    pub fn with_jwt<T>(&self, callback: impl FnOnce(&str) -> T) -> T {
-        callback(self.jwt.as_str())
-    }
-
-    pub fn provider(&self) -> &str {
-        &self.provider
-    }
-
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn status(&self) -> ZcodeLoginStatus {
-        ZcodeLoginStatus {
-            configured: true,
-            provider: Some(self.provider.clone()),
-            name: Some(self.name.clone()),
-        }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredLogin {
-    version: u8,
-    jwt: Zeroizing<String>,
-    provider: String,
-    name: String,
-}
-
-#[derive(Serialize)]
-struct StoredLoginRef<'a> {
-    version: u8,
-    jwt: &'a str,
-    provider: &'a str,
-    name: &'a str,
-}
-
 pub fn save_zcode_login(path: &Path, jwt: &str, provider: &str, name: &str) -> Result<()> {
     let guard = ZcodeLoginWriteGuard::capture(path)?;
     save_zcode_login_guarded(path, &guard, jwt, provider, name)
@@ -139,22 +89,8 @@ pub fn save_zcode_login_guarded(
     provider: &str,
     name: &str,
 ) -> Result<()> {
-    validate_jwt(jwt)?;
-    validate_provider(provider)?;
-    validate_name(name)?;
+    let plaintext = encode_login(jwt, provider, name)?;
     guard.verify_current(path)?;
-
-    let stored = StoredLoginRef {
-        version: 1,
-        jwt,
-        provider,
-        name,
-    };
-    let plaintext = Zeroizing::new(serde_json::to_vec(&stored)?);
-    ensure!(
-        plaintext.len() <= MAX_PLAINTEXT_BYTES,
-        "ZCode 登录资料超过大小限制"
-    );
     let protected = Zeroizing::new(protect_zcode_login(&plaintext)?);
     let total = FORMAT
         .len()
@@ -272,44 +208,7 @@ fn load_zcode_login(path: &Path) -> Result<ZcodeLoginSecret> {
         plaintext.len() <= MAX_PLAINTEXT_BYTES,
         "ZCode 登录资料超过大小限制"
     );
-    let mut deserializer = serde_json::Deserializer::from_slice(&plaintext);
-    let stored = StoredLogin::deserialize(&mut deserializer).context("ZCode 登录资料 JSON 无效")?;
-    deserializer.end().context("ZCode 登录资料包含额外内容")?;
-    ensure!(stored.version == 1, "ZCode 登录资料版本不受支持");
-    validate_jwt(stored.jwt.as_str())?;
-    validate_provider(&stored.provider)?;
-    validate_name(&stored.name)?;
-    Ok(ZcodeLoginSecret {
-        jwt: stored.jwt,
-        provider: stored.provider,
-        name: stored.name,
-    })
-}
-
-fn validate_jwt(value: &str) -> Result<()> {
-    ensure!(
-        !value.is_empty()
-            && value.len() <= MAX_JWT_BYTES
-            && value.bytes().all(|byte| (0x21..=0x7e).contains(&byte)),
-        "ZCode 登录 JWT 无效"
-    );
-    Ok(())
-}
-
-fn validate_provider(value: &str) -> Result<()> {
-    ensure!(
-        matches!(value, "zai" | "zai_cn" | "bigmodel"),
-        "ZCode 登录 provider 无效"
-    );
-    Ok(())
-}
-
-fn validate_name(value: &str) -> Result<()> {
-    ensure!(
-        value.len() <= MAX_NAME_BYTES && !value.chars().any(char::is_control),
-        "ZCode 登录名称无效"
-    );
-    Ok(())
+    decode_login(&plaintext)
 }
 
 fn atomic_write_private(path: &Path, guard: &ZcodeLoginWriteGuard, bytes: &[u8]) -> Result<()> {

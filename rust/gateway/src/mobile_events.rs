@@ -1,3 +1,4 @@
+use crate::api::claude_control::notices::Sources as ClaudeSources;
 use crate::{api::Shared, auth::RequestClient, notifications::NotificationPolicies};
 use axum::{
     Json,
@@ -20,6 +21,8 @@ use uuid::Uuid;
 
 const LIMIT: usize = 200;
 const MAX_AFTER: u64 = 1_000_000_000_000;
+// The Web client uses Number.MAX_SAFE_INTEGER to read a bookmark without event bodies.
+const CHECKPOINT_ONLY: u64 = 9_007_199_254_740_991;
 const PROVIDERS: [&str; 5] = ["codex", "claude", "deepseek", "zcode", "antigravity"];
 
 #[derive(Clone)]
@@ -36,8 +39,17 @@ pub(crate) struct ReadRequest {
     provider: String,
     stream_id: String,
     through: u64,
+    #[serde(default, deserialize_with = "scope_field")]
+    entry: Option<String>,
+    #[serde(default, deserialize_with = "scope_field")]
     host: Option<String>,
+    #[serde(default, deserialize_with = "scope_field")]
     thread_id: Option<String>,
+}
+
+// Explicit null must never turn a scoped acknowledgement into a global one.
+fn scope_field<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 #[derive(Debug, Default)]
@@ -111,7 +123,11 @@ impl MobileEvents {
         let kind = event.tag;
         let (provider, name) = match host {
             "local" => ("codex", "Codex"),
-            crate::notifications::CLAUDE_HOST if kind == "completion" => ("claude", "Claude"),
+            crate::notifications::CLAUDE_HOST
+                if kind == "completion" || (kind == "request" && event.source.is_some()) =>
+            {
+                ("claude", "Claude")
+            }
             crate::notifications::DEEPSEEK_HOST if event.source.is_some() => {
                 ("deepseek", "DeepSeek Harness")
             }
@@ -143,6 +159,10 @@ impl MobileEvents {
             )
         };
         let source = event.source;
+        let request = (host == crate::notifications::CLAUDE_HOST && kind == "request")
+            .then(|| event.id.as_str())
+            .flatten()
+            .map(str::to_owned);
         let mut event = json!({
             "id":id,
             "sequence":cursor,
@@ -156,6 +176,9 @@ impl MobileEvents {
         });
         if let Some(identity) = source {
             event["source"] = json!(identity);
+        }
+        if let Some(request) = request {
+            event["sourceEvent"] = json!(request);
         }
         // Body retention and unread retention are independent.
         state["pending"]
@@ -186,6 +209,8 @@ impl MobileEvents {
             let enabled = service.codex_enabled.load(Ordering::Acquire);
             let source = service.deepseek.current();
             let generation = source.as_ref().map(|entry| entry.generation);
+            let claude = crate::api::claude_control::notices::sources(service).await;
+            let expected_claude = claude.clone();
             let mut snapshot = tokio::task::spawn_blocking(move || {
                 let _guard = feed
                     .lock
@@ -197,11 +222,14 @@ impl MobileEvents {
                     after,
                     enabled,
                     source.as_ref().map(|entry| entry.identity.as_str()),
+                    &claude,
                 )
             })
             .await
             .map_err(|_| "手机通知读取任务失败".to_owned())??;
-            if service.deepseek.current().map(|entry| entry.generation) != generation {
+            if service.deepseek.current().map(|entry| entry.generation) != generation
+                || crate::api::claude_control::notices::sources(service).await != expected_claude
+            {
                 continue;
             }
             for (client, available) in [
@@ -254,10 +282,31 @@ impl MobileEvents {
             .as_object()
             .cloned()
             .unwrap_or_default();
-        let scoped = request.host.is_some() || request.thread_id.is_some();
-        if scoped {
-            let host = request.host.as_deref().unwrap_or_default();
-            let thread_id = request.thread_id.as_deref().unwrap_or_default();
+        if let Some(entry) = request.entry.as_deref() {
+            let mut remaining = pending;
+            let before = remaining.len();
+            remaining.retain(|event| {
+                event["sequence"]
+                    .as_u64()
+                    .is_none_or(|seq| seq > request.through)
+                    || event["host"].as_str().and_then(codex_entry) != Some(entry)
+            });
+            if remaining.len() == before {
+                return Ok(());
+            }
+            session_seen.retain(|key, cursor| {
+                cursor.as_u64().is_none_or(|seq| seq > request.through)
+                    || !serde_json::from_str::<[String; 2]>(key)
+                        .is_ok_and(|[host, _]| codex_entry(&host) == Some(entry))
+            });
+            state["pending"] = Value::Array(remaining);
+            state["sessionSeen"] = Value::Object(session_seen);
+            state["entrySeen"][entry] = json!(request.through);
+            return self.commit(&state);
+        }
+        if let (Some(host), Some(thread_id)) =
+            (request.host.as_deref(), request.thread_id.as_deref())
+        {
             let key = session_key(host, thread_id);
             let current = seen
                 .get(&request.provider)
@@ -352,6 +401,7 @@ fn default_state(stream_id: &str) -> Value {
         "events": [],
         "pending": [],
         "seen": {},
+        "entrySeen": {},
         "sessionSeen": {}
     })
 }
@@ -380,6 +430,9 @@ fn load_state(path: &Path, empty_stream: &str) -> Result<Value, String> {
     }
     if !state["seen"].is_object() {
         state["seen"] = json!({});
+    }
+    if !state["entrySeen"].is_object() {
+        state["entrySeen"] = json!({});
     }
     if !state["sessionSeen"].is_object() {
         state["sessionSeen"] = json!({});
@@ -415,11 +468,35 @@ fn metadata(event: &Value) -> Value {
     if let Some(source) = event.get("source") {
         row["source"] = source.clone();
     }
+    if let Some(request) = event.get("sourceEvent") {
+        row["sourceEvent"] = request.clone();
+    }
     row
 }
 
 fn session_key(host: &str, thread_id: &str) -> String {
     serde_json::to_string(&[host, thread_id]).unwrap_or_default()
+}
+
+fn valid_codex_entry(entry: &str) -> bool {
+    entry == "codex"
+        || entry.strip_prefix("codex:").is_some_and(|id| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+// SSH and WSL share the main list. Each independent Codex profile owns a separate list.
+fn codex_entry(host: &str) -> Option<&str> {
+    if host.is_empty() || host.starts_with("desktop:") {
+        return None;
+    }
+    if host.starts_with("codex:") {
+        return valid_codex_entry(host).then_some(host);
+    }
+    Some("codex")
 }
 
 fn client_for_host(host: &str) -> Option<String> {
@@ -448,7 +525,12 @@ fn seen_for_event(state: &Value, event: &Value) -> u64 {
     )]
     .as_u64()
     .unwrap_or_default();
-    seen.max(session)
+    let entry = event["host"]
+        .as_str()
+        .and_then(codex_entry)
+        .and_then(|entry| state["entrySeen"][entry].as_u64())
+        .unwrap_or_default();
+    seen.max(session).max(entry)
 }
 
 fn known_clients(
@@ -478,8 +560,9 @@ fn build_snapshot(
     after: u64,
     codex_enabled: bool,
     deepseek: Option<&str>,
+    claude: &ClaudeSources,
 ) -> Result<Value, String> {
-    if after > MAX_AFTER {
+    if after > MAX_AFTER && after != CHECKPOINT_ONLY {
         return Err("通知游标格式不正确".into());
     }
     let state = load_state(path, empty_stream)?;
@@ -494,6 +577,15 @@ fn build_snapshot(
         let visible = match client_for_event(event).as_str() {
             "codex" => codex_enabled,
             "deepseek" => deepseek.is_some_and(|id| event["source"] == id),
+            "claude" if event["kind"] == "request" => event["threadId"]
+                .as_str()
+                .and_then(|id| claude.get(id))
+                .is_some_and(|source| {
+                    event["source"] == source.identity
+                        && event["sourceEvent"]
+                            .as_str()
+                            .is_some_and(|id| source.requests.contains(id))
+                }),
             _ => true,
         };
         visible && policies.allows(event)
@@ -518,6 +610,7 @@ fn build_snapshot(
             let mut event = item.clone();
             if let Some(row) = event.as_object_mut() {
                 row.remove("source");
+                row.remove("sourceEvent");
             }
             event["provider"] = json!(provider.clone());
             event["clientId"] = json!(client_id);
@@ -526,7 +619,7 @@ fn build_snapshot(
                 provider.clone(),
                 json!({"provider":provider,"kind":event["kind"],"sequence":sequence}),
             );
-            if sequence > after {
+            if after != CHECKPOINT_ONLY && sequence > after {
                 events.push(event);
             }
         }
@@ -575,7 +668,14 @@ fn validate_read_request(request: &ReadRequest) -> Result<(), String> {
     let valid_provider = PROVIDERS.contains(&request.provider.as_str())
         || desktop_client(&format!("desktop:{}", request.provider)).is_some()
         || request.provider == "all";
-    if !valid_provider {
+    if !valid_provider
+        || request.entry.as_deref().is_some_and(|entry| {
+            request.provider != "codex"
+                || request.host.is_some()
+                || request.thread_id.is_some()
+                || !valid_codex_entry(entry)
+        })
+    {
         return Err("通知已读参数无效".into());
     }
     if request.host.is_some() != request.thread_id.is_some() {
@@ -713,7 +813,7 @@ mod tests {
             event(2, "desktop:claude", "thread-b", "completion")
         ]);
         write_json(&path, &state).unwrap();
-        let value = build_snapshot(&path, "fixture", 0, true, None).unwrap();
+        let value = build_snapshot(&path, "fixture", 0, true, None, &HashMap::new()).unwrap();
         assert_eq!(value["cursor"], 2);
         assert_eq!(value["unread"]["codex"], 1);
         assert_eq!(value["unread"]["claude"], 1);
@@ -736,6 +836,7 @@ mod tests {
         write_json(&path, &state).unwrap();
         let feed = MobileEvents::new(dir.path());
         feed.acknowledge(ReadRequest {
+            entry: None,
             provider: "codex".into(),
             stream_id: state["streamId"].as_str().unwrap().into(),
             through: 1,
@@ -744,10 +845,11 @@ mod tests {
         })
         .unwrap();
         assert_eq!(
-            build_snapshot(&path, "fixture", 0, true, None).unwrap()["unread"]["codex"],
+            build_snapshot(&path, "fixture", 0, true, None, &HashMap::new()).unwrap()["unread"]["codex"],
             1
         );
         feed.acknowledge(ReadRequest {
+            entry: None,
             provider: "claude".into(),
             stream_id: state["streamId"].as_str().unwrap().into(),
             through: 2,
@@ -755,9 +857,76 @@ mod tests {
             thread_id: None,
         })
         .unwrap();
-        let value = build_snapshot(&path, "fixture", 0, true, None).unwrap();
+        let value = build_snapshot(&path, "fixture", 0, true, None, &HashMap::new()).unwrap();
         assert_eq!(value["unread"]["claude"], 0);
         assert_eq!(value["unread"]["codex"], 1);
+    }
+
+    #[test]
+    fn list_bookmarks_are_scoped_to_one_codex_entry_and_survive_reload() {
+        let dir = tempdir().unwrap();
+        let feed = MobileEvents::new(dir.path());
+        let profile = format!("codex:{}", "a".repeat(32));
+        let mut state = default_state("fixture");
+        state.as_object_mut().unwrap().remove("pending");
+        state.as_object_mut().unwrap().remove("entrySeen");
+        state["cursor"] = json!(6);
+        state["events"] = json!([
+            event(1, "local", "thread", "completion"),
+            event(2, &profile, "thread", "completion"),
+            event(3, "ssh:remote", "remote", "completion"),
+            event(4, "wsl:ubuntu", "linux", "completion"),
+            event(5, "desktop:claude", "other", "completion"),
+            event(6, "local", "late", "completion")
+        ]);
+        write_json(&feed.path, &state).unwrap();
+        let mark = |entry: &str, through: u64| {
+            let request =
+                json!({"provider":"codex", "streamId":"fixture", "through":through, "entry":entry});
+            feed.acknowledge(serde_json::from_value(request).unwrap())
+                .unwrap();
+        };
+        mark("codex", 5);
+        mark("codex", 3);
+        let snapshot = |after| {
+            build_snapshot(&feed.path, "fixture", after, true, None, &HashMap::new()).unwrap()
+        };
+        let inbox = snapshot(0);
+        assert_eq!(inbox["unread"]["codex"], 2);
+        assert_eq!(inbox["unread"]["claude"], 1);
+        assert_eq!(inbox["events"][1]["unread"], true);
+        assert_eq!(inbox["events"][3]["unread"], false);
+        assert_eq!(snapshot(CHECKPOINT_ONLY)["events"], json!([]));
+        mark(&profile, 6);
+        let mut stored = load_state(&feed.path, "fixture").unwrap();
+        stored.as_object_mut().unwrap().remove("pending");
+        write_json(&feed.path, &stored).unwrap();
+        let inbox = snapshot(0);
+        assert_eq!(inbox["unread"]["codex"], 1);
+        assert_eq!(inbox["events"][5]["unread"], true);
+        assert_eq!(inbox["unread"]["claude"], 1);
+    }
+
+    #[test]
+    fn ambiguous_read_scope_never_falls_back_to_provider_wide() {
+        for extra in [
+            json!({"entry":null}),
+            json!({"host":null,"threadId":null}),
+            json!({"entry":"codex","provider":"all"}),
+            json!({"entry":"codex","provider":"claude"}),
+            json!({"entry":"codex","host":"local","threadId":"thread"}),
+            json!({"entry":"codex:abc"}),
+            json!({"entry":format!("codex:{}", "A".repeat(32))}),
+        ] {
+            let mut request = json!({"provider":"codex","streamId":"fixture","through":1});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            if let Ok(request) = serde_json::from_value::<ReadRequest>(request) {
+                assert!(validate_read_request(&request).is_err(), "{extra}");
+            }
+        }
     }
 
     #[test]
@@ -780,11 +949,13 @@ mod tests {
             &thread.to_string(),
             &crate::notifications::live_notification(thread, &value).unwrap(),
         );
-        let snapshot = build_snapshot(&feed.path, "fixture", 0, true, None).unwrap();
+        let snapshot =
+            build_snapshot(&feed.path, "fixture", 0, true, None, &HashMap::new()).unwrap();
         assert_eq!(snapshot["events"].as_array().unwrap().len(), LIMIT);
         assert_eq!(snapshot["events"][0]["sequence"], 2);
         assert_eq!(snapshot["unread"]["codex"], 201);
         feed.acknowledge(ReadRequest {
+            entry: None,
             provider: "codex".into(),
             stream_id: "fixture".into(),
             through: 1,
@@ -792,7 +963,8 @@ mod tests {
             thread_id: Some("old".into()),
         })
         .unwrap();
-        let snapshot = build_snapshot(&feed.path, "fixture", 201, true, None).unwrap();
+        let snapshot =
+            build_snapshot(&feed.path, "fixture", 201, true, None, &HashMap::new()).unwrap();
         assert_eq!(snapshot["unread"]["codex"], 200);
         assert_eq!(snapshot["events"], json!([]));
     }
@@ -853,8 +1025,97 @@ mod tests {
             json!({"method":"item/permissions/requestApproval","id":null,"params":{"threadId":thread}}),
         );
         assert_eq!(initial["streamId"], feed.checkpoint().unwrap()["streamId"]);
-        let value = build_snapshot(&feed.path, &feed.empty_stream, 0, true, None).unwrap();
+        let value = build_snapshot(
+            &feed.path,
+            &feed.empty_stream,
+            0,
+            true,
+            None,
+            &HashMap::new(),
+        )
+        .unwrap();
         assert_eq!(value["cursor"], 3);
         assert_eq!(value["events"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn claude_requests_require_the_current_source_and_keep_completion_independent() {
+        let dir = tempdir().unwrap();
+        let feed = MobileEvents::new(dir.path());
+        let session = format!("claude:local:{}", Uuid::new_v4());
+        let source = "a".repeat(64);
+        let append = |tag, id, source| {
+            feed.append_event(
+                crate::notifications::CLAUDE_HOST,
+                &session,
+                &crate::notifications::LiveNotification {
+                    method: if tag == "request" {
+                        "approval/request"
+                    } else {
+                        "end_turn"
+                    },
+                    tag,
+                    id: &json!(id),
+                    source,
+                },
+            );
+        };
+        append("request", "unscoped", None);
+        assert_eq!(feed.checkpoint().unwrap()["cursor"], 0);
+        for _ in 0..2 {
+            append("request", "request-digest", Some(source.as_str()));
+        }
+        append("completion", "completed", None);
+        assert_eq!(feed.checkpoint().unwrap()["cursor"], 2);
+        let proof = |identity: String, request: &str| crate::api::claude_control::notices::Source {
+            identity,
+            requests: HashSet::from([request.to_owned()]),
+        };
+        let current = HashMap::from([(session.clone(), proof(source.clone(), "request-digest"))]);
+        let read = |sources: &ClaudeSources| {
+            build_snapshot(&feed.path, "fixture", 0, true, None, sources).unwrap()
+        };
+        let visible = read(&current);
+        assert_eq!(visible["unread"]["claude"], 2);
+        assert_eq!(visible["events"][0]["kind"], "request");
+        assert_eq!(visible["events"][0]["title"], "Claude 需要你的确认");
+        assert!(visible["events"][0].get("source").is_none());
+        assert!(visible["events"][0].get("sourceEvent").is_none());
+        for sources in [
+            HashMap::new(),
+            HashMap::from([(session.clone(), proof("b".repeat(64), "request-digest"))]),
+            HashMap::from([(
+                "another-session".into(),
+                proof(source.clone(), "request-digest"),
+            )]),
+            HashMap::from([(
+                session.clone(),
+                proof(source.clone(), "next-request-digest"),
+            )]),
+        ] {
+            let snapshot = read(&sources);
+            assert_eq!(snapshot["cursor"], 2);
+            assert_eq!(snapshot["unread"]["claude"], 1);
+            assert_eq!(snapshot["events"].as_array().unwrap().len(), 1);
+            assert_eq!(snapshot["events"][0]["kind"], "completion");
+        }
+        // The same process can ask again after a request was resolved. The
+        // old unread metadata must not reappear under the unchanged source.
+        append("request", "next-request-digest", Some(&source));
+        let next = HashMap::from([(
+            session.clone(),
+            proof(source.clone(), "next-request-digest"),
+        )]);
+        let next = read(&next);
+        assert_eq!(next["cursor"], 3);
+        assert_eq!(next["unread"]["claude"], 2);
+        assert_eq!(next["events"].as_array().unwrap().len(), 2);
+        assert!(
+            next["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["id"] != visible["events"][0]["id"])
+        );
     }
 }

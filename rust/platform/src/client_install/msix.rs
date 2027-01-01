@@ -1,4 +1,4 @@
-use super::{safe_file_under, safe_root};
+use super::{bundled_codex_runtime, safe_file_under, safe_root};
 use std::{
     ffi::OsString,
     io,
@@ -14,6 +14,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) const CODEX: &str = "OpenAI.Codex_2p2nqsd0c76g0";
+pub(super) const CODEX_GUI: &[&str] = &["ChatGPT.exe", "Codex.exe"];
 pub(super) const CLAUDE: &str = "Claude_pzs8sxrjxfjjc";
 
 // Query the current user's registrations directly. WindowsApps may not be enumerable.
@@ -71,13 +72,42 @@ pub(super) fn gui(root: &Path, executables: &[&str]) -> io::Result<Option<PathBu
 }
 
 pub(super) fn codex_runtime(roots: &[PathBuf]) -> Option<PathBuf> {
-    let mut candidates = roots.iter().filter_map(|root| {
-        safe_file_under(root, "app/resources/codex.exe".into())
-            .ok()
-            .flatten()
-    });
+    let mut candidates = roots
+        .iter()
+        .filter_map(|root| bundled_codex_runtime(&root.join("app")).ok().flatten());
     let selected = candidates.next()?;
     candidates
         .all(|other| other == selected)
         .then_some(selected)
+}
+
+// WindowsApps can deny directory handles even when the current user's registered
+// package is readable. Only the two exact images in that package can use its root.
+pub(super) fn codex_image_directory(
+    package: &Path,
+    image: &Path,
+) -> anyhow::Result<crate::LocalDirectoryIdentity> {
+    use crate::inspect_local_directory;
+    use anyhow::{Context, ensure};
+
+    const CHANGED: &str = "Codex 安装包或内置程序已变化";
+    let app = package.join("app");
+    let resources = app.join("resources");
+    let inspect = || -> io::Result<_> {
+        Ok((
+            inspect_local_directory(package)?,
+            inspect_local_directory(&app)?,
+            inspect_local_directory(&resources)?,
+        ))
+    };
+    let before = inspect()?;
+    let desktop = gui(package, CODEX_GUI)?.context(CHANGED)?;
+    let native = bundled_codex_runtime(&app)?.context(CHANGED)?;
+    ensure!(inspect()? == before, CHANGED);
+    if image == desktop {
+        Ok(before.1)
+    } else {
+        ensure!(image == native, CHANGED);
+        Ok(before.2)
+    }
 }

@@ -71,11 +71,11 @@ fn sources(dir: &Path, base: &Path, entries: &mut Vec<PathBuf>) -> Result<()> {
     }
     Ok(())
 }
-fn package(native: &Path, target: &Path) -> Result<()> {
+fn package(native: &Path, cargo_target: &Path, target: &Path) -> Result<()> {
     let src = native.join("bridge-vnt");
     fs::create_dir_all(target)?;
     let name = format!("bridge-vnt{}", env::consts::EXE_SUFFIX);
-    let binary = src.join("target/release").join(&name);
+    let binary = cargo_target.join("release").join(&name);
     let packaged = target.join(name);
     if !packaged.is_file() || fs::read(&binary)? != fs::read(&packaged)? {
         fs::copy(binary, &packaged)?;
@@ -138,9 +138,14 @@ fn main() -> Result<()> {
         }
     }
     let path = env::var_os("PATH").context("PATH required")?;
+    let cargo_target = env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| src.join("target"));
     let status = Command::new("cargo")
         .args(["build", "--release", "--locked", "--manifest-path"])
         .arg(src.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&cargo_target)
         .env(
             "PATH",
             env::join_paths(
@@ -151,7 +156,7 @@ fn main() -> Result<()> {
         .env("CARGO_ENCODED_RUSTFLAGS", flags(&vars, &home, &root)?)
         .status()?;
     ensure!(status.success(), "VNT build failed");
-    package(&native, &root.join("dist/vnt"))
+    package(&native, &cargo_target, &root.join("dist/vnt"))
 }
 #[cfg(test)]
 mod tests {
@@ -186,12 +191,15 @@ mod tests {
         let fixture = tempfile::tempdir_in(tmp)?;
         let native = fixture.path();
         let src = native.join("bridge-vnt");
+        let cargo_target = native.join("shared target");
         let dest = native.join("out");
         for d in ["vendor/vnt-core/target", "target/release", "src"] {
             fs::create_dir_all(src.join(d))?;
         }
         let name = format!("bridge-vnt{}", env::consts::EXE_SUFFIX);
-        fs::write(src.join("target/release").join(&name), "binary")?;
+        fs::create_dir_all(cargo_target.join("release"))?;
+        fs::write(cargo_target.join("release").join(&name), "binary")?;
+        fs::write(src.join("target/release").join(&name), "stale")?;
         for p in [
             "vendor/vnt-core/LICENSE",
             "LICENSE",
@@ -200,7 +208,7 @@ mod tests {
         ] {
             fs::write(src.join(p), p)?;
         }
-        package(native, &dest)?;
+        package(native, &cargo_target, &dest)?;
         assert_eq!(fs::read(dest.join(&name))?, b"binary");
         assert_eq!(
             fs::read(dest.join("VNT-Apache-2.0.txt"))?,

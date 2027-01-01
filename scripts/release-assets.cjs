@@ -3,23 +3,45 @@
 // node scripts/release-assets.cjs verify <artifact-dir> --write-checksums
 // Download the complete draft and run verify again without --write-checksums.
 const fs=require('node:fs'),path=require('node:path');
-const {createHash}=require('node:crypto');
-const {manifest}=require('../desktop/features/updates/updater.cjs');
-const version=require('../package.json').version;
-const publicKey=fs.readFileSync(path.join(__dirname,'../desktop/features/updates/update-public-key.pem'),'utf8');
-const isAsset=name=>/\.(dmg|zip|exe|deb|AppImage|apk|ipa|hap)$/.test(name)||name==='bridge-update.json';
-const digest=file=>createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-function releaseAssetNames(v=version){
-  const prefix=`Codex-Mobile-Bridge-${v}-`;
+const {createHash, verify} = require('node:crypto');
+const {targets, packageNames} = require('./assemble-rust-release.cjs');
+const {readSidecar} = require('./package-rust-update-manifest.cjs');
+const {downloadPayload, windowsInstallerPayload} = require('./sign-rust-update.cjs');
+const {version} = require('../package.json');
+const publicKey = fs.readFileSync(path.join(__dirname, '../desktop/features/updates/update-public-key.pem'));
+const download = 'bridge-rust-update.json';
+const install = 'bridge-rust-windows-install.json';
+const digest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+function releaseAssetNames(v = version) {
+  const packages = targets.flatMap(target => packageNames(target, v));
+  const mobile = ['Android.apk', 'iOS-unsigned.ipa', 'iOS-source.zip', 'HarmonyOS-unsigned.hap', 'HarmonyOS-source.zip'];
   return [
-    ...['arm64','x64'].flatMap(arch=>['dmg','zip'].map(ext=>`${prefix}macOS-${arch}.${ext}`)),
-    `${prefix}Windows-x64-Setup.exe`,`${prefix}Windows-x64.zip`,
-    `${prefix}Linux-amd64.deb`,`${prefix}Linux-x86_64.AppImage`,
-    `${prefix}Linux-arm64.deb`,`${prefix}Linux-arm64.AppImage`,
-    `${prefix}Android.apk`,`${prefix}iOS-unsigned.ipa`,`${prefix}iOS-source.zip`,
-    `${prefix}HarmonyOS-unsigned.hap`,`${prefix}HarmonyOS-source.zip`,
-    'bridge-update.json',
+    ...packages.flatMap(name => [name, name + '.sha256']), download, install,
+    ...mobile.map(name => 'Codex-Mobile-Bridge-' + v + '-' + name),
   ].sort();
+}
+
+function signedPayload(directory, name, key) {
+  const file = path.join(directory, name);
+  if (fs.lstatSync(file).size > 256 * 1024) throw Error('Oversized signature envelope: ' + name);
+  const envelope = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const bytes = Buffer.from(envelope.payload, 'base64');
+  if (!verify(null, bytes, key, Buffer.from(envelope.signature, 'base64'))) throw Error('更新清单签名无效: ' + name);
+  return bytes;
+}
+
+function verifyPackages(directory, key) {
+  for (const arch of ['x64', 'arm64']) {
+    const name = 'bridge-cli-linux-' + arch + '.tar.gz';
+    readSidecar(path.join(directory, name), name);
+  }
+  const payload = signedPayload(directory, download, key);
+  const notes = JSON.parse(payload).notes;
+  if (!payload.equals(downloadPayload(directory, notes))) throw Error('Signed update asset mismatch');
+  if (!signedPayload(directory, install, key).equals(windowsInstallerPayload(directory))) {
+    throw Error('Signed Windows installer mismatch');
+  }
 }
 function currentReleaseNotes(text,v=version){
   const escaped=v.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -29,24 +51,18 @@ function currentReleaseNotes(text,v=version){
   return (next<0?remainder:remainder.slice(0,heading[0].length+next)).replace(/\s*---\s*$/,'').trim()+'\n';
 }
 function writeChecksums(directory){
-  const names=fs.readdirSync(directory).filter(isAsset).sort();
+  const names=fs.readdirSync(directory).filter(name => name !== 'SHA256SUMS.txt').sort();
   const sums=names.map(name=>digest(path.join(directory,name))+'  '+name);
   fs.writeFileSync(path.join(directory,'SHA256SUMS.txt'),sums.join('\n')+'\n');
 }
 function verifyRelease(directory,{write=false,key=publicKey}={}){
-  const names=releaseAssetNames(),actual=fs.readdirSync(directory).filter(isAsset).sort();
+  const names=releaseAssetNames(),actual=fs.readdirSync(directory).filter(name => name !== 'SHA256SUMS.txt').sort();
   if(JSON.stringify(actual)!==JSON.stringify(names))throw Error('Release assets are incomplete or unexpected. Required: '+names.join(', '));
   for(const name of names){
     const stat=fs.lstatSync(path.join(directory,name));
     if(!stat.isFile()||stat.size===0)throw Error('Release asset must be a nonempty regular file: '+name);
   }
-  const bytes=fs.readFileSync(path.join(directory,'bridge-update.json'));
-  for(const [platform,arch,format] of [['darwin','arm64'],['darwin','x64'],['win32','x64'],
-    ['linux','x64','deb'],['linux','x64','AppImage'],['linux','arm64','deb'],['linux','arm64','AppImage']]){
-    const {asset}=manifest(bytes,key,{current:'0.0.0-preview.0',platform,arch,format,expected:version});
-    const file=path.join(directory,asset.name);
-    if(fs.statSync(file).size!==asset.size||digest(file)!==asset.sha256)throw Error('Signed update asset mismatch: '+asset.name);
-  }
+  verifyPackages(directory, key);
   if(write)writeChecksums(directory);
   const lines=fs.readFileSync(path.join(directory,'SHA256SUMS.txt'),'utf8').trim().split('\n');
   const checked=new Set();

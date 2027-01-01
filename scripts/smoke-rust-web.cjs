@@ -70,6 +70,9 @@ function fixture(home, dataDir) {
     {type: 'response_item', payload: {type: 'message', role: 'user', content: [{type: 'input_text', text: 'Fixture prompt'}]}},
     {type: 'response_item', payload: {type: 'message', role: 'assistant', phase: 'commentary', content: 'Checking fixture'}},
     {type: 'response_item', payload: {type: 'commandExecution', command: 'fixture-command', aggregatedOutput: 'bounded output', status: 'completed'}},
+    {type: 'event_msg', payload: {type: 'item_completed', item: {type: 'FileChange', changes: {
+      'recorded-smoke.txt': {type: 'add', content: 'saved file 😀界'.repeat(1800) + ' recorded-file-tail'},
+    }}}},
     {type: 'response_item', payload: {type: 'message', role: 'assistant', phase: 'final_answer', content: [{type: 'output_text', text: 'Fixture response'}]}},
   ];
   fs.writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n'));
@@ -220,10 +223,17 @@ export CODEX_HOME="$HOME/remote"
 export CLAUDE_CONFIG_DIR="$CODEX_HOME/claude"
 exec /bin/sh -c "$3"
 `, {mode: 0o700});
-  const registry = path.join(home, '.codex-global-state.json');
-  fs.writeFileSync(registry, JSON.stringify({'codex-managed-remote-connections': [
-    {hostId: 'ssh-isolated', alias: 'smoke.invalid', displayName: 'Isolated host'},
-  ]}), {flag: 'wx'});
+  const registry = path.join(home, '.codex-global-state.sqlite');
+  assert.ok(!fs.existsSync(registry));
+  const settings = new DatabaseSync(registry);
+  try {
+    settings.exec('CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key))');
+    settings.prepare("INSERT INTO settings VALUES('global', 'codex-managed-remote-connections', ?)").run(JSON.stringify([
+      {hostId: 'ssh-isolated', alias: 'smoke.invalid', displayName: 'Isolated host'},
+    ]));
+  } finally {
+    settings.close();
+  }
   const arch = process.arch;
   const dir = path.join(root, 'dist/rust-linux', 'bridge-cli-linux-' + arch, 'resources/remote', 'bridge-remote-linux-' + arch);
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'bridge-remote.manifest.json'), 'utf8'));
@@ -275,6 +285,16 @@ exec /bin/sh -c "$3"
   }
   assert.equal((await get('/api/sessions/' + projectThread + '/subagents?host=local&id=' + agentId)).status, 404);
   headers['X-CSRF-Token'] = (await (await get('/api/auth')).json()).csrf;
+  const pin = {clientId:randomUUID(),revision:2,pinned:true};
+  const pinUrl = '/api/sessions/' + thread + '/pin?host=ssh-isolated';
+  const callsBeforePin = fs.readFileSync(calls, 'utf8');
+  assert.equal((await post(pinUrl, pin)).status, 200);
+  assert.equal((await (await post(pinUrl, {...pin,revision:1,pinned:false})).json()).bridgePinned, true);
+  assert.equal(fs.readFileSync(calls,'utf8'), callsBeforePin, 'pin preference contacted SSH');
+  const pinned = await (await get('/api/sessions?scope=host&host=ssh-isolated&order=recent')).json();
+  assert.equal(pinned.sessions.find(row=>row.id===thread).bridgePinned,true);
+  const localList = await (await get('/api/sessions?scope=host&host=local&order=recent')).json();
+  assert.equal(localList.sessions.find(row=>row.id===thread).bridgePinned,false);
   const base = '/api/desktop-sessions/claude/';
   const callsBeforeList = fs.readFileSync(calls, 'utf8');
   const localHistory = await (await get(base + 'list')).json();
@@ -423,8 +443,91 @@ function stageHarnessPlugin(home) {
   return folder;
 }
 
-// Run only in the isolated --harness-web namespace. No provider invocation:
-// a disposable reference makes the offline model catalog available to the host.
+// Keep the official Harness adapter and replace only the Messages endpoint.
+// A second, unfinished request proves that cancel reaches the model transport.
+async function harnessModel() {
+  const state = {prompts: [], cancelled: false};
+  const server = http.createServer(async (request, response) => {
+    assert.equal(request.method, 'POST');
+    assert.equal(request.url, '/v1/messages');
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const {messages, model, stream} = JSON.parse(Buffer.concat(chunks));
+    assert.equal(stream, true);
+    const last = messages.at(-1);
+    assert.equal(last.role, 'user');
+    const text = JSON.stringify(last.content);
+    const prompt = ['Bridge answer', 'Bridge hold'].find(value => text.includes(value));
+    assert.ok(prompt, 'Unexpected Harness prompt');
+    state.prompts.push(prompt);
+    const usage = {input_tokens: 12, output_tokens: 3};
+    const start = {id: 'msg_' + randomUUID(), type: 'message', role: 'assistant',
+      content: [], model, stop_reason: null, stop_sequence: null, usage};
+    const emit = frame => response.write('event: ' + frame.type + '\ndata: ' + JSON.stringify(frame) + '\n\n');
+    response.writeHead(200, {'Content-Type': 'text/event-stream', Connection: 'close'});
+    emit({type: 'message_start', message: start});
+    if (prompt === 'Bridge hold') {
+      response.once('close', () => { state.cancelled = !response.writableEnded; });
+      return;
+    }
+    emit({type: 'content_block_start', index: 0, content_block: {type: 'text', text: ''}});
+    emit({type: 'content_block_delta', index: 0, delta: {type: 'text_delta', text: 'Harness loopback reply'}});
+    emit({type: 'content_block_stop', index: 0});
+    emit({type: 'message_delta', delta: {stop_reason: 'end_turn', stop_sequence: null}, usage});
+    emit({type: 'message_stop'});
+    response.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {server, state, baseURL: 'http://127.0.0.1:' + server.address().port};
+}
+
+async function exerciseHarnessTurns(api, base, sessionId, model) {
+  const detail = () => api(base + 'detail?sessionId=' + sessionId);
+  const submit = (name, session, body) => api(base + name, {
+    id: randomUUID(), sessionId, expectedState: session.controlRevision, ...body,
+  });
+  async function waitForTurn(label, matches) {
+    const deadline = Date.now() + 30000;
+    do {
+      const page = await detail();
+      if (matches(page)) return page;
+      await delay(150);
+    } while (Date.now() < deadline);
+    assert.fail('Harness did not reach ' + label);
+  }
+  const detached = (await detail()).session;
+  assert.equal((await submit('resume', detached)).status, 'ready');
+  const ready = (await detail()).session;
+  const first = {text: 'Bridge answer', mode: 'send', id: randomUUID()};
+  assert.equal((await submit('send', ready, first)).status, 'accepted');
+  const completed = await waitForTurn('completed reply', page => page.session.status === 'idle'
+    && page.messages.some(message => message.forkMessageId));
+  const answer = completed.messages.find(message => message.forkMessageId);
+  assert.equal(answer.turnStatus, 'completed');
+  assert.equal(answer.text, 'Harness loopback reply');
+  await assert.rejects(submit('send', ready, first), /409/);
+  const fork = {messageId: answer.forkMessageId, id: randomUUID()};
+  const child = await submit('fork', completed.session, fork);
+  assert.equal(child.status, 'ready');
+  assert.notEqual(child.result.id, sessionId);
+  assert.equal((await submit('fork', completed.session, fork)).replayed, true);
+  const branch = await api(base + 'detail?sessionId=' + child.result.id);
+  assert.equal(branch.session.connectionState, 'detached');
+  assert.ok(branch.messages.some(message => message.text === answer.text));
+  const idle = (await detail()).session;
+  assert.equal((await submit('send', idle, {text: 'Bridge hold', mode: 'send'})).status, 'accepted');
+  const active = await waitForTurn('active request', page => model.prompts.length === 2
+    && page.session.status === 'active' && page.session.capabilities.stop);
+  await assert.rejects(submit('stop', idle), /409/);
+  assert.equal(model.cancelled, false);
+  assert.equal((await submit('stop', active.session)).status, 'accepted');
+  await waitForTurn('cancelled request', page => model.cancelled && page.session.status === 'idle');
+  await assert.rejects(submit('stop', active.session), /409/);
+  assert.deepEqual(model.prompts, ['Bridge answer', 'Bridge hold']);
+  console.log('Official Harness send, completed reply, fork, replay and active cancellation passed');
+}
+
 async function exerciseNativeHarness(origin, home) {
   const folder = stageHarnessPlugin(home);
   const project = path.join(folder,'workspace');
@@ -434,12 +537,14 @@ async function exerciseNativeHarness(origin, home) {
   const overlay = path.join(folder,'plugin.yml');
   const plugin = pathToFileURL(path.join(folder,'package/index.mjs')).href;
   const patch = fs.readFileSync(path.join(folder,'package/cordis.patch.yml'),'utf8');
-  fs.writeFileSync(overlay,patch.replace('name: dsh-codex-mobile-bridge','name: '+plugin));
+  fs.writeFileSync(overlay,patch.replace('name: dsh-codex-mobile-bridge','name: '+plugin)
+    + '\n- id: session-title-llm\n  disabled: true\n');
+  const model = await harnessModel();
   const host = spawn('dsh',['--profile','selected','--from-default-profile','web','--patch',overlay,
     '--no-open','--host','127.0.0.1','--port','0'],{
     cwd:project,detached:true,stdio:'ignore',
     env:{PATH:process.env.PATH,LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH,HOME:folder,DSH_HOME:dshHome,
-      DSH_TELEMETRY_DISABLED:'1',DEEPSEEK_API_KEY:'offline-fixture',NO_COLOR:'1'},
+      DSH_TELEMETRY_DISABLED:'1',DEEPSEEK_API_KEY:'offline-fixture',DEEPSEEK_BASE_URL:model.baseURL,NO_COLOR:'1'},
   });
   const closed = once(host,'exit');
   try {
@@ -456,7 +561,7 @@ async function exerciseNativeHarness(origin, home) {
     const create = await fetch('http://127.0.0.1:'+port+'/mobile',{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
       headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:JSON.stringify({action:'create',body:{id:randomUUID(),projectDirectory:{cwd:project,device,inode}}}),
+      body:JSON.stringify({action:'create',body:{revision:15,id:randomUUID(),projectDirectory:{cwd:project,device,inode}}}),
     });
     assert.equal(create.status,200,'Harness native project creation');
     assert.equal((await create.json()).status,'ready');
@@ -494,7 +599,52 @@ async function exerciseNativeHarness(origin, home) {
     assert.equal(skills.nativeSkillCommands,true);
     assert.deepEqual((await read('tasks')).tasks,[]);
     assert.equal((await submit('rename',selected,{title:'Native Harness fixture'})).status,'confirmed');
-    assert.equal((await read('detail')).session.title,'Native Harness fixture');
+    const {session:renamed} = await read('detail');
+    assert.equal(renamed.title,'Native Harness fixture');
+    assert.equal(renamed.capabilities.archive,true);
+    assert.equal((await submit('archive',renamed,{archived:true,disconnect:true})).status,'confirmed');
+    const {session:archived} = await read('detail');
+    assert.equal(archived.archived,true);
+    assert.equal(archived.readOnly,true);
+    assert.equal(archived.capabilities.unarchive,true);
+    assert.equal(archived.capabilities.resume,false);
+    assert.equal((await submit('archive',archived,{archived:false})).status,'confirmed');
+    const {session:restored} = await read('detail');
+    assert.equal(restored.archived,false);
+    assert.equal(restored.connectionState,'detached');
+    assert.equal(restored.model,alternate.id);
+    assert.equal(restored.title,renamed.title);
+    await assert.rejects(read('access'),/403/);
+    const mixed = await read('organization');
+    assert.equal(mixed.projectReadOnly,true);
+    assert.equal(mixed.sectionScope,'bridge');
+    const section = {id:randomUUID(),sessionId,kind:'create-section',title:'Review',expectedState:mixed.organizationRevision};
+    assert.equal((await api(base+'organization',section)).status,'confirmed');
+    assert.equal((await read('detail')).session.sectionName,'Review');
+    assert.equal((await submit('resume',restored)).status,'ready');
+    const assigned = await read('organization');
+    assert.equal(assigned.projectScope,'native');
+    assert.ok(assigned.projectId && assigned.projectRevision);
+    const remove = {id:randomUUID(),sessionId,kind:'project',targetId:null,
+      expectedId:assigned.projectId,expectedState:assigned.projectRevision};
+    assert.equal((await api(base+'organization',remove)).status,'confirmed');
+    await assert.rejects(api(base+'organization',remove),/403|409/);
+    const {session:outside} = await read('detail');
+    assert.equal(outside.connectionState,'detached');
+    assert.equal(outside.projectId,null);
+    assert.equal(outside.cwd,restored.cwd);
+    assert.equal((await submit('resume',outside)).status,'ready');
+    const unassigned = await read('organization');
+    assert.ok(unassigned.projects.some(choice=>choice.id===assigned.projectId));
+    const add = {id:randomUUID(),sessionId,kind:'project',targetId:assigned.projectId,
+      expectedId:null,expectedState:unassigned.projectRevision};
+    assert.equal((await api(base+'organization',add)).status,'confirmed');
+    const {session:inside} = await read('detail');
+    assert.equal(inside.projectId,assigned.projectId);
+    assert.equal(inside.sectionName,'Review');
+    assert.equal(inside.model,restored.model);
+    assert.equal(inside.connectionState,'detached');
+    console.log('Official Harness project removal, same-directory attachment, Bridge section and revocation passed');
     const choices = await api(base+'projects');
     assert.equal(choices.browseDirectories,false);
     const selectedProject = choices.projects.find(row=>row.cwd===project);
@@ -514,10 +664,13 @@ async function exerciseNativeHarness(origin, home) {
     assert.equal(fresh.title,createChat.title);
     assert.equal(fresh.model,createChat.model);
     assert.equal(fresh.connectionState,'detached');
+    await exerciseHarnessTurns(api, base, created.result.id, model.state);
     await api('clients',{provider:'deepseek',enabled:false});
     await api('logout',{});
-    console.log('Official Harness plugin, current projection, permission, model, skills, tasks, rename, creation and replay passed');
+    console.log('Official Harness plugin, projection, permission, model, skills, tasks, rename, archive, restore, creation and replay passed');
   } finally {
+    model.server.close();
+    model.server.closeAllConnections();
     if (host.exitCode===null && host.signalCode===null && host.pid) process.kill(-host.pid,'SIGTERM');
     await closed;
   }
@@ -1142,7 +1295,7 @@ async function exerciseNativeSubscription(address, home) {
     const conversation = await (await get('/api/sessions/' + thread + '/conversation?host=local')).json();
     const route = '/api/sessions/' + thread + '/sync?host=local&mode=recent';
     const first = await (await get(route)).json();
-    assert.deepEqual(first.rows.map(row => row.kind), ['userMessage', 'processPage', 'agentMessage']);
+    assert.deepEqual(first.rows.map(row => row.kind), ['userMessage', 'processPage', 'agentMessage', 'fileChanges']);
     assert.equal(first.turns[0].status, 'completed');
     const cached = await (await get(route + '&ifVersion=' + first.version)).json();
     assert.equal(cached.notModified, true);
@@ -1257,6 +1410,23 @@ async function exerciseClaudeHistory(page, home, label) {
   };
   const chat = page.locator('.ds-session-row:visible').filter({hasText: 'Claude fixture'}).first();
   await chat.waitFor();
+  await chat.press('Shift+F10');
+  const box = page.locator('dialog.session-menu[open]');
+  const button = name => box.getByRole('button',{name,exact:true});
+  const route = action => response => response.request().method()==='POST' &&
+    new URL(response.url()).pathname==='/api/desktop-sessions/claude/'+action;
+  for (const [caption,pinned] of [['置顶会话',true],['取消置顶',false]]) {
+    const [change] = await Promise.all([page.waitForResponse(route('pin')),button(caption).click()]);
+    assert.equal(change.status(),200);
+    assert.equal((await change.json()).bridgePinned,pinned);
+  }
+  await button('分区').click();
+  await box.getByText('仅在 Bridge 中生效',{exact:true}).waitFor();
+  await box.getByRole('textbox',{name:'新分区名称'}).fill('Review '+label);
+  const [saved] = await Promise.all([page.waitForResponse(route('organization')),button('添加').click()]);
+  assert.equal(saved.status(),200);
+  assert.equal((await saved.json()).status,'confirmed');
+  await box.waitFor({state:'hidden'});
   const [initial, policy] = await Promise.all([
     page.waitForResponse(syncRead),
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/desktop-sessions/claude/notifications'),
@@ -1267,6 +1437,9 @@ async function exerciseClaudeHistory(page, home, label) {
   assert.equal(initial.status(), 200);
   const data = await initial.json();
   assert.equal(data.session.id, 'claude:local:' + claudeThread);
+  assert.equal(data.session.sectionName,'Review '+label);
+  assert.equal(data.session.bridgePinned,false);
+  console.log(label,'original Claude menu pin, unpin and shared section read-back passed');
   assert.equal(data.readOnly, true);
   assert.equal(data.capabilities.send, false);
   assert.equal(data.turns[0].completedAt - data.turns[0].startedAt, 125000);
@@ -1435,6 +1608,8 @@ async function exercise(browserType, origin, home) {
         if (!url.pathname.startsWith('/api/') && response.status() >= 400) errors.push(`${response.status()} ${url.pathname}`);
       });
       page.setDefaultTimeout(15000);
+      const accountUrl = origin + '/api/account?cached=1';
+      assert.equal((await page.request.get(accountUrl)).status(), 401);
       await page.goto(origin);
       await page.locator('#username').fill('admin');
       await page.locator('#password').fill(password);
@@ -1444,6 +1619,13 @@ async function exercise(browserType, origin, home) {
       ]);
       assert.equal(activity.status(), 200);
       assert.ok((await activity.json()).sessions.some(row => row.id === thread && row.connected === false));
+      // This fixture has saved history but no running Codex owner.
+      const quota = await page.request.get(accountUrl);
+      assert.equal(quota.status(), 503);
+      assert.deepEqual(Object.keys(await quota.json()), ['error']);
+      assert.match(quota.headers()['cache-control'], /no-store/);
+      assert.equal((await page.request.get(accountUrl + '&entry=codex:other')).status(), 501);
+      console.log(browserType.name(), width, 'quota login, missing owner and foreign entry checks passed');
       await page.getByText('Smoke chat', {exact: true}).first().click();
       await page.locator('#messages').getByText('Fixture response', {exact: true}).first().waitFor();
       assert.equal(await page.locator('#send').isDisabled(), true);
@@ -1481,6 +1663,15 @@ async function exercise(browserType, origin, home) {
       await page.evaluate(() => window.BridgeWorkbench.close('agents'));
       assert.equal(await page.locator('#send').isDisabled(), true);
       console.log(browserType.name(), width, 'saved Codex agent tree and history, side chat disabled');
+      await page.locator('.edited-files-label').click();
+      await page.locator('button.edited-files-path').filter({hasText:'recorded-smoke.txt'}).click();
+      const recorded=page.locator('.chat-diff-file[open]');
+      await recorded.getByText(/saved file 😀界/).first().waitFor();
+      assert.ok(!(await recorded.textContent()).includes('recorded-file-tail'));
+      await recorded.getByRole('button',{name:'加载后续补丁',exact:true}).click();
+      await recorded.getByText(/recorded-file-tail/).first().waitFor();
+      await page.evaluate(()=>window.BridgeWorkbench.select('chat'));
+      console.log(browserType.name(), width, 'recorded file review and Unicode patch continuation passed');
       await exerciseTransferSettings(page, origin, width);
       await exerciseTerminal(page, width);
       console.log(browserType.name(), width, 'workbench PTY open, persistent shell,', width === 390 ? 'SSE output' : 'WebSocket reconnect and CSRF rejection', 'and close passed');

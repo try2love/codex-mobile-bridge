@@ -46,8 +46,7 @@ pub(super) async fn attach(service: &Gateway, headers: &HeaderMap, live: &Arc<Li
         return;
     };
     // An optional capability cannot make a successful resume fail.
-    let Ok(Ok(account)) =
-        tokio::time::timeout(Duration::from_secs(3), live.prediction_account()).await
+    let Ok(Ok(account)) = tokio::time::timeout(Duration::from_secs(3), live.joined_account()).await
     else {
         return;
     };
@@ -83,7 +82,11 @@ impl Predictions {
         self.joined.lock().unwrap().clear();
     }
 
-    fn binding(&self, login: &str, live: &Arc<LiveCodexThread>) -> Option<(Uuid, String)> {
+    pub(super) fn binding(
+        &self,
+        login: &str,
+        live: &Arc<LiveCodexThread>,
+    ) -> Option<(Uuid, String)> {
         let connection = Arc::downgrade(live);
         self.joined
             .lock()

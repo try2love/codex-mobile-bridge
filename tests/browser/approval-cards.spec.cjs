@@ -25,6 +25,29 @@ test('permission scope and allowed decisions survive the visual redesign',async(
   await card.getByRole('button',{name:'拒绝',exact:true}).click();expect(await page.evaluate(()=>sent)).toEqual([{requestId:'permission',response:{decision:'decline'}}]);
 });
 
+test('file approval displays the move and diff, and cancels the exact native request once', async ({page}) => {
+  await page.evaluate(() => {
+    renderApprovals([{
+      id: 31, method: 'item/fileChange/requestApproval', supported: true,
+      params: {changes: [{path: 'src/one.txt', kind: {type: 'update', move_path: 'src/two.txt'}, diff: '-before\n+after'}]},
+    }]);
+  });
+  const card = page.locator('#approvals [data-request="31"]');
+  for (const text of ['src/one.txt', 'src/two.txt', '-before', '+after']) {
+    await expect(card.locator('pre')).toContainText(text);
+  }
+  const cancel = card.getByRole('button', {name: '取消', exact: true});
+  await cancel.click();
+  await expect(cancel).toBeDisabled();
+  expect(await page.evaluate(() => sent)).toEqual([{requestId: 31, response: {decision: 'cancel'}}]);
+  await page.evaluate(() => renderApprovals([{
+    id: 31, method: 'item/fileChange/requestApproval', supported: false,
+    params: {message: '审批条目已变化，请在 Codex 中处理'},
+  }]));
+  await expect(card).toContainText('审批条目已变化');
+  await expect(card.locator('button, pre')).toHaveCount(0);
+});
+
 test('submission immediately reads current requests without repeating the decision',async({page})=>{
   await page.evaluate(()=>{
     window.refreshes=0;

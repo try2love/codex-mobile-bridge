@@ -33,6 +33,16 @@ struct Registration {
 }
 
 impl Registration {
+    fn plugin_status(&self) -> Value {
+        let available = bridge_dsh_package::VERSION;
+        match &self.binding {
+            None => json!({"available":available,"state":"unbound"}),
+            Some(binding) => binding
+                .plugin_status()
+                .unwrap_or_else(|_| json!({"available":available,"state":"unverified"})),
+        }
+    }
+
     fn read(directory: &Directory) -> Result<Self> {
         let path = directory.root().join(FILE);
         if directory_metadata(&path)?.is_none() {
@@ -62,25 +72,31 @@ pub(super) fn require_native(directory: &Directory) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn binding_status(directory: &Directory) -> Result<Value> {
+pub(super) fn binding_status(directory: &Directory) -> Result<(Value, Value)> {
     let saved = Registration::read(directory)?;
-    Ok(saved.binding.map_or(
+    let plugin = saved.plugin_status();
+    let binding = saved.binding.map_or(
         Value::Null,
         |binding| json!({"file":binding.file,"revision":saved.revision}),
-    ))
+    );
+    Ok((binding, plugin))
 }
 
-pub(crate) fn project_client(directory: &Directory, clients: &mut Vec<Value>) {
+pub(crate) fn project_client(directory: &Directory, clients: &mut Vec<Value>) -> Value {
     let registration = Registration::read(directory);
+    let plugin = match &registration {
+        Ok(saved) => saved.plugin_status(),
+        Err(_) => json!({"available":bridge_dsh_package::VERSION,"state":"unverified"}),
+    };
     if matches!(&registration, Ok(value) if value.binding.is_none()) {
-        return;
+        return plugin;
     }
     let reason = if registration.is_ok() {
         READ_ONLY
     } else {
         "Harness 绑定记录不可用"
     };
-    let mut row = json!({"id":"deepseek","name":"DeepSeek Harness", "kind":"desktop-profile",
+    let mut row = json!({"id":"deepseek","name":"DeepSeek Harness", "kind":"desktop",
         "bindingMode":"manual","installed":false,"configured":true,"enabled":false,
         "connected":false,"running":false,"selectable":false,"canQuitDesktop":false,
         "connectionState":"idle","reason":reason,"description":"DeepSeek Harness",
@@ -91,6 +107,7 @@ pub(crate) fn project_client(directory: &Directory, clients: &mut Vec<Value>) {
     } else {
         clients.push(row);
     }
+    plugin
 }
 
 #[derive(Deserialize)]

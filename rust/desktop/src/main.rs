@@ -16,7 +16,7 @@ mod updates;
 use bridge_platform::verified_path;
 #[cfg(windows)]
 mod wsl_profiles;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod zcode_login_window;
 mod zcode_mid;
 

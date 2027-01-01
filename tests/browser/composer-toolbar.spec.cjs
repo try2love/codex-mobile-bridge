@@ -1395,7 +1395,9 @@ test.describe('touch composer controls', () => {
 for (const provider of ['codex', 'claude']) {
   test(`the ${provider} input survives browser disconnection and keeps draft B apart from outbox A`, async ({ page }) => {
     await page.route('**/api/__offline-probe', route => route.fulfill({ status: 503 }));
-    if (provider === 'claude') await page.route('**/api/auth', route => route.fulfill({ status:503, json:{error:'Gateway unreachable'} }));
+    // Keep the background reconnect probe offline even on a slow browser.
+    // The delivery step below supplies its own authenticated transport.
+    await page.route('**/api/auth', route => route.fulfill({ status:503, json:{error:'Gateway unreachable'} }));
     await page.evaluate(async (provider) => {
       const route = { provider, host: 'local', session: 'offline-test' };
       delete window.CodexBridgeNativeOffline;

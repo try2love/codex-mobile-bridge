@@ -5,7 +5,7 @@ use super::{
     Stamp, UNKNOWN, live, scope,
 };
 use anyhow::{Context, Result, bail, ensure};
-use bridge_codex::accounts::{DaemonDrain, LiveApi};
+use bridge_codex::accounts::{DaemonDrain, ServicePreflight};
 use bridge_storage::{
     AccountSwitchPhase as Phase, AccountSwitchReservation, AccountSwitchSnapshot as Receipt,
     ApiArchive, CodexSwitchBackup,
@@ -90,6 +90,7 @@ pub(super) struct Guard<'a> {
     home: PathBuf,
     live: Option<&'a live::Review>,
     proxy: Option<u32>,
+    desktop_lifecycle: bridge_platform::CodexDesktopLifecycle,
     _pin: File,
     _lock: File,
 }
@@ -107,6 +108,7 @@ impl<'a> Guard<'a> {
         let directory = profiles.account_home(entry)?;
         let pin = pin_directory(&directory)?;
         let home = PathBuf::from(&directory.canonical_path);
+        let desktop_lifecycle = bridge_platform::CodexDesktopLifecycle::acquire(&home)?;
         let lock = File::options()
             .write(true)
             .create_new(true)
@@ -124,6 +126,7 @@ impl<'a> Guard<'a> {
             home,
             live: review.live.as_deref(),
             proxy: None,
+            desktop_lifecycle,
             _pin: pin,
             _lock: lock,
         };
@@ -137,6 +140,7 @@ impl<'a> Guard<'a> {
     }
 
     fn check(&self) -> Result<()> {
+        self.desktop_lifecycle.check()?;
         ensure!(scope(self.profiles, self.entry)? == self.key, CHANGED);
         ApiArchive::read(&self.profiles.directory, self.key)?.require_revision(self.revision)?;
         if let Some(live) = self.live {
@@ -220,7 +224,7 @@ impl<'a> Guard<'a> {
             return self.commit(request, change, review, None, false);
         };
         let handle = tokio::runtime::Handle::current();
-        let api = handle.block_on(LiveApi::connect(&self.home, &live.owner))?;
+        let api = handle.block_on(ServicePreflight::connect(&self.home, &live.owner))?;
         self.proxy = Some(api.proxy_pid());
         let result = self.commit(request, change, review, Some(&api), drain_confirmed);
         if self.proxy.is_some() {
@@ -229,33 +233,29 @@ impl<'a> Guard<'a> {
         result
     }
 
-    fn verify_live(&self, api: &LiveApi, stamp: &Stamp, require_idle: bool) -> Result<()> {
+    fn verify_live(&self, api: &ServicePreflight, stamp: &Stamp, require_idle: bool) -> Result<()> {
         let live = self.live.context(CHANGED)?;
         self.check()?;
         let current = Snapshot::read(&self.home)?;
         ensure!(current.stamp == *stamp, CHANGED);
-        let login = live.login(&current.image)?;
-        tokio::runtime::Handle::current().block_on(api.verify(
-            &live.route,
-            login.expected(),
-            require_idle,
-        ))?;
+        live.login(&current.image)?;
+        tokio::runtime::Handle::current().block_on(api.verify(&live.route, require_idle))?;
         self.check()?;
         ensure!(Snapshot::read(&self.home)?.stamp == *stamp, CHANGED);
         Ok(())
     }
 
-    fn settle_live(&self, api: &LiveApi, request: Uuid) -> Result<()> {
+    fn settle_live(&self, api: &ServicePreflight, request: Uuid) -> Result<()> {
         let journal = &self.reviews.journal;
         let receipt = journal.current(request)?.context(UNKNOWN)?;
         let current = Snapshot::read(&self.home)?;
         restore_image(journal, self.key, &receipt, &current.stamp, self.live)?;
         let observed = fingerprint(self.key, current.stamp.hashes)?;
-        // A pre-image can still change after a transport failure. Settle it
-        // only when this process has exited or dispatch never became possible.
+        // A current account type cannot settle a dispatched credential write.
+        // Only an unchanged source before dispatch can settle while alive.
         ensure!(
-            observed == receipt.target_fingerprint()
-                || matches!(receipt.phase(), Phase::Reserved | Phase::Preflighted),
+            observed == receipt.source_fingerprint()
+                && matches!(receipt.phase(), Phase::Reserved | Phase::Preflighted),
             UNKNOWN
         );
         self.verify_live(api, &current.stamp, false)?;
@@ -267,7 +267,7 @@ impl<'a> Guard<'a> {
         request: Uuid,
         change: Change,
         review: &Review,
-        api: Option<&LiveApi>,
+        api: Option<&ServicePreflight>,
         drain_confirmed: bool,
     ) -> Result<()> {
         if matches!(change, Change::Recover) {
@@ -326,11 +326,7 @@ impl<'a> Guard<'a> {
         };
         let after = target.hashes();
         ensure!(after != current.stamp.hashes, "此接入已生效");
-        let needs_drain = self.live.is_some_and(|live| {
-            live.route.api().is_none()
-                || selection.is_none()
-                || after[CONFIG] != current.stamp.hashes[CONFIG]
-        });
+        let needs_drain = self.live.is_some();
         ensure!(
             needs_drain == drain_confirmed,
             "请重新确认共享 CLI 服务的退出方式"
@@ -341,15 +337,6 @@ impl<'a> Guard<'a> {
             let drain = DaemonDrain::acquire(&self.home, &live.owner)?;
             self.verify_live(api.context(CHANGED)?, &review.stamp, true)?;
             Some(drain)
-        } else {
-            None
-        };
-        let login = if let Some(api) = api.filter(|_| !needs_drain) {
-            let key = target.api_key()?;
-            let previous = current.image.api_key()?;
-            ensure!(key != previous, "此接入已生效");
-            self.verify_live(api, &review.stamp, false)?;
-            Some((api, previous, key))
         } else {
             None
         };
@@ -388,19 +375,6 @@ impl<'a> Guard<'a> {
             let pending = journal.current(request)?.context(UNKNOWN)?;
             advance(journal, &pending, phase)
         };
-        if let Some((api, previous, key)) = login {
-            tokio::runtime::Handle::current().block_on(api.login(
-                &self.live.context(UNKNOWN)?.route,
-                &previous,
-                &key,
-                || checkpoint(Phase::Applying),
-            ))?;
-            #[cfg(all(test, target_arch = "x86_64"))]
-            if super::tests::live::pause_after_login(&self.home) {
-                bail!(UNKNOWN);
-            }
-            return self.settle_live(api, request).context(UNKNOWN);
-        }
         if let Some(drain) = &drain {
             let api = api.context(CHANGED)?;
             self.verify_live(api, &review.stamp, true)?;

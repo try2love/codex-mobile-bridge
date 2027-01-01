@@ -237,6 +237,77 @@ test('Tauri readonly account snapshots disable writes while retaining supported 
  assert.equal(ui.panel.supportsDetails('models','codex-readonly-'+'b'.repeat(64)),false);
  assert.equal(ui.panel.supportsDetails('models',undefined),false);
 });
+test('Tauri runtime release is separate from readonly account writes and unavailable initialization',async()=>{
+ const data={readOnlySnapshot:true,accounts:[],current:{status:'unknown'},canManageDesktop:false,
+   desktopRuntime:{supported:true,localDesktop:true,canManage:true,configured:true,disabled:false,
+     initializationSupported:false,releaseSupported:true,statusText:'本次 Codex 已加载原生连接组件。',preparation:{state:'ready'}}};
+ const ui=fixture(true);ui.setValue(data);await ui.panel.refresh();
+ assert.equal(ui.panel.desktopRuntime.hidden,false);
+ assert.equal(ui.panel.runtimeStatus.textContent,data.desktopRuntime.statusText);
+ assert.equal(ui.panel.initializeRuntime.hidden,true);assert.equal(ui.panel.forceInitializeRuntime.hidden,true);
+ assert.equal(ui.panel.releaseRuntime.hidden,false);assert.equal(ui.panel.releaseRuntime.disabled,false);
+ assert.equal(await ui.panel.perform({action:'initializeDesktopRuntime',confirmed:true,tasksConfirmed:true,requestId:'11111111-1111-4111-8111-111111111111'}),false);
+ assert.equal(await ui.panel.perform({action:'management',mode:'external'}),false);
+ assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:true,home:'C:/other'}),false);
+ assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:false}),false);
+ assert.equal(ui.requests.length,0);
+ assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:true}),true);
+ assert.deepEqual(ui.requests,[{action:'releaseDesktopRuntime',confirmed:true}]);
+ for(const override of [{scope:'profile'},{desktopRuntime:{...data.desktopRuntime,canManage:false}},
+   {desktopRuntime:{...data.desktopRuntime,disabled:true}},{desktopRuntime:{...data.desktopRuntime,localDesktop:false}}]){
+   ui.setValue({...data,...override});await ui.panel.refresh();
+   assert.equal(await ui.panel.perform({action:'releaseDesktopRuntime',confirmed:true}),false);
+ }
+ const web=fixture();web.setValue(data);await web.panel.refresh();
+ assert.equal(web.panel.releaseRuntime.disabled,true);
+ assert.equal(await web.panel.perform({action:'releaseDesktopRuntime',confirmed:true}),false);
+});
+test('Tauri cold initialization uses the existing confirmation without granting account or remote writes',async()=>{
+ const data={readOnlySnapshot:true,accounts:[],current:{status:'unknown'},canManageDesktop:false,
+   desktopRuntime:{supported:true,localDesktop:true,canManage:true,configured:false,
+     initializationSupported:true,releaseSupported:false,preparation:{state:'idle'}}};
+ const ui=fixture(true);ui.setValue(data);await ui.panel.refresh();
+ assert.equal(ui.panel.initializeRuntime.hidden,false);assert.equal(ui.panel.initializeRuntime.disabled,false);
+ const initialize={action:'initializeDesktopRuntime',requestId:'11111111-1111-4111-8111-111111111111',confirmed:true,tasksConfirmed:true};
+ for(const override of [{home:'C:/other'},{entry:'remote'},{application:'C:/Codex.exe'},
+   {expectedRevision:'foreign'},{acknowledgeUnavailable:true},{confirmed:false},{tasksConfirmed:false},
+   {requestId:'00000000-0000-0000-0000-000000000000'},{requestId:'11111111-1111-4111-8111-11111111111A'}]){
+   assert.equal(await ui.panel.perform({...initialize,...override}),false);
+ }
+ assert.equal(await ui.panel.perform({action:'management',mode:'external'}),false);
+ assert.equal(ui.requests.length,0);
+ ui.confirm(true);await ui.panel.initializeRuntime.onclick();
+ assert.equal(ui.requests.length,1);assert.equal(ui.requests[0].action,initialize.action);
+ assert.equal(ui.requests[0].confirmed,true);assert.equal(ui.requests[0].tasksConfirmed,true);
+ assert.match(ui.requests[0].requestId,/^[0-9a-f-]{36}$/);
+ for(const override of [{scope:'profile'}, {desktopRuntime:{...data.desktopRuntime,localDesktop:false}},
+   {desktopRuntime:{...data.desktopRuntime,canManage:false}},{desktopRuntime:{...data.desktopRuntime,initializationSupported:false}}]){
+   ui.setValue({...data,...override});await ui.panel.refresh();assert.equal(await ui.panel.perform(initialize),false);
+ }
+ const web=fixture();web.setValue(data);await web.panel.refresh();
+ assert.equal(web.panel.initializeRuntime.disabled,true);assert.equal(await web.panel.perform(initialize),false);
+});
+test('Tauri initialization review binds both identifiers and cancellation only revokes the review',async()=>{
+ const requestId='11111111-1111-4111-8111-111111111111',token='22222222-2222-4222-8222-222222222222';
+ const data={readOnlySnapshot:true,accounts:[],current:{status:'unknown'},canManageDesktop:false,
+   desktopRuntime:{supported:true,localDesktop:true,canManage:true,configured:false,initializationSupported:true,
+     preparation:{state:'waiting',taskStateUnavailable:true},
+     initializationConfirmation:{requestId,token,reason:'当前 App 全部任务无法核验，请检查并保存工作。'}}};
+ const ui=fixture(true);ui.setValue(data);await ui.panel.refresh();
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,false);assert.equal(ui.panel.forceInitializeRuntime.disabled,false);
+ const confirm={action:'initializeDesktopRuntime',requestId,confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true,quitConfirmation:token};
+ for(const change of [{quitConfirmation:requestId},{requestId:token},{acknowledgeUnavailable:false},{home:'C:/other'},{endpoint:'foreign'}]){
+   assert.equal(await ui.panel.perform({...confirm,...change}),false);
+ }
+ ui.confirm(false);await ui.panel.forceInitializeRuntime.onclick();
+ assert.deepEqual(ui.requests.map(value=>({...value})),[{action:'cancelDesktopRuntimeInitialization',requestId,quitConfirmation:token}]);
+ ui.requests.length=0;
+ ui.confirm(true);await ui.panel.forceInitializeRuntime.onclick();assert.deepEqual(ui.requests.map(value=>({...value})),[confirm]);
+ assert.match(ui.prompts.at(-1),/全部任务无法核验/);
+ const web=fixture(false);web.setValue(data);await web.panel.refresh();assert.equal(await web.panel.perform(confirm),false);
+ ui.setValue({...data,desktopRuntime:{...data.desktopRuntime,initializationConfirmation:null}});await ui.panel.refresh();
+ assert.equal(ui.panel.forceInitializeRuntime.hidden,true);assert.equal(await ui.panel.perform(confirm),false);
+});
 test('Windows native account selection uses a current desktop ticket and rejects unreviewed legacy rows and web writes',async()=>{
  const legacy={id:'a'.repeat(32),name:'Legacy',kind:'api',readOnly:true};
  const api={id:'b'.repeat(32),name:'Private API',kind:'api',apiArchive:true,readOnly:false,model:'test'};
@@ -308,11 +379,11 @@ test('only the desktop ticket can enable a reviewed saved login or API and neith
  assert.equal(await web.panel.perform({action:'switch',id:accounts[0].id}),false);
  assert.equal(web.requests.length,0);
 });
-test('running Codex daemon only offers a confirmed same-route API change',async()=>{
+test('same-route API changes require the original shared daemon shutdown confirmation',async()=>{
  const ui=fixture(true);
  const api={id:'a'.repeat(32),name:'Current',kind:'api',apiArchive:true,readOnly:false,nativeSelected:true};
  const other={...api,id:'b'.repeat(32),name:'Other',nativeSelected:false};
- const target={...other,id:'c'.repeat(32),name:'Same route',nativeLiveTarget:true};
+ const target={...other,id:'c'.repeat(32),name:'Same route',nativeDrainTarget:true};
  const data={nativeCodexFiles:true,nativeLiveApi:true,nativeRequestId:'44444444-4444-4444-8444-444444444444',
    apiArchiveRevision:'1'.repeat(64),readOnlySnapshot:true,canSwitch:false,current:{status:'ready',kind:'external'},accounts:[api,other,target]};
  ui.setValue(data);
@@ -320,7 +391,7 @@ test('running Codex daemon only offers a confirmed same-route API change',async(
  assert.match((ui.panel.currentLabel||ui.panel.current).textContent,/Current/);
  assert.equal(ui.panel.canSelectNative(api),false);
  assert.equal(ui.panel.canSelectNative(other),false);
- assert.equal(ui.panel.canSelectNative({...target,kind:'chatgpt'}),false);
+ assert.equal(ui.panel.canSelectNative({...target,nativeDrainTarget:false,nativeLiveTarget:true}),false);
  assert.equal(ui.panel.canSelectNative(target),true);
  ui.confirm(false);
  await ui.panel.choose(target);
@@ -331,7 +402,8 @@ test('running Codex daemon only offers a confirmed same-route API change',async(
  assert.equal(ui.requests[0].id,target.id);
  assert.equal(ui.requests[0].sharedDaemonConfirmed,true);
  assert.equal(ui.requests[0].requestId,data.nativeRequestId);
- assert.equal(ui.requests[0].drainConfirmed,undefined);
+ assert.match(ui.prompts[0],/正常退出.*共享 CLI 服务.*断开/);
+ assert.equal(ui.requests[0].drainConfirmed,true);
 });
 test('changing the route requires the original desktop prompt to disclose and confirm shared CLI shutdown',async()=>{
  const ui=fixture(true);
@@ -668,6 +740,7 @@ test('quota and reset count precede account switching',async()=>{
 
 for(const desktop of [false,true])test(`${desktop?'desktop':'web'} groups reset count, next usable expiry and the selected account action`,()=>{
  const ui=fixture(desktop);ui.panel.onReset=()=>{};let chosen;ui.panel.openReset=row=>chosen=row.id;
+ ui.advance(new Date(2026,5,15,12).getTime()-ui.now());
  const now=ui.now()/1000,expiry=now+86400,card=(id,expiresAt,extra={})=>({id,expiresAt,status:'available',resetType:'codexRateLimits',...extra});
  const official={id:'official',kind:'chatgpt',name:'Official',email:'official@test',details:{usage:{status:'ready',updatedAt:now,limits:[],subscription:{periodEndsAt:now+86400,source:'online'},resetCredits:{availableCount:2,credits:[card('later',expiry+86400),card('expired',now-1),card('other',now+10,{resetType:'other'}),card('used',now+20,{status:'used'}),card('next',expiry)]}}}};
  ui.panel.accept({...ui.value(),accounts:[...ui.value().accounts,official]});
@@ -681,6 +754,21 @@ for(const desktop of [false,true])test(`${desktop?'desktop':'web'} groups reset 
  ui.panel.render();assert.equal(ui.all().find(n=>n.className==='account-muted account-subscription-note').hidden,false);
  const updated=nodes.find(n=>n.className==='account-updated account-muted'),refresh=nodes.find(n=>n.attributes['aria-label']==='查看剩余额度');assert.equal(updated.textContent,new Date(now*1000).toLocaleString('zh-CN',{hour:'2-digit',minute:'2-digit'})+' 更新');assert.equal(updated.parent,refresh.parent);assert.equal(updated.parent.parent.className,'accounts-card-footer');assert.equal(updated.parent.children.at(-1),refresh);assert.equal(updated.title,new Date(now*1000).toLocaleString('zh-CN'));
  ui.language();assert.match(ui.text(),/Usage resets · 2 available/);assert.match(ui.text(),/Subscription period ends:/);
+});
+
+for(const desktop of [false,true])test((desktop?'desktop':'web')+' subscription date includes the year only across New Year',()=>{
+ const ui=fixture(desktop);
+ ui.advance(new Date(2026,11,31,12).getTime()-ui.now());
+ const expiry=new Date(2027,0,1,12);
+ const subscription={periodEndsAt:expiry.getTime()/1000,source:'online'};
+ const usage={status:'ready',updatedAt:ui.now()/1000,limits:[],subscription};
+ ui.panel.accept({...ui.value(),accounts:[{id:'official',kind:'chatgpt',name:'Official',details:{usage}}]});
+ const info=()=>ui.all().find(node=>node.attributes['aria-label']==='订阅日期说明');
+ assert.equal(info().textContent,'订阅周期至 2027年1月1日');
+ assert.ok(info().title.includes(expiry.toLocaleString('zh-CN')));
+ subscription.periodEndsAt=ui.now()/1000+3600;
+ ui.panel.render();
+ assert.equal(info().textContent,'订阅周期至 12月31日');
 });
 
 test('official credits retain zero and unlimited balances and omit missing values',()=>{

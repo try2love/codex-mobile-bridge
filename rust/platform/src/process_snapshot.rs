@@ -1,7 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProcessSnapshot {
     pub pid: u32,
     pub creation_time_100ns: u64,
@@ -20,7 +21,9 @@ pub fn snapshot_processes_for_executable(
 }
 
 #[cfg(windows)]
-pub(crate) use windows::{processes_with_parents, verified_command, verified_launch};
+pub(crate) use windows::{
+    processes_with_parents, verified_command, verified_launch, verified_parents,
+};
 
 #[cfg(windows)]
 pub use windows::{codex_processes_stopped, other_codex_processes_stopped};
@@ -102,6 +105,41 @@ mod windows {
         })?;
         matches.sort_by_key(|(process, _)| process.pid);
         Ok(matches)
+    }
+
+    /// Look up an already identified chain in one fresh Toolhelp snapshot.
+    /// An absence check must instead enumerate all candidates for the image.
+    pub(crate) fn verified_parents(processes: &[&ProcessSnapshot]) -> io::Result<Vec<u32>> {
+        let changed = || io::Error::new(io::ErrorKind::PermissionDenied, "process chain changed");
+        let check_live = || -> io::Result<()> {
+            for expected in processes {
+                if process_snapshot_for_pid(expected.pid)?.as_ref() != Some(*expected) {
+                    return Err(changed());
+                }
+            }
+            Ok(())
+        };
+        check_live()?;
+        let mut parents = vec![None; processes.len()];
+        visit_processes(|entry| {
+            let Some(index) = processes.iter().position(|p| p.pid == entry.th32ProcessID) else {
+                return Ok(());
+            };
+            let image = validate_executable_path(&processes[index].image_path.canonicalize()?)?;
+            let name = image.file_name().ok_or_else(changed)?;
+            let short_name = alternate_name(&image, name)?;
+            if !matches_executable_name(&entry.szExeFile, name, short_name.as_deref())
+                || parents[index].replace(entry.th32ParentProcessID).is_some()
+            {
+                return Err(changed());
+            }
+            Ok(())
+        })?;
+        check_live()?;
+        parents
+            .into_iter()
+            .map(|id| id.ok_or_else(changed))
+            .collect()
     }
 
     /// A matching name can veto an offline edit even when the process cannot be
@@ -258,11 +296,40 @@ mod windows {
         let Some(process) = open_process(pid)? else {
             return Ok(None);
         };
-        if !is_running(process.0)? {
+        while_running(process.0, || {
+            inspect_running_process(process.0, pid, expected_image)
+        })
+        .map(Option::flatten)
+    }
+
+    // Query APIs can fail while an already-open process is exiting. Only the
+    // same signalled kernel handle settles that race; an unreadable live process
+    // or a failed wait remains unknown and must veto a destructive operation.
+    fn while_running<T>(
+        process: *mut c_void,
+        inspect: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        if !is_running(process, 0)? {
             return Ok(None);
         }
-        let creation_before = creation_time(process.0)?;
-        let image_before = process_image(process.0)?;
+        let observed = inspect();
+        // Image queries can lose access just before Windows signals termination.
+        // Wait only on this handle, never repeat the operation or reopen the PID.
+        let settle_ms = if observed.is_err() { 50 } else { 0 };
+        if is_running(process, settle_ms)? {
+            observed.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn inspect_running_process(
+        process: *mut c_void,
+        pid: u32,
+        expected_image: Option<&Path>,
+    ) -> io::Result<Option<ProcessSnapshot>> {
+        let creation_before = creation_time(process)?;
+        let image_before = process_image(process)?;
         // QueryFullProcessImageNameW may preserve a short directory or file
         // name even when the installed image was discovered by its long path.
         if let Some(expected) = expected_image
@@ -271,17 +338,13 @@ mod windows {
         {
             return Ok(None);
         }
-        let user_before = process_user_sid(process.0)?;
-        if !is_running(process.0)? {
-            return Ok(None);
-        }
-        let creation_after = creation_time(process.0)?;
-        let image_after = process_image(process.0)?;
-        let user_after = process_user_sid(process.0)?;
+        let user_before = process_user_sid(process)?;
+        let creation_after = creation_time(process)?;
+        let image_after = process_image(process)?;
+        let user_after = process_user_sid(process)?;
         if creation_before != creation_after
             || !same_path(&image_before, &image_after)
             || user_before != user_after
-            || !is_running(process.0)?
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -400,8 +463,8 @@ mod windows {
         Ok((Sha256::digest(raw.as_bytes()).into(), child))
     }
 
-    fn is_running(process: *mut c_void) -> io::Result<bool> {
-        match unsafe { WaitForSingleObject(process, 0) } {
+    fn is_running(process: *mut c_void, timeout_ms: u32) -> io::Result<bool> {
+        match unsafe { WaitForSingleObject(process, timeout_ms) } {
             WAIT_OBJECT_0 => Ok(false),
             WAIT_TIMEOUT => Ok(true),
             _ => Err(last_error("process liveness is unknown")),
@@ -609,6 +672,47 @@ mod windows {
             io::Error::other(format!("{message} (Windows error {error})"))
         }
     }
+
+    #[cfg(test)]
+    mod observation_tests {
+        use super::*;
+        use std::process::{Command, Stdio};
+
+        #[test]
+        fn unreadable_live_process_still_fails_closed() {
+            let process = unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() };
+            let error = while_running(process, || Err::<(), _>(io::Error::from_raw_os_error(5)))
+                .unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(5));
+        }
+
+        #[test]
+        fn query_failure_is_settled_only_by_the_same_process_handle_exiting() {
+            let executable =
+                PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/sort.exe");
+            let mut child = Command::new(executable)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            let process = open_process(child.id()).unwrap().unwrap();
+            let observed = while_running(process.0, || {
+                drop(child.stdin.take());
+                assert!(child.wait().unwrap().success());
+                Err::<(), _>(io::Error::from_raw_os_error(5))
+            })
+            .unwrap();
+            assert!(observed.is_none());
+            assert!(
+                while_running::<()>(process.0, || {
+                    panic!("an exited process must not be queried again")
+                })
+                .unwrap()
+                .is_none()
+            );
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -681,8 +785,18 @@ mod tests {
         assert!(process.creation_time_100ns > 0);
         assert!(process.user_sid.starts_with("S-1-"));
         assert!(!snapshots.is_empty());
+        let current = super::process_snapshot_for_pid(std::process::id())
+            .unwrap()
+            .unwrap();
+        let parents = windows::verified_parents(&[process, &current]).unwrap();
+        assert_eq!(parents[0], current.pid);
+        assert!(windows::verified_parents(&[process, process]).is_err());
+        let mut stale = process.clone();
+        stale.creation_time_100ns += 1;
+        assert!(windows::verified_parents(&[&current, &stale]).is_err());
         helper.input.take();
         assert!(helper.child.wait().unwrap().success());
+        assert!(windows::verified_parents(&[&current, process]).is_err());
     }
 
     #[test]
@@ -722,7 +836,14 @@ mod tests {
             child,
         };
         let live = snapshot_processes_for_executable(&canonical).unwrap();
-        assert!(live.iter().any(|item| item.pid == helper.child.id()));
+        let child = live
+            .iter()
+            .find(|item| item.pid == helper.child.id())
+            .unwrap();
+        assert_eq!(
+            windows::verified_parents(&[child]).unwrap(),
+            [std::process::id()]
+        );
         helper.input.take();
         assert!(helper.child.wait().unwrap().success());
         assert!(

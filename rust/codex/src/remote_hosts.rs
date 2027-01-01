@@ -1,9 +1,7 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
     path::Path,
 };
 
@@ -18,77 +16,21 @@ pub struct ManagedSshHost {
 
 pub fn load(home: &Path) -> Result<Vec<ManagedSshHost>> {
     ensure!(home.is_absolute(), "Codex home must be absolute");
-    let database = home.join(".codex-global-state.sqlite");
-    let state = match file_state(&database)? {
-        FileState::Present => load_database(&database)?,
-        FileState::Missing => load_legacy_state(&home.join(".codex-global-state.json"))?,
+    let root = match home.canonicalize() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result?,
     };
-    Ok(managed_hosts(state))
-}
-
-enum FileState {
-    Missing,
-    Present,
-}
-
-fn file_state(path: &Path) -> Result<FileState> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
-                "Codex global state database is not a regular file"
-            );
-            Ok(FileState::Present)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(FileState::Missing),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn load_database(path: &Path) -> Result<Value> {
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .context("cannot open Codex global state read-only")?;
-    connection.busy_timeout(std::time::Duration::from_millis(500))?;
-    let value: Option<String> = connection
-        .query_row(
-            "SELECT value FROM settings WHERE scope='global' AND key=?1",
-            params![HOSTS_KEY],
-            |row| row.get(0),
-        )
-        .optional()
-        .context("cannot read Codex managed SSH host settings")?;
-    value
-        .map(|value| {
-            serde_json::from_str::<Value>(&value)
-                .context("invalid Codex SSH host settings")
-                .map(|hosts| serde_json::json!({HOSTS_KEY:hosts}))
-        })
-        .transpose()
-        .map(|value| value.unwrap_or(Value::Null))
-}
-
-fn load_legacy_state(path: &Path) -> Result<Value> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
-                "legacy Codex global state is not a regular file"
-            );
-            let state = serde_json::from_slice(&fs::read(path)?)?;
-            Ok(state)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn managed_hosts(state: Value) -> Vec<ManagedSshHost> {
-    let Some(rows) = state.get(HOSTS_KEY).and_then(Value::as_array) else {
-        return Vec::new();
+    let Some(value) = super::global_state::read_setting(&root, HOSTS_KEY)? else {
+        return Ok(Vec::new());
     };
+    Ok(managed_hosts(
+        value
+            .as_array()
+            .context("invalid Codex SSH host settings")?,
+    ))
+}
+
+fn managed_hosts(rows: &[Value]) -> Vec<ManagedSshHost> {
     let mut hosts = BTreeMap::new();
     let mut duplicates = HashSet::new();
     for row in rows {
@@ -141,7 +83,8 @@ fn valid_display_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::params;
+    use rusqlite::{Connection, params};
+    use std::fs;
 
     fn save_legacy(home: &Path, value: &Value) -> Result<()> {
         fs::write(
@@ -199,7 +142,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_legacy_json_only_when_sqlite_is_missing() -> Result<()> {
+    fn json_cannot_register_hosts_when_sqlite_or_its_global_row_is_missing() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let home = temp.path();
         save_legacy(
@@ -207,7 +150,25 @@ mod tests {
             &serde_json::json!({HOSTS_KEY:[{"hostId":"remote:one","alias":"saved"}]}),
         )?;
 
-        assert_eq!(load(home)?[0].host_id, "remote:one");
+        assert!(load(home)?.is_empty());
+        assert!(!home.join(".codex-global-state.sqlite").exists());
+        let db = create_database(home)?;
+        db.execute(
+            "INSERT INTO settings VALUES('other', ?1, '[]')",
+            [HOSTS_KEY],
+        )?;
+        assert!(load(home)?.is_empty());
+        db.execute(
+            "INSERT INTO settings VALUES('global', ?1, '{}')",
+            [HOSTS_KEY],
+        )?;
+        assert!(load(home).is_err());
+        db.execute("UPDATE settings SET value='[]' WHERE scope='global'", [])?;
+        db.execute(
+            "INSERT INTO settings VALUES('global', ?1, '[]')",
+            [HOSTS_KEY],
+        )?;
+        assert!(load(home).is_err());
         Ok(())
     }
 
@@ -227,18 +188,16 @@ mod tests {
 
     #[test]
     fn rejects_ambiguous_ids_and_invalid_aliases_without_exposing_them() -> Result<()> {
-        let state = serde_json::json!({
-            HOSTS_KEY:[
+        let rows = serde_json::json!([
                 {"hostId":"remote:duplicate","alias":"first"},
                 {"hostId":"remote:duplicate","alias":"second"},
                 {"hostId":"remote:bad-option","alias":"-oProxyCommand=bad"},
                 {"hostId":"remote:spaces","alias":"build server"},
                 {"hostId":"remote:newline","alias":"build\nserver"},
                 {"hostId":"remote:kept","alias":"alice@build.example","displayName":""}
-            ]
-        });
+        ]);
 
-        let hosts = managed_hosts(state);
+        let hosts = managed_hosts(rows.as_array().unwrap());
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].host_id, "remote:kept");
         assert_eq!(hosts[0].alias, "alice@build.example");

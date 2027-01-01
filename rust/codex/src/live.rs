@@ -1,11 +1,13 @@
 mod continuation;
+mod edit;
+pub mod fork;
 pub mod modes;
 pub mod prediction;
 pub mod release;
 
 use crate::{
     Codex, LocalRuntime,
-    app_server::{AppServerClient, AppServerError, Incoming},
+    app_server::{AppServerClient, AppServerError, Incoming, verify_empty_reply},
     catalog::resolve_skills_for_send_with,
     timeline::{self, TimelineDelta, TimelineReducer},
 };
@@ -20,7 +22,7 @@ use bridge_domain::{codex_modes::CollaborationMode, valid_codex_turn_id};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     future::Future,
     io::Read,
@@ -50,7 +52,7 @@ const MODEL_CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 const VALID_REASONING_EFFORTS: &[&str] = &[
     "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
 ];
-const APPROVAL_METHODS: &[&str] = &[
+pub(crate) const APPROVAL_METHODS: &[&str] = &[
     "item/commandExecution/requestApproval",
     "item/fileChange/requestApproval",
     "item/permissions/requestApproval",
@@ -515,6 +517,9 @@ pub enum ApprovalResponse {
 #[derive(Default)]
 struct ApprovalState {
     pending: VecDeque<PendingApproval>,
+    // Each live thread owns one generation. A duplicate start leaves a
+    // tombstone so an ambiguous item cannot supply approval context.
+    started_items: StartedItems,
     consumed: HashSet<String>,
     saturated: bool,
 }
@@ -542,9 +547,17 @@ impl PendingCodexThread {
             .provenance(thread_id)
             .await
             .context("read Codex thread provenance")?;
-        provenance
-            .validate_for_attach()
-            .context("Codex thread provenance cannot be resumed")?;
+        if runtime.is_hosted() {
+            provenance.validate_for_observation()?;
+            ensure!(
+                provenance.source == Source::Desktop,
+                "Hosted writer only accepts the original Desktop thread source"
+            );
+        } else {
+            provenance
+                .validate_for_attach()
+                .context("Codex thread provenance cannot be resumed")?;
+        }
         let connection = runtime
             .connect_existing(connect_timeout)
             .await
@@ -590,6 +603,9 @@ impl PendingCodexThread {
         self,
         request_timeout: Duration,
     ) -> std::result::Result<LiveCodexThread, ResumeFailure> {
+        if self.runtime.is_hosted() {
+            return self.attach_loaded().await;
+        }
         // A loaded thread can belong to another connection. Only the explicit
         // resume response subscribes this connection to settings and requests.
         self.runtime
@@ -605,12 +621,15 @@ impl PendingCodexThread {
         self.finish(settings).await
     }
 
-    /// Short-lived remote helpers can act on a loaded thread, never resume it.
+    /// Shared App stdio and short-lived helpers attach without a native resume.
     pub async fn attach_loaded(self) -> std::result::Result<LiveCodexThread, ResumeFailure> {
         if !self.was_loaded {
+            self.client.close().await;
             return Err(ResumeFailure::NotSent("Codex 会话尚未加载".into()));
         }
-        self.finish(SettingsUpdateSnapshot::default()).await
+        self.finish(SettingsUpdateSnapshot::default())
+            .await
+            .map_err(|error| ResumeFailure::NotSent(error.to_string()))
     }
 
     async fn finish(
@@ -622,6 +641,7 @@ impl PendingCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
         {
+            self.client.close().await;
             return Err(ResumeFailure::Unknown(error.to_string()));
         }
         let (settings_updates, _) = watch::channel(settings);
@@ -653,6 +673,13 @@ pub struct ThreadActivity {
 pub struct LiveThreadStatus {
     pub status: String,
     pub can_send: bool,
+}
+
+impl LiveCodexThread {
+    /// Identifies this local transport; it does not grant any native authority.
+    pub fn is_hosted(&self) -> bool {
+        self.runtime.is_hosted()
+    }
 }
 
 fn loaded_status(thread: &Value) -> Result<Option<&str>> {
@@ -718,16 +745,21 @@ impl LiveCodexThread {
             .snapshot()
     }
 
+    pub fn matches_listing(&self, listed: &bridge_domain::Session) -> bool {
+        let owner = &self.owner.thread;
+        owner.thread_id == listed.id
+            && owner.source == listed.source
+            && owner.provider == listed.model_provider
+            && bridge_app::same_rpc_cwd(owner.cwd.as_str(), &listed.cwd)
+            && self.client.is_connected()
+            && self.client.generation() == self.owner.proxy_generation
+    }
+
     pub async fn activity(
         &self,
         listed: &bridge_domain::Session,
     ) -> Result<Option<ThreadActivity>> {
-        let owner = &self.owner.thread;
-        if owner.thread_id != listed.id
-            || owner.source != listed.source
-            || owner.provider != listed.model_provider
-            || !bridge_app::same_rpc_cwd(owner.cwd.as_str(), &listed.cwd)
-        {
+        if !self.matches_listing(listed) {
             return Ok(None);
         }
         let _operation = self.operation.lock().await;
@@ -736,6 +768,13 @@ impl LiveCodexThread {
 
     pub async fn status(&self) -> Result<Option<String>> {
         Ok(self.live_status().await?.map(|state| state.status))
+    }
+
+    pub async fn verify_archived(&self) -> Result<()> {
+        let _operation = self.operation.lock().await;
+        let thread = self.read_thread().await?;
+        let index = Codex::new(self.runtime.home().to_owned());
+        verify_unloaded_rollout(&index, &self.owner.thread, &thread, true).await
     }
 
     pub async fn live_status(&self) -> Result<Option<LiveThreadStatus>> {
@@ -1155,37 +1194,41 @@ impl LiveCodexThread {
                 && approval.item_id.as_deref() == Some(item_id)
                 && approval.turn_id.as_deref() == Some(turn_id)
         };
-        if !self
-            .approvals
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pending
-            .iter()
-            .any(matches)
-        {
-            return false;
-        }
+        let started = {
+            let mut approvals = self.approvals.lock().unwrap_or_else(|e| e.into_inner());
+            if !approvals.pending.iter().any(matches) {
+                return false;
+            }
+            approvals.started_items.remove(&(
+                self.thread_id(),
+                turn_id.to_owned(),
+                item_id.to_owned(),
+            ))
+        };
         let Ok(thread) = self.read_with_latest().await else {
             return false;
         };
         if thread["turns"][0]["id"] != turn_id || thread["turns"][0]["status"] != "inProgress" {
             return false;
         }
-        let Ok(page) = self
-            .client
-            .request(
-                self.owner.proxy_generation,
-                "thread/items/read",
-                json!({"threadId":self.thread_id(), "turnId":turn_id, "itemIds":[item_id],
-                   "deferImages":true, "deferOutput":{"commandExecution":true,"mcpToolCall":true}}),
-                Duration::from_secs(5),
-                None,
-            )
-            .await
-        else {
-            return false;
+        // In-progress file changes may have no persisted row until the user
+        // responds. A client joining later can query the exact native item.
+        let context = match started {
+            Some(context) => context,
+            None => self
+                .client
+                .request(
+                    self.owner.proxy_generation,
+                    "thread/items/read",
+                    approval_item_read_params(self.thread_id(), turn_id, item_id),
+                    Duration::from_secs(5),
+                    None,
+                )
+                .await
+                .ok()
+                .and_then(|page| approval_context_from_page(&page, turn_id, item_id)),
         };
-        let Some(context) = approval_context_from_page(&page, turn_id, item_id) else {
+        let Some(context) = context else {
             return false;
         };
         let mut approvals = self
@@ -1273,6 +1316,86 @@ fn valid_approval_item_id(item_id: &str) -> bool {
     !item_id.trim().is_empty() && item_id.len() <= 256 && !item_id.chars().any(char::is_control)
 }
 
+pub(crate) type ApprovalItemKey = (Uuid, String, String);
+pub(crate) type StartedItems = HashMap<ApprovalItemKey, Option<Value>>;
+
+pub(crate) fn approval_notice_key(value: &Value) -> Option<ApprovalItemKey> {
+    let params = &value["params"];
+    let id = match value["method"].as_str()? {
+        "item/fileChange/patchUpdated" => &params["itemId"],
+        "item/started" | "item/completed" => &params["item"]["id"],
+        _ => return None,
+    };
+    let thread = Uuid::parse_str(params["threadId"].as_str()?).ok()?;
+    let turn = params["turnId"]
+        .as_str()
+        .filter(|id| valid_codex_turn_id(id))?;
+    let id = id.as_str().filter(|id| valid_approval_item_id(id))?;
+    Some((thread, turn.to_owned(), id.to_owned()))
+}
+
+fn observe_approval_item(approvals: &mut ApprovalState, value: &Value) -> bool {
+    let Some(key) = approval_notice_key(value) else {
+        return false;
+    };
+    // Never let a response to an already displayed diff authorize another
+    // revision. An in-flight lookup also rechecks context_pending under lock.
+    let mut invalidated = false;
+    for approval in &mut approvals.pending {
+        if approval.turn_id.as_ref() == Some(&key.1)
+            && approval.item_id.as_ref() == Some(&key.2)
+            && matches!(
+                approval.method.as_str(),
+                "item/fileChange/requestApproval" | "item/commandExecution/requestApproval"
+            )
+            && (approval.context_pending || approval.supported)
+        {
+            approval.supported = false;
+            approval.context_pending = false;
+            approval.params = json!({"message":"审批条目已变化，请在 Codex 中处理"});
+            invalidated = true;
+        }
+    }
+    track_started_item(&mut approvals.started_items, key, value, invalidated);
+    invalidated
+}
+
+pub(crate) fn track_started_item(
+    items: &mut StartedItems,
+    key: ApprovalItemKey,
+    value: &Value,
+    invalidated: bool,
+) {
+    let params = &value["params"];
+    let item = &params["item"];
+    if invalidated || value["method"] == "item/completed" {
+        items.remove(&key);
+    } else if value["method"] == "item/fileChange/patchUpdated" {
+        if let Some(saved) = items.get_mut(&key) {
+            *saved = if params.as_object().is_some_and(|fields| fields.len() == 4)
+                && saved
+                    .as_ref()
+                    .is_some_and(|context| context.get("changes").is_some())
+            {
+                approval_changes(&params["changes"])
+            } else {
+                None
+            };
+        }
+    } else if let Some(saved) = items.get_mut(&key) {
+        *saved = None;
+    } else if items.len() < MAX_PENDING_APPROVALS
+        && matches!(
+            item["type"].as_str(),
+            Some("fileChange" | "commandExecution")
+        )
+        && item["status"] == "inProgress"
+        && timeline::current(value, key.0).is_some()
+    {
+        items.insert(key, approval_item_context(item));
+    }
+}
+
 fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value: &Value) -> bool {
     let Some(method) = value.get("method").and_then(Value::as_str) else {
         return false;
@@ -1290,6 +1413,9 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
         return false;
     }
     match method {
+        "item/started" | "item/completed" | "item/fileChange/patchUpdated" => {
+            observe_approval_item(approvals, value)
+        }
         "item/commandExecution/requestApproval"
         | "item/fileChange/requestApproval"
         | "item/permissions/requestApproval"
@@ -1321,14 +1447,10 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
                 .and_then(Value::as_str)
                 .filter(|id| valid_approval_item_id(id))
                 .map(str::to_owned);
-            // The dialog cannot authorize terminal input, managed checkpoints
-            // or extra grants, even though these are current native requests.
-            let unsupported_command = method == "item/commandExecution/requestApproval"
-                && (params["kind"] != "command" || !params["additionalPermissions"].is_null());
             if turn_id.is_none()
                 || item_id.is_none()
                 || !current_request(method, params)
-                || unsupported_command
+                || unsupported_command(method, params)
             {
                 supported = false;
                 projected = json!({"message":"请求与当前原生协议不匹配，请在 Codex 中处理"});
@@ -1358,6 +1480,9 @@ fn apply_approval_event_to(approvals: &mut ApprovalState, thread_id: Uuid, value
                 return false;
             };
             let before = approvals.pending.len();
+            approvals
+                .started_items
+                .retain(|(_, turn, _), _| turn != turn_id);
             let mut removed = Vec::new();
             approvals.pending.retain(|approval| {
                 if approval.turn_id.as_deref() == Some(turn_id) || approval.turn_id.is_none() {
@@ -1742,29 +1867,59 @@ fn approval_context_from_page(page: &Value, turn_id: &str, item_id: &str) -> Opt
         return None;
     };
     let item = &entry["item"];
-    if entry["turnId"] != turn_id || item["id"] != item_id {
+    if entry["turnId"] != turn_id
+        || item["id"] != item_id
+        || item["status"] != "inProgress"
+        || !entry["completedAtMs"].is_null()
+    {
         return None;
     }
+    approval_item_context(item)
+}
+
+fn approval_item_context(item: &Value) -> Option<Value> {
     match item["type"].as_str()? {
-        "commandExecution" if command_is_displayable(&item["command"]) => {
+        "commandExecution"
+            if command_is_displayable(&item["command"])
+                && item["command"].as_str()?.len() <= MAX_APPROVAL_FIELD_BYTES =>
+        {
             Some(json!({"command":item["command"]}))
         }
-        "fileChange" => {
-            let mut projected = Vec::new();
-            for change in item["changes"].as_array()? {
-                if !matches!(
-                    change["kind"]["type"].as_str(),
-                    Some("add" | "delete" | "update")
-                ) {
-                    return None;
-                }
-                projected.push(json!({"path":change["path"],"diff":change["diff"]}));
-            }
-            let changes = Value::Array(projected);
-            changes_are_displayable(&changes).then(|| json!({"changes":changes}))
-        }
+        "fileChange" => approval_changes(&item["changes"]),
         _ => None,
     }
+}
+
+fn approval_changes(changes: &Value) -> Option<Value> {
+    if !changes_are_displayable(changes) {
+        return None;
+    }
+    let mut projected = Vec::new();
+    let mut remaining = MAX_APPROVAL_FIELD_BYTES;
+    for change in changes.as_array()? {
+        let kind = &change["kind"];
+        if kind
+            .as_object()?
+            .keys()
+            .any(|field| !matches!(field.as_str(), "type" | "move_path"))
+        {
+            return None;
+        }
+        let mut operation = match kind["type"].as_str()? {
+            "add" | "delete" | "update" => json!({"type":kind["type"]}),
+            _ => return None,
+        };
+        if let Some(destination) = kind.get("move_path").filter(|path| !path.is_null()) {
+            if kind["type"] != "update" || destination.as_str()?.trim().is_empty() {
+                return None;
+            }
+            operation["move_path"] = destination.clone();
+        }
+        let row = json!({"path":change["path"],"kind":operation,"diff":change["diff"]});
+        remaining = remaining.checked_sub(serde_json::to_vec(&row).ok()?.len() + 1)?;
+        projected.push(row);
+    }
+    Some(json!({"changes":projected}))
 }
 
 fn command_is_displayable(command: &Value) -> bool {
@@ -1790,9 +1945,39 @@ fn changes_are_displayable(changes: &Value) -> bool {
     })
 }
 
+// Terminal input, managed checkpoints and extra grants belong to the native App.
+fn unsupported_command(method: &str, params: &Value) -> bool {
+    method == "item/commandExecution/requestApproval"
+        && (params["kind"] != "command" || !params["additionalPermissions"].is_null())
+}
+
 fn needs_approval_item_context(method: &str, params: &Value) -> bool {
     method == "item/fileChange/requestApproval"
         || (method == "item/commandExecution/requestApproval" && params["command"].is_null())
+}
+
+fn approval_item_read_params(thread: Uuid, turn: &str, item: &str) -> Value {
+    json!({
+        "threadId":thread, "turnId":turn, "itemIds":[item], "deferImages":true,
+        "deferOutput":{"commandExecution":true,"mcpToolCall":true}
+    })
+}
+
+pub(crate) fn matches_approval_item_read(
+    request: &Value,
+    thread: Uuid,
+    turn: &str,
+    query: &Value,
+) -> bool {
+    let params = &request["params"];
+    let Some(item) = params["itemId"].as_str() else {
+        return false;
+    };
+    let method = request["method"].as_str().unwrap_or_default();
+    needs_approval_item_context(method, params)
+        && !unsupported_command(method, params)
+        && *query == approval_item_read_params(thread, turn, item)
+        && project_approval_params(method, params).1
 }
 
 fn mark_approval_consumed(approvals: &mut ApprovalState, key: String) {
@@ -1866,6 +2051,7 @@ fn remove_approval(approvals: &mut ApprovalState, id: &Value) -> bool {
 }
 
 fn clear_pending_approvals(approvals: &mut ApprovalState) -> bool {
+    approvals.started_items.clear();
     if approvals.pending.is_empty() {
         return false;
     }
@@ -2424,9 +2610,71 @@ mod notification_tests {
     }
 
     #[test]
+    fn live_file_context_is_scoped_revocable_and_never_creates_an_approval() {
+        let thread = Uuid::new_v4();
+        let mut state = ApprovalState::default();
+        let changes = |text: &str| {
+            json!([{
+                "path":"probe.txt", "kind":{"type":"add"}, "diff":text, "private":"hidden"
+            }])
+        };
+        let started = json!({"method":"item/started","params":{
+            "threadId":thread,"turnId":"turn","startedAtMs":1,
+            "item":{"type":"fileChange","id":"patch","status":"inProgress","changes":changes("one")}
+        }});
+        let update = json!({"method":"item/fileChange/patchUpdated","params":{
+            "threadId":thread,"turnId":"turn","itemId":"patch","changes":changes("two")
+        }});
+        let key = (thread, "turn".to_owned(), "patch".to_owned());
+        assert!(!apply_approval_event_to(
+            &mut state,
+            Uuid::new_v4(),
+            &started
+        ));
+        assert!(state.started_items.is_empty());
+        assert!(!apply_approval_event_to(&mut state, thread, &started));
+        assert!(!apply_approval_event_to(&mut state, thread, &update));
+        assert!(state.pending.is_empty());
+        let context = state.started_items.remove(&key).unwrap().unwrap();
+        assert_eq!(
+            context,
+            json!({"changes":[{"path":"probe.txt","kind":{"type":"add"},"diff":"two"}]})
+        );
+        let approval = json!({"id":4,"method":"item/fileChange/requestApproval","params":{
+            "threadId":thread,"turnId":"turn","itemId":"patch","startedAtMs":2
+        }});
+        assert!(apply_approval_event_to(&mut state, thread, &approval));
+        assert!(apply_approval_context(&mut state.pending[0], &context));
+        let mut other = update.clone();
+        other["params"]["turnId"] = json!("other");
+        assert!(!apply_approval_event_to(&mut state, thread, &other));
+        assert!(state.pending[0].supported);
+        let mut changed = update;
+        changed["params"]["changes"] = changes("three");
+        assert!(apply_approval_event_to(&mut state, thread, &changed));
+        assert!(!apply_approval_context(&mut state.pending[0], &context));
+        assert_eq!(
+            claim_approval(&mut state, &json!(4), "accept"),
+            Err(ApprovalResponseError::UnsupportedDecision)
+        );
+        clear_pending_approvals(&mut state);
+        for _ in 0..2 {
+            assert!(!apply_approval_event_to(&mut state, thread, &started));
+        }
+        assert_eq!(state.started_items.get(&key), Some(&None));
+        clear_pending_approvals(&mut state);
+        assert!(state.started_items.is_empty());
+        assert!(!apply_approval_event_to(&mut state, thread, &started));
+        let completed = json!({"method":"turn/completed","params":{"threadId":thread,
+            "turn":{"id":"turn","status":"interrupted","items":[]}}});
+        apply_approval_event_to(&mut state, thread, &completed);
+        assert!(state.started_items.is_empty());
+    }
+
+    #[test]
     fn approval_context_requires_a_single_item_in_the_exact_turn() {
         let entry = json!({"turnId":"turn-main", "item":{
-            "id":"cmd", "type":"commandExecution", "command":"cargo test", "aggregatedOutput":"private"
+            "id":"cmd", "type":"commandExecution", "status":"inProgress", "command":"cargo test", "aggregatedOutput":"private"
         }});
         let page = json!({"data":[entry]});
         assert_eq!(
@@ -2445,7 +2693,7 @@ mod notification_tests {
             );
         }
         let old = json!({"data":[{"turnId":"turn-main","item":{
-            "id":"cmd","type":"commandExecution","command":["cargo","test"]
+            "id":"cmd","type":"commandExecution","status":"inProgress","command":["cargo","test"]
         }}]});
         assert!(approval_context_from_page(&old, "turn-main", "cmd").is_none());
     }
@@ -2453,20 +2701,32 @@ mod notification_tests {
     #[test]
     fn file_approval_requires_complete_current_changes() {
         let mut page = json!({"data":[{"turnId":"turn-main","item":{
-            "id":"patch","type":"fileChange","changes":[
+            "id":"patch","type":"fileChange","status":"inProgress","changes":[
                 {"path":"src/main.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old\n+new"},
                 {"path":"README.md","kind":{"type":"add"},"diff":"+hello"}
             ]
         }}]});
         let context = approval_context_from_page(&page, "turn-main", "patch").unwrap();
+        for status in [json!("completed"), json!("declined"), Value::Null] {
+            let mut ended = page.clone();
+            ended["data"][0]["item"]["status"] = status;
+            assert!(approval_context_from_page(&ended, "turn-main", "patch").is_none());
+        }
         assert_eq!(
             context["changes"],
             json!([
-                {"path":"src/main.rs","diff":"@@ -1 +1 @@\n-old\n+new"},
-                {"path":"README.md","diff":"+hello"}
+                {"path":"src/main.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old\n+new"},
+                {"path":"README.md","kind":{"type":"add"},"diff":"+hello"}
             ])
         );
-        for bad in [json!({"type":"unknown"}), json!("add"), Value::Null] {
+        for bad in [
+            json!({"type":"unknown"}),
+            json!("add"),
+            Value::Null,
+            json!({"type":"update","move_path":true}),
+            json!({"type":"update","movePath":"other"}),
+            json!({"type":"delete","move_path":"other"}),
+        ] {
             page["data"][0]["item"]["changes"][1]["kind"] = bad;
             assert!(approval_context_from_page(&page, "turn-main", "patch").is_none());
         }
@@ -2739,6 +2999,39 @@ mod notification_tests {
     }
 }
 
+/// A gateway answer belongs to the login and native account that joined this
+/// connection. Recheck both after paginating, while holding the operation lock.
+pub struct JoinedQuestion<'a> {
+    pub live: &'a LiveCodexThread,
+    pub account: &'a str,
+    pub authorized: &'a (dyn Fn() -> bool + Sync),
+}
+
+#[async_trait]
+impl LiveSession for JoinedQuestion<'_> {
+    async fn owner(&self) -> Result<CodexOwnerIdentity> {
+        ensure!((self.authorized)(), "异步问题连接已变化");
+        ensure!(
+            self.live.joined_account().await? == self.account,
+            "异步问题账号已变化"
+        );
+        let owner = self.live.owner().await?;
+        ensure!((self.authorized)(), "异步问题连接已变化");
+        Ok(owner)
+    }
+
+    async fn dispatch(
+        &self,
+        expected: &CodexOwnerIdentity,
+        id: Uuid,
+        operation: Operation,
+    ) -> std::result::Result<Delivery, DispatchFailure> {
+        self.live
+            .dispatch_async_question_answer(expected, id, operation, Some(self))
+            .await
+    }
+}
+
 #[async_trait]
 impl LiveSession for LiveCodexThread {
     async fn owner(&self) -> Result<CodexOwnerIdentity> {
@@ -2790,12 +3083,8 @@ impl LiveSession for LiveCodexThread {
                 self.dispatch_continuation(expected, id, &turn).await
             }
             Operation::Goal { change } => self.dispatch_goal(expected, change).await,
-            Operation::AnswerAsyncQuestion {
-                request_id,
-                question_ids,
-                answers,
-            } => {
-                self.dispatch_async_question_answer(expected, id, request_id, question_ids, answers)
+            Operation::AnswerAsyncQuestion { .. } => {
+                self.dispatch_async_question_answer(expected, id, operation, None)
                     .await
             }
             Operation::Stop { turn } => self.dispatch_stop(expected, turn).await,
@@ -2870,7 +3159,8 @@ impl LiveCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
-        self.client
+        let reply = self
+            .client
             .request(
                 self.owner.proxy_generation,
                 "thread/delete",
@@ -2879,8 +3169,11 @@ impl LiveCodexThread {
                 None,
             )
             .await
-            .map(|_| Delivery::Accepted)
-            .map_err(dispatch_failure)
+            .map_err(dispatch_failure)?;
+        verify_empty_reply(&reply).map_err(dispatch_failure)?;
+        self.confirm_write_owner(expected, "Codex 删除结果待核对")
+            .await?;
+        Ok(Delivery::Accepted)
     }
 
     async fn dispatch_organization(
@@ -2935,6 +3228,13 @@ impl LiveCodexThread {
         let fresh_snapshot = organization_snapshot_with(&self.client, &self.owner.thread, fresh)
             .await
             .map_err(DispatchFailure::NotSent)?;
+        validate_organization_change(
+            &fresh_snapshot,
+            &kind,
+            target_id.as_deref(),
+            expected_id.as_deref(),
+        )
+        .map_err(DispatchFailure::NotSent)?;
         if fresh_snapshot["identity"] != snapshot["identity"]
             || fresh_snapshot[field] != snapshot[field]
         {
@@ -2975,20 +3275,20 @@ impl LiveCodexThread {
             )
             .await;
         match result {
-            Ok(_) => {
-                if expected != &self.owner
-                    || !self.client.is_connected()
-                    || self.client.generation() != self.owner.proxy_generation
-                    || self
-                        .runtime
-                        .verify_owner(&self.client, &self.owner.runtime)
-                        .await
-                        .is_err()
-                {
-                    return Err(DispatchFailure::Unknown(anyhow::anyhow!(
-                        "分类结果待核对；Codex 运行时身份无法确认"
-                    )));
+            Ok(reply) => {
+                if kind == "project" {
+                    let project = verify_thread_write_reply(&self.owner.thread, &reply)
+                        .map_err(DispatchFailure::Unknown)?;
+                    if project != target_id.as_deref() {
+                        return Err(DispatchFailure::Unknown(anyhow::anyhow!(
+                            "原生项目回执与请求不一致"
+                        )));
+                    }
+                } else {
+                    verify_empty_reply(&reply).map_err(dispatch_failure)?;
                 }
+                self.confirm_write_owner(expected, "分类结果待核对；Codex 运行时身份无法确认")
+                    .await?;
                 let after = self.read_thread().await.map_err(|error| {
                     DispatchFailure::Unknown(anyhow::anyhow!(
                         "分类结果待核对；原生会话读取失败：{error}"
@@ -3034,6 +3334,9 @@ impl LiveCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
+        if !archived {
+            return self.restore_archive(expected, disconnect).await;
+        }
         let thread = self
             .read_with_latest()
             .await
@@ -3044,7 +3347,7 @@ impl LiveCodexThread {
             .and_then(Value::as_str);
         let mut stopped_turn = false;
         if status == Some("active") {
-            if !archived || !disconnect {
+            if !disconnect {
                 return Err(DispatchFailure::NotSent(anyhow::anyhow!(
                     "Codex thread is active; archive was not submitted"
                 )));
@@ -3070,19 +3373,7 @@ impl LiveCodexThread {
                 .verify_owner(&self.client, &self.owner.runtime)
                 .await
                 .map_err(|error| DispatchFailure::NotSent(error.into()))?;
-            if let Err(error) = self
-                .client
-                .request(
-                    self.owner.proxy_generation,
-                    "turn/interrupt",
-                    interrupt,
-                    Duration::from_secs(10),
-                    None,
-                )
-                .await
-            {
-                return Err(dispatch_failure(error));
-            }
+            self.interrupt_turn(interrupt).await?;
             stopped_turn = true;
             let deadline = Instant::now() + Duration::from_secs(30);
             loop {
@@ -3199,36 +3490,21 @@ impl LiveCodexThread {
                     DispatchFailure::NotSent(error.into())
                 }
             })?;
-        let method = if archived {
-            "thread/archive"
-        } else {
-            "thread/unarchive"
-        };
         let result = self
             .client
             .request(
                 self.owner.proxy_generation,
-                method,
+                "thread/archive",
                 json!({"threadId":self.owner.thread.thread_id.to_string()}),
                 Duration::from_secs(15),
                 None,
             )
             .await;
         match result {
-            Ok(_) => {
-                if expected != &self.owner
-                    || !self.client.is_connected()
-                    || self.client.generation() != self.owner.proxy_generation
-                    || self
-                        .runtime
-                        .verify_owner(&self.client, &self.owner.runtime)
-                        .await
-                        .is_err()
-                {
-                    return Err(DispatchFailure::Unknown(anyhow::anyhow!(
-                        "archive result could not be confirmed"
-                    )));
-                }
+            Ok(reply) => {
+                verify_empty_reply(&reply).map_err(dispatch_failure)?;
+                self.confirm_write_owner(expected, "archive result could not be confirmed")
+                    .await?;
                 Ok(Delivery::Accepted)
             }
             Err(error) if stopped_turn => Err(DispatchFailure::Unknown(anyhow::anyhow!(
@@ -3236,6 +3512,50 @@ impl LiveCodexThread {
             ))),
             Err(error) => Err(dispatch_failure(error)),
         }
+    }
+
+    async fn restore_archive(
+        &self,
+        expected: &CodexOwnerIdentity,
+        disconnect: bool,
+    ) -> std::result::Result<Delivery, DispatchFailure> {
+        if disconnect || !self.pending_approvals().is_empty() {
+            return Err(DispatchFailure::NotSent(anyhow::anyhow!(
+                "恢复归档不能停止或跳过待确认请求"
+            )));
+        }
+        // An archived thread has no live goal or terminal inventory. Never resume it
+        // to infer idleness, or treat a failed task query as evidence of safety.
+        let thread = self.read_thread().await.map_err(DispatchFailure::NotSent)?;
+        let index = Codex::new(self.runtime.home().to_owned());
+        inspect_archived_thread(&self.client, &index, &expected.thread, &thread)
+            .await
+            .map_err(DispatchFailure::NotSent)?;
+        if self.owner().await.map_err(DispatchFailure::NotSent)? != *expected
+            || !self.pending_approvals().is_empty()
+        {
+            return Err(DispatchFailure::NotSent(anyhow::anyhow!(
+                "恢复归档前会话归属或审批已变化"
+            )));
+        }
+        let reply = self
+            .client
+            .request(
+                expected.proxy_generation,
+                "thread/unarchive",
+                json!({"threadId":self.thread_id()}),
+                Duration::from_secs(15),
+                None,
+            )
+            .await
+            .map_err(dispatch_failure)?;
+        verify_thread_write_reply(&expected.thread, &reply).map_err(DispatchFailure::Unknown)?;
+        verify_unloaded_rollout(&index, &expected.thread, &reply["thread"], false)
+            .await
+            .map_err(DispatchFailure::Unknown)?;
+        self.confirm_write_owner(expected, "归档恢复结果待核对")
+            .await?;
+        Ok(Delivery::Accepted)
     }
 
     async fn dispatch_compact(
@@ -3291,7 +3611,7 @@ impl LiveCodexThread {
             .verify_owner(&self.client, &self.owner.runtime)
             .await
             .map_err(|error| DispatchFailure::NotSent(error.into()))?;
-        let result = self
+        let reply = self
             .client
             .request(
                 self.owner.proxy_generation,
@@ -3300,26 +3620,23 @@ impl LiveCodexThread {
                 Duration::from_secs(30),
                 None,
             )
-            .await;
-        match result {
-            Ok(_) => {
-                if expected != &self.owner
-                    || !self.client.is_connected()
-                    || self.client.generation() != self.owner.proxy_generation
-                    || self
-                        .runtime
-                        .verify_owner(&self.client, &self.owner.runtime)
-                        .await
-                        .is_err()
-                {
-                    return Err(DispatchFailure::Unknown(anyhow::anyhow!(
-                        "context compaction result could not be confirmed"
-                    )));
-                }
-                Ok(Delivery::Accepted)
-            }
-            Err(error) => Err(dispatch_failure(error)),
+            .await
+            .map_err(dispatch_failure)?;
+        verify_empty_reply(&reply).map_err(dispatch_failure)?;
+        self.confirm_write_owner(expected, "context compaction result could not be confirmed")
+            .await?;
+        Ok(Delivery::Accepted)
+    }
+
+    async fn confirm_write_owner(
+        &self,
+        expected: &CodexOwnerIdentity,
+        message: &'static str,
+    ) -> std::result::Result<(), DispatchFailure> {
+        if !self.owner().await.is_ok_and(|actual| &actual == expected) {
+            return Err(DispatchFailure::Unknown(anyhow::anyhow!(message)));
         }
+        Ok(())
     }
 
     async fn dispatch_rename(
@@ -3500,27 +3817,45 @@ impl LiveCodexThread {
                 .turn_mode(mode, &refreshed_thread)
                 .map_err(DispatchFailure::NotSent)?;
         }
-        self.client
+        self.submit_turn_input(TurnInput::Start, params).await
+    }
+
+    async fn submit_turn_input(
+        &self,
+        input: TurnInput,
+        params: Value,
+    ) -> std::result::Result<Delivery, DispatchFailure> {
+        let reply = self
+            .client
             .request(
                 self.owner.proxy_generation,
-                "turn/start",
+                input.method(),
                 params,
                 Duration::from_secs(30),
                 None,
             )
             .await
-            .map(|_| Delivery::Accepted)
-            .map_err(dispatch_failure)
+            .map_err(dispatch_failure)?;
+        Ok(input.delivery(&reply))
     }
 
     async fn dispatch_async_question_answer(
         &self,
         expected: &CodexOwnerIdentity,
         submission_id: Uuid,
-        request_id: String,
-        question_ids: Vec<String>,
-        answers: std::collections::BTreeMap<String, String>,
+        operation: Operation,
+        joined: Option<&JoinedQuestion<'_>>,
     ) -> std::result::Result<Delivery, DispatchFailure> {
+        let Operation::AnswerAsyncQuestion {
+            request_id,
+            question_ids,
+            answers,
+        } = operation
+        else {
+            return Err(DispatchFailure::NotSent(anyhow::anyhow!(
+                "异步问题操作无效"
+            )));
+        };
         if submission_id.is_nil() || request_id.trim().is_empty() || request_id.len() > 1_024 {
             return Err(DispatchFailure::NotSent(anyhow::anyhow!(
                 "异步问题请求标识无效"
@@ -3554,7 +3889,14 @@ impl LiveCodexThread {
             .ok_or_else(|| DispatchFailure::NotSent(anyhow::anyhow!("此异步问题已处理或已过期")))?;
         let text = crate::async_question_reply_text(&request, &question_ids, &answers)
             .map_err(DispatchFailure::NotSent)?;
-        let (method, params) =
+        if crate::async_question_submission_id(self.thread_id(), &request_id, &text)
+            != submission_id
+        {
+            return Err(DispatchFailure::NotSent(anyhow::anyhow!(
+                "异步问题题面已变化"
+            )));
+        }
+        let (input, params) =
             async_question_submission(self.owner.thread.thread_id, submission_id, &text, &thread)
                 .map_err(DispatchFailure::NotSent)?;
         if !async_question_owner_matches(
@@ -3567,35 +3909,25 @@ impl LiveCodexThread {
                 "Codex session owner changed"
             )));
         }
-        if let Err(error) = self
-            .runtime
-            .verify_owner(&self.client, &self.owner.runtime)
-            .await
-        {
-            return Err(DispatchFailure::NotSent(error.into()));
+        let current = match joined {
+            Some(access) => access.owner().await,
+            None => self.owner().await,
         }
-        if !async_question_owner_matches(
-            expected,
-            &self.owner,
-            self.client.is_connected(),
-            self.client.generation(),
-        ) {
+        .map_err(DispatchFailure::NotSent)?;
+        if &current != expected {
             return Err(DispatchFailure::NotSent(anyhow::anyhow!(
                 "Codex session owner changed"
             )));
         }
         self.claim_async_question(&request_id)?;
-        let result = self
-            .client
-            .request(
-                self.owner.proxy_generation,
-                &method,
-                params,
-                Duration::from_secs(30),
-                None,
-            )
-            .await;
-        self.finish_async_question_claim(&request_id, result)
+        let result = self.submit_turn_input(input, params).await;
+        if matches!(result, Err(DispatchFailure::NotSent(_))) {
+            self.async_answer_claims
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&request_id);
+        }
+        result
     }
 
     fn claim_async_question(&self, request_id: &str) -> std::result::Result<(), DispatchFailure> {
@@ -3609,26 +3941,6 @@ impl LiveCodexThread {
             )));
         }
         Ok(())
-    }
-
-    fn finish_async_question_claim(
-        &self,
-        request_id: &str,
-        result: std::result::Result<Value, AppServerError>,
-    ) -> std::result::Result<Delivery, DispatchFailure> {
-        match result {
-            Ok(_) => Ok(Delivery::Accepted),
-            Err(error) => {
-                let failure = dispatch_failure(error);
-                if matches!(failure, DispatchFailure::NotSent(_)) {
-                    self.async_answer_claims
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(request_id);
-                }
-                Err(failure)
-            }
-        }
     }
 
     async fn dispatch_stop(
@@ -3683,7 +3995,13 @@ impl LiveCodexThread {
         {
             return Err(DispatchFailure::NotSent(error.into()));
         }
-        self.client
+        self.interrupt_turn(params).await?;
+        Ok(Delivery::Accepted)
+    }
+
+    async fn interrupt_turn(&self, params: Value) -> std::result::Result<(), DispatchFailure> {
+        let reply = self
+            .client
             .request(
                 self.owner.proxy_generation,
                 "turn/interrupt",
@@ -3692,8 +4010,8 @@ impl LiveCodexThread {
                 None,
             )
             .await
-            .map(|_| Delivery::Accepted)
-            .map_err(dispatch_failure)
+            .map_err(dispatch_failure)?;
+        verify_empty_reply(&reply).map_err(dispatch_failure)
     }
 }
 
@@ -3719,13 +4037,14 @@ where
             actual: client.generation(),
         });
     }
-    client
+    let reply = client
         .request(
             "thread/name/set",
             json!({"threadId":provenance.thread_id.to_string(),"name":title}),
             Duration::from_secs(10),
         )
         .await?;
+    verify_empty_reply(&reply)?;
     verify_runtime_after_write().await.map_err(|error| {
         AppServerError::UnknownResult(format!(
             "thread/name/set completed but runtime owner confirmation failed: {error}"
@@ -3791,10 +4110,69 @@ fn valid_organization_kind(kind: &str) -> bool {
     matches!(kind, "project" | "section")
 }
 
-fn valid_organization_id(value: Option<&str>) -> bool {
+pub(crate) fn valid_organization_id(value: Option<&str>) -> bool {
     value.is_none_or(|value| {
         !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
     })
+}
+
+async fn verify_unloaded_rollout(
+    index: &Codex,
+    provenance: &ThreadProvenance,
+    thread: &Value,
+    archived: bool,
+) -> Result<()> {
+    ensure!(
+        thread["status"] == json!({"type":"notLoaded"})
+            && thread["turns"].as_array().is_some_and(Vec::is_empty),
+        "Codex 归档线程尚未卸载或状态不完整"
+    );
+    let path = thread["path"].as_str().context("Codex 归档线程缺少路径")?;
+    index.verify_archive_state(provenance, path, archived).await
+}
+
+async fn inspect_archived_thread(
+    client: &impl AppServerRequests,
+    index: &Codex,
+    provenance: &ThreadProvenance,
+    thread: &Value,
+) -> Result<()> {
+    verify_unloaded_rollout(index, provenance, thread, true).await?;
+    let timeout = Duration::from_secs(5);
+    let id = provenance.thread_id;
+    let latest = crate::turns::latest(client, id, timeout).await?;
+    ensure!(
+        latest[0]["status"] != "inProgress",
+        "Codex 归档线程仍有活动回合"
+    );
+    ensure!(
+        !loaded_thread_ids(client, timeout).await?.contains(&id),
+        "Codex 归档线程仍在已加载清单中"
+    );
+    Ok(())
+}
+
+fn verify_thread_write_reply<'a>(
+    provenance: &ThreadProvenance,
+    reply: &'a Value,
+) -> Result<Option<&'a str>> {
+    let thread = &reply["thread"];
+    validate_thread_identity(provenance, thread)?;
+    loaded_status(thread)?;
+    ensure!(thread["turns"].is_array(), "原生会话回执缺少回合列表");
+    project_assignment(thread)
+}
+
+fn project_assignment(thread: &Value) -> Result<Option<&str>> {
+    match thread.get("projectId") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) if valid_organization_id(Some(id)) => Ok(Some(id)),
+        _ => bail!("原生项目归属无效"),
+    }
+}
+
+pub(crate) fn valid_organization_cursor(cursor: &str) -> bool {
+    !cursor.is_empty() && cursor.len() <= 4_096 && !cursor.chars().any(char::is_control)
 }
 
 async fn native_organization_pages(
@@ -3803,6 +4181,7 @@ async fn native_organization_pages(
 ) -> Result<Vec<Value>> {
     let mut cursor = None;
     let mut seen = HashSet::new();
+    let mut ids = HashSet::new();
     let mut rows = Vec::new();
     for _ in 0..MAX_ORGANIZATION_PAGES {
         let response = client
@@ -3825,6 +4204,7 @@ async fn native_organization_pages(
                     !id.is_empty() && id.chars().count() <= 200 && !id.chars().any(char::is_control)
                 })
                 .context("原生侧边栏项目标识无效")?;
+            ensure!(ids.insert(id.to_owned()), "原生侧边栏项目标识重复");
             let name = object
                 .get("name")
                 .and_then(Value::as_str)
@@ -3844,9 +4224,7 @@ async fn native_organization_pages(
         }
         let next = next
             .as_str()
-            .filter(|cursor| {
-                !cursor.is_empty() && cursor.len() <= 4_096 && !cursor.chars().any(char::is_control)
-            })
+            .filter(|cursor| valid_organization_cursor(cursor))
             .context("原生侧边栏分页游标无效")?;
         if !seen.insert(next.to_owned()) {
             bail!("原生侧边栏列表已变化，请刷新后重试");
@@ -3864,17 +4242,16 @@ async fn organization_snapshot_with(
     validate_thread_identity(provenance, &thread)?;
     let project_rows = native_organization_pages(client, "project/list").await?;
     let section_rows = native_organization_pages(client, "threadSection/list").await?;
-    let project_id = thread
-        .get("projectId")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let section_id = thread
-        .get("section")
-        .and_then(|section| section.get("id"))
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
+    let project_id = project_assignment(&thread)?;
+    let section_id = match thread.get("section") {
+        None | Some(Value::Null) => None,
+        Some(section) => Some(
+            section["id"]
+                .as_str()
+                .filter(|id| valid_organization_id(Some(id)))
+                .context("原生分区归属无效")?,
+        ),
+    };
     Ok(json!({
         "id":provenance.thread_id,
         "projectId":project_id,
@@ -4031,13 +4408,14 @@ async fn request_model_settings_update(
         });
     }
     let revision = updates.borrow_and_update().revision;
-    client
+    let reply = client
         .request(
             "thread/settings/update",
             settings.params(thread_id),
             SETTINGS_UPDATE_TIMEOUT,
         )
         .await?;
+    verify_empty_reply(&reply)?;
 
     Ok(tokio::time::timeout(confirmation_timeout, async move {
         loop {
@@ -4057,6 +4435,42 @@ async fn request_model_settings_update(
     })
     .await
     .unwrap_or(false))
+}
+
+enum TurnInput {
+    Start,
+    Continue(String),
+    Steer(String),
+}
+
+impl TurnInput {
+    fn method(&self) -> &'static str {
+        match self {
+            Self::Start | Self::Continue(_) => "turn/start",
+            Self::Steer(_) => "turn/steer",
+        }
+    }
+
+    fn delivery(&self, reply: &Value) -> Delivery {
+        if let Self::Steer(expected) = self {
+            return if reply["turnId"].as_str() == Some(expected.as_str()) {
+                Delivery::Accepted
+            } else {
+                Delivery::Unknown
+            };
+        }
+        let turn = &reply["turn"];
+        let Some(id) = turn["id"].as_str().filter(|id| valid_codex_turn_id(id)) else {
+            return Delivery::Unknown;
+        };
+        if turn["status"] != "inProgress"
+            || !turn["items"].is_array()
+            || matches!(self, Self::Continue(previous) if previous == id)
+        {
+            return Delivery::Unknown;
+        }
+        Delivery::Accepted
+    }
 }
 
 fn turn_start_params(
@@ -4255,28 +4669,26 @@ fn async_question_submission(
     submission_id: Uuid,
     text: &str,
     thread: &Value,
-) -> Result<(String, Value)> {
+) -> Result<(TurnInput, Value)> {
     if let Some(turn_id) = active_turn_id(thread)? {
         ensure!(
             thread["status"]["type"] == "active" && thread["canAcceptDirectInput"] == true,
             "Codex thread status changed before steering"
         );
-        return Ok((
-            "turn/steer".into(),
-            json!({
-                "threadId":thread_id.to_string(),
-                "expectedTurnId":turn_id,
-                "input":[{"type":"text","text":text,"text_elements":[]}],
-                "clientUserMessageId":submission_id.to_string()
-            }),
-        ));
+        let params = json!({
+            "threadId":thread_id.to_string(),
+            "expectedTurnId":turn_id,
+            "input":[{"type":"text","text":text,"text_elements":[]}],
+            "clientUserMessageId":submission_id.to_string()
+        });
+        return Ok((TurnInput::Steer(turn_id), params));
     }
     ensure!(
         can_start_turn(thread),
         "Codex 当前不接受直接输入，回答未提交"
     );
     Ok((
-        "turn/start".into(),
+        TurnInput::Start,
         turn_start_params(thread_id, submission_id, text, &[], &[]),
     ))
 }
@@ -4387,9 +4799,17 @@ async fn read_loaded_thread_with(
         .validate_for_observation()
         .context("Codex index provenance is not eligible for passive observation")?;
     validate_thread_identity(&provenance, &raw_thread)?;
-    let owner = if matches!(provenance.source, Source::Cli | Source::Ide)
-        && let Some(runtime) = runtime_owner
-    {
+    let owner = if let Some(runtime) = runtime_owner
+        && matches!(
+            (&provenance.source, &runtime.socket),
+            (
+                Source::Cli | Source::Ide,
+                bridge_domain::RuntimeEndpointIdentity::Native(_)
+            ) | (
+                Source::Desktop,
+                bridge_domain::RuntimeEndpointIdentity::Hosted { .. }
+            )
+        ) {
         let owner = CodexOwnerIdentity {
             thread: provenance.clone(),
             runtime: runtime.clone(),
@@ -4451,12 +4871,13 @@ async fn loaded_thread_ids(
         }
 
         let next_cursor = match result.get("nextCursor") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(value)) if value.is_empty() => None,
+            Some(Value::Null) => None,
             Some(Value::String(value)) => {
                 ensure!(
-                    value.len() <= MAX_CURSOR_BYTES,
-                    "thread/loaded/list cursor exceeds the size limit"
+                    !value.trim().is_empty()
+                        && value.len() <= MAX_CURSOR_BYTES
+                        && !value.chars().any(char::is_control),
+                    "thread/loaded/list cursor is invalid"
                 );
                 ensure!(
                     seen_cursors.insert(value.clone()),
@@ -4464,7 +4885,7 @@ async fn loaded_thread_ids(
                 );
                 Some(value.clone())
             }
-            Some(_) => bail!("thread/loaded/list returned an invalid nextCursor"),
+            _ => bail!("thread/loaded/list returned an invalid nextCursor"),
         };
         match next_cursor {
             Some(_) if page_number + 1 == MAX_LOADED_PAGES => {
@@ -4589,6 +5010,53 @@ mod tests {
         failure: Mutex<Option<(usize, AppServerError)>>,
     }
 
+    #[tokio::test]
+    async fn edit_reads_reject_incomplete_history_and_ambiguous_inputs() {
+        let thread = Uuid::new_v4();
+        let head =
+            json!({"id":"latest", "status":"completed", "itemsView":"notLoaded", "items":[]});
+        let page = json!({"data":[head],"nextCursor":null,"itemsRevision":null});
+        let client = FakeClient::new([page.clone()]);
+        let snapshot = crate::turns::edit_head(&client, thread, "latest")
+            .await
+            .unwrap();
+        assert!(snapshot.revision.is_none() && snapshot.previous.is_none());
+        let mut missing_revision = page.clone();
+        missing_revision
+            .as_object_mut()
+            .unwrap()
+            .remove("itemsRevision");
+        for invalid in [
+            missing_revision,
+            json!({"data":[head],"nextCursor":"more","itemsRevision":"a"}),
+            json!({"data":[head,head],"nextCursor":null,"itemsRevision":"a"}),
+            json!({"data":[{"id":"latest","itemsView":"notLoaded","items":[],"status":"inProgress"}],"nextCursor":null,"itemsRevision":"a"}),
+        ] {
+            assert!(
+                crate::turns::edit_head(&FakeClient::new([invalid]), thread, "latest")
+                    .await
+                    .is_err()
+            );
+        }
+        let item = json!({"turnId":"latest","item":{"type":"userMessage","id":"source","content":[{"type":"text","text":"hello"}]}});
+        let client = FakeClient::new([
+            json!({"data":[item],"nextCursor":"more"}),
+            json!({"data":[item],"nextCursor":null}),
+        ]);
+        assert!(
+            crate::turns::original_input(&client, thread, "latest")
+                .await
+                .is_err()
+        );
+        assert_eq!(client.requests().len(), 2);
+        let other = FakeClient::new([json!({"data":[item],"nextCursor":null})]);
+        assert!(
+            crate::turns::original_input(&other, thread, "other")
+                .await
+                .is_err()
+        );
+    }
+
     impl FakeClient {
         fn new(replies: impl IntoIterator<Item = Value>) -> Self {
             Self {
@@ -4707,6 +5175,68 @@ mod tests {
             "status":{"type":"idle"},
             "name":name
         }})
+    }
+
+    #[tokio::test]
+    async fn invalid_rename_acknowledgement_never_confirms_from_readback() {
+        let provenance = rename_provenance(Uuid::new_v4());
+        let client = FakeClient::new([
+            json!({"ok":true}),
+            rename_thread_reply(&provenance, "title"),
+        ]);
+        let result = rename_thread_with(
+            &client,
+            client.generation(),
+            &provenance,
+            "title",
+            || async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(result, Err(AppServerError::UnknownResult(_))));
+        assert_eq!(client.requests().len(), 1);
+    }
+
+    #[test]
+    fn thread_write_receipts_require_the_same_identity_and_explicit_project_assignment()
+    -> Result<()> {
+        let owner = rename_provenance(Uuid::new_v4());
+        let mut reply = rename_thread_reply(&owner, "title");
+        reply["thread"]["turns"] = json!([]);
+        assert!(verify_thread_write_reply(&owner, &reply).is_err());
+        reply["thread"]["projectId"] = Value::Null;
+        assert_eq!(verify_thread_write_reply(&owner, &reply)?, None);
+        reply["thread"]["projectId"] = json!("work");
+        assert_eq!(verify_thread_write_reply(&owner, &reply)?, Some("work"));
+        for (field, value) in [
+            ("id", json!(Uuid::new_v4())),
+            ("modelProvider", json!("other")),
+            ("cwd", json!(null)),
+            ("turns", json!({})),
+            ("status", json!("idle")),
+            ("projectId", json!(false)),
+            ("projectId", json!("")),
+        ] {
+            let mut changed = reply.clone();
+            changed["thread"][field] = value;
+            assert!(
+                verify_thread_write_reply(&owner, &changed).is_err(),
+                "{field}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sidebar_rejects_repeated_identifiers_across_pages() {
+        let row = json!({"id":"same", "name":"work"});
+        let client =
+            FakeClient::new([page(vec![row.clone()], Some("next")), page(vec![row], None)]);
+        assert!(
+            native_organization_pages(&client, "project/list")
+                .await
+                .is_err()
+        );
+        assert_eq!(client.requests().len(), 2);
     }
 
     #[tokio::test]
@@ -4831,7 +5361,8 @@ mod tests {
                 socket: bridge_domain::RuntimeSocketIdentity {
                     path: path("/home/user/.codex/app-server-control/app-server-control.sock"),
                     peer_pid: 123,
-                },
+                }
+                .into(),
             },
             proxy_generation: 42,
         }
@@ -5023,6 +5554,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_requires_matching_archive_and_complete_unloaded_inventory() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let folder = home.path().join("archived_sessions");
+        fs::create_dir(&folder)?;
+        let path = folder.join("rollout.jsonl");
+        let id = Uuid::new_v4();
+        let owner = rename_provenance(id);
+        let db = rusqlite::Connection::open(home.path().join("state_5.sqlite"))?;
+        db.execute_batch(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, archived INTEGER,
+            rollout_path TEXT, updated_at INTEGER, source TEXT, title TEXT, model_provider TEXT)",
+        )?;
+        db.execute(
+            "INSERT INTO threads VALUES (?1,?2,1,?3,1,'cli','archive','openai')",
+            rusqlite::params![id.to_string(), owner.cwd.as_str(), path.to_str().unwrap()],
+        )?;
+        let index = Codex::new(home.path().to_owned());
+        let header = |id: Uuid| json!({"type":"session_meta","payload":{"id":id}}).to_string();
+        fs::write(&path, header(id))?;
+        let thread = json!({"path":path, "status":{"type":"notLoaded"}, "turns":[]});
+        let completed = page(
+            vec![json!({
+                "id":"turn", "status":"completed", "itemsView":"notLoaded", "items":[]
+            })],
+            None,
+        );
+        let empty = page(Vec::new(), None);
+        let client = FakeClient::new([completed.clone(), empty.clone()]);
+        inspect_archived_thread(&client, &index, &owner, &thread).await?;
+        assert_eq!(
+            client.requests(),
+            [
+                ("thread/turns/list".into(), crate::turns::latest_params(id)),
+                (
+                    "thread/loaded/list".into(),
+                    json!({"limit":LOADED_PAGE_SIZE,"cursor":null})
+                ),
+            ]
+        );
+
+        let mut active = completed.clone();
+        active["data"][0]["status"] = json!("inProgress");
+        for replies in [
+            vec![active, empty.clone()],
+            vec![json!({"data":[]}), empty.clone()],
+            vec![completed.clone(), json!({"data":[]})],
+            vec![
+                completed.clone(),
+                page(Vec::new(), Some("more")),
+                page(vec![json!(id)], None),
+            ],
+        ] {
+            let client = FakeClient::new(replies);
+            assert!(
+                inspect_archived_thread(&client, &index, &owner, &thread)
+                    .await
+                    .is_err()
+            );
+        }
+        for (key, invalid) in [
+            ("path", json!(folder.join("other.jsonl"))),
+            ("status", json!({"type":"idle"})),
+            (
+                "status",
+                json!({"type":"notLoaded","activeFlags":["waitingOnApproval"]}),
+            ),
+            ("turns", json!([{}])),
+        ] {
+            let mut changed = thread.clone();
+            changed[key] = invalid;
+            assert!(
+                verify_unloaded_rollout(&index, &owner, &changed, true)
+                    .await
+                    .is_err()
+            );
+        }
+        fs::write(&path, header(Uuid::new_v4()))?;
+        assert!(
+            verify_unloaded_rollout(&index, &owner, &thread, true)
+                .await
+                .is_err()
+        );
+        fs::write(&path, header(id))?;
+        db.execute("UPDATE threads SET model_provider='different'", [])?;
+        assert!(
+            verify_unloaded_rollout(&index, &owner, &thread, true)
+                .await
+                .is_err()
+        );
+        db.execute("UPDATE threads SET model_provider='openai', archived=0", [])?;
+        for archived in [false, true] {
+            assert!(
+                verify_unloaded_rollout(&index, &owner, &thread, archived)
+                    .await
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn pagination_obeys_page_size_and_cursor_bounds() -> Result<()> {
         let thread = Uuid::new_v4();
         let client = FakeClient::new([
@@ -5128,6 +5760,18 @@ mod tests {
         ]
     }
 
+    fn null_revision_question_pages() -> Vec<Value> {
+        let mut snapshot = question_pages();
+        for page in &mut snapshot {
+            if page.get("itemsRevision").is_some() {
+                page["itemsRevision"] = Value::Null;
+            }
+        }
+        let mut pages = snapshot.clone();
+        pages.extend(snapshot);
+        pages
+    }
+
     #[tokio::test]
     async fn async_questions_join_native_pages_and_recheck_the_revision() -> Result<()> {
         let thread = Uuid::new_v4();
@@ -5159,9 +5803,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn async_questions_recheck_complete_snapshots_when_revision_is_null() -> Result<()> {
+        let thread = Uuid::new_v4();
+        let client = FakeClient::new(null_revision_question_pages());
+        let turns = crate::turns::question_turns(&client, thread).await?;
+        let requests = crate::async_question_requests(&json!({"turns":turns}));
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["id"], "async:old:question");
+        let questions = requests[0]["params"]["questions"].as_array().unwrap();
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0]["question"], "Still open");
+        let calls = client.requests();
+        assert_eq!(calls.len(), 10);
+        assert_eq!(calls[..5], calls[5..]);
+
+        for (index, path, replacement) in [
+            (6, "/data/0/status", json!("interrupted")),
+            (7, "/data/0/item/questions/1/title", json!("Changed")),
+            (7, "/data/0/item/questions/1/options/0", json!("maybe")),
+            (8, "/data/0/item/content/0/text", json!("ordinary text")),
+            (8, "/data/0/item/id", json!("another-reply")),
+            (9, "/itemsRevision", json!("new")),
+        ] {
+            let mut pages = null_revision_question_pages();
+            *pages[index].pointer_mut(path).unwrap() = replacement;
+            let client = FakeClient::new(pages);
+            assert!(
+                crate::turns::question_turns(&client, thread).await.is_err(),
+                "{path}"
+            );
+        }
+        for (index, field) in [
+            (0, "itemsRevision"),
+            (3, "nextCursor"),
+            (9, "itemsRevision"),
+        ] {
+            let mut pages = null_revision_question_pages();
+            pages[index].as_object_mut().unwrap().remove(field);
+            let client = FakeClient::new(pages);
+            assert!(
+                crate::turns::question_turns(&client, thread).await.is_err(),
+                "{field}"
+            );
+        }
+        let empty = json!({"itemsRevision":null,"data":[],"nextCursor":null});
+        let client = FakeClient::new([empty.clone(), empty]);
+        assert_eq!(
+            crate::turns::question_turns(&client, thread).await?,
+            json!([])
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn incomplete_or_mixed_question_pages_never_authorize_an_answer() {
         for (index, path, replacement) in [
             (0, "/itemsRevision", Value::Null),
+            (0, "/itemsRevision", json!("")),
+            (1, "/itemsRevision", Value::Null),
             (1, "/itemsRevision", json!("new")),
             (1, "/data/0/id", json!("current")),
             (1, "/data/0/status", json!("inProgress")),
@@ -5304,8 +6003,11 @@ mod tests {
             json!({"data":[],"nextCursor":"more"}),
             json!({"data":[],"nextCursor":[]}),
         ] {
-            let client =
-                FakeClient::new([idle_thread_reply(thread), json!({"data":[]}), background]);
+            let client = FakeClient::new([
+                idle_thread_reply(thread),
+                page(Vec::new(), None),
+                background,
+            ]);
             assert!(
                 inspect_loaded_thread(&client, thread, Duration::from_secs(1))
                     .await
@@ -5326,7 +6028,7 @@ mod tests {
         ] {
             let client = FakeClient::new([
                 idle_thread_reply(thread),
-                json!({"data":[]}),
+                page(Vec::new(), None),
                 json!({"data":[],"nextCursor":null}),
                 goal,
             ]);
@@ -5340,7 +6042,7 @@ mod tests {
         let method_missing = FakeClient::failing_after(
             [
                 idle_thread_reply(thread),
-                json!({"data":[]}),
+                page(Vec::new(), None),
                 json!({"data":[],"nextCursor":null}),
             ],
             AppServerError::Server {
@@ -5357,7 +6059,7 @@ mod tests {
         let other_failure = FakeClient::failing_after(
             [
                 idle_thread_reply(thread),
-                json!({"data":[]}),
+                page(Vec::new(), None),
                 json!({"data":[],"nextCursor":null}),
             ],
             AppServerError::Server {
@@ -5856,8 +6558,19 @@ mod tests {
                 {"id":"turn-current","status":"inProgress"}
             ]
         });
-        let (method, params) = async_question_submission(thread_id, submission_id, reply, &active)?;
-        assert_eq!(method, "turn/steer");
+        let (input, params) = async_question_submission(thread_id, submission_id, reply, &active)?;
+        assert_eq!(input.method(), "turn/steer");
+        assert_eq!(
+            input.delivery(&json!({"turnId":"turn-current"})),
+            Delivery::Accepted
+        );
+        for response in [
+            json!({}),
+            json!({"turnId":"turn-old"}),
+            json!({"turn":{"id":"turn-current"}}),
+        ] {
+            assert_eq!(input.delivery(&response), Delivery::Unknown);
+        }
         assert_eq!(params["expectedTurnId"], "turn-current");
         assert_eq!(params["threadId"], thread_id.to_string());
         assert_eq!(params["clientUserMessageId"], submission_id.to_string());
@@ -5868,8 +6581,12 @@ mod tests {
             "status":{"type":"idle"},
             "turns":[{"id":"turn-old","status":"completed"}]
         });
-        let (method, params) = async_question_submission(thread_id, submission_id, reply, &idle)?;
-        assert_eq!(method, "turn/start");
+        let (input, params) = async_question_submission(thread_id, submission_id, reply, &idle)?;
+        assert_eq!(input.method(), "turn/start");
+        assert_eq!(
+            input.delivery(&json!({"turnId":"turn-old"})),
+            Delivery::Unknown
+        );
         assert_eq!(params["threadId"], thread_id.to_string());
         assert_eq!(params["clientUserMessageId"], submission_id.to_string());
         assert_eq!(params["input"][0]["text"], reply);
@@ -5898,6 +6615,36 @@ mod tests {
             true,
             42
         ));
+    }
+
+    #[test]
+    fn only_current_turn_replies_confirm_a_write() {
+        let start = TurnInput::Start;
+        let continuation = TurnInput::Continue("previous".into());
+        let mut reply = json!({"turn":{"id":"next","status":"inProgress","items":[]}});
+        assert_eq!(start.delivery(&reply), Delivery::Accepted);
+        assert_eq!(continuation.delivery(&reply), Delivery::Accepted);
+        reply["turn"]["id"] = json!("previous");
+        assert_eq!(continuation.delivery(&reply), Delivery::Unknown);
+        for invalid in [
+            json!(null),
+            json!({}),
+            json!({"turnId":"next"}),
+            json!({"turn":{"id":"","status":"inProgress","items":[]}}),
+            json!({"turn":{"id":"next","status":"inProgress"}}),
+            json!({"turn":{"id":"next","status":"inProgress","items":{}}}),
+            json!({"turn":{"id":"next","status":"running","items":[]}}),
+        ] {
+            assert_eq!(start.delivery(&invalid), Delivery::Unknown);
+            assert_eq!(continuation.delivery(&invalid), Delivery::Unknown);
+        }
+        assert!(verify_empty_reply(&json!({})).is_ok());
+        for invalid in [json!(null), json!(true), json!({"ok":true}), reply] {
+            assert!(matches!(
+                verify_empty_reply(&invalid),
+                Err(AppServerError::UnknownResult(_))
+            ));
+        }
     }
 
     #[test]

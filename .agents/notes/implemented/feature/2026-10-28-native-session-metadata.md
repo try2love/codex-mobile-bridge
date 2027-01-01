@@ -20,6 +20,10 @@ DSH 原生项目操作使用 `workspaceRegistry.list/get` 与工作区的 `attac
 
 ## 原生证据与验证
 
+Rust 网关依据[当前协议](../simplification/2026-12-28-current-ai-protocols.md)验证菜单对应的登录、档案、执行者、会话修订和原生项目。项目操作只在回环管理页明确继续且空闲时开放。原生项目是执行者归属的一部分，派发前先撤销原授权。重读会话仍须核对同一目录对象、账号、权限、模型和成员。插件修订 15 在原生调用前检查 `expectedProjectId` 和 `expectedDirectory`。仅在网关检查会漏掉两次读取之间其他客户端的改动。
+
+Harness 0.4.0-rc.2 的 `attachSession` 要求会话至多归属一个工作区。自动先移出再加入虽然省一次确认，但第二步失败会丢失原归属。每次提交只允许一次加入或移出。已有项目时只展示当前项目和移出操作。原生写入前由 `OrganizationCommands` 持久记录目标，回执丢失后按原身份和成员关系核对。Windows 和 Debian 的 `deepseek_sidebar_checks_the_original_membership_and_revokes_its_writer` 核对只读状态、越权、陈旧成员、派发次数、丢失回执和重新继续。独立插件的回环测试覆盖旧修订、过期目录和预期成员缺失。
+
 - 本机 Claude 3.6556.2 的 `app.asar` 中，Code 的 `LocalSessions.updateSession` 和 Cowork 的 `LocalAgentModeSessions.updateSession` 都接收 `(sessionId, options)`，底层保存元数据并发送更新事件。Code 自己负责向既有 CLI 标题同步；Bridge 不另行操作 CLI 文件或调用启动接口。
 - 本机官方 DeepSeek Harness 内核包 0.2.1-rc.3 的 `dsh-api-session-controller` 明确由 `rename` 调用 `resolveAgent`；其解析器可恢复会话。`dsh-session-title.rename` 的公开服务实现只接受原生 live session，追加 `session/title` 事件并使用 `source.kind: user`。
 - 本地 DSH Tauri 0.25.0 的内核工作区实现带有 `dsh-tauri-worktree` 补丁，删除了官方 `attachSession` 中的同 cwd 比较。Bridge 的独立目录检查用于守住原约束。项目 API 的语义同时与[官方工作区文档](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/workspace.md)对应。

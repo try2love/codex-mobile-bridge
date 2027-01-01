@@ -43,7 +43,7 @@ Release 中的未签名 HAP 和源码 ZIP 的使用方式见[签名与安装说�
 先从仓库根目录运行：
 
 ```sh
-python3 -B scripts/prepare-harmony.py
+cargo run --locked -p bridge-tools --bin prepare-harmony
 ```
 
 该命令从 Android 资源生成原生 UI 资源，并从 `mobile/shared/web/` 生成原生注入资源，并通过既有构建器生成离线资源白名单。生成目录已忽略，不提交；网页或共享脚本变动后需重新生成。不要加入 Android 专用 `mobile-session.js`。
@@ -51,7 +51,7 @@ python3 -B scripts/prepare-harmony.py
 云连接还需要现有 Rust 工具链的 `aarch64-unknown-linux-ohos` 标准库。先构建共享库：
 
 ```sh
-python3 -B scripts/build-mobile-cloud-prototype.py harmony \
+cargo run --locked -p bridge-tools --bin build-mobile-cloud-prototype -- harmony \
   --ohos-native /path/to/command-line-tools/sdk/default/openharmony/native \
   --output-dir .tmp/harmony-cloud
 export CMB_CLOUD_LIBRARY="$PWD/.tmp/harmony-cloud/aarch64-unknown-linux-ohos/libcmb_cloud.a"

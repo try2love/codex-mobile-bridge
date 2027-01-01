@@ -1,8 +1,10 @@
 use crate::presentation::{composer_presentation, map_attachments};
+use crate::remote_history::valid_identifier;
 use crate::reply_metadata::ReplyMetadata;
+use crate::rpc_codec::MAX_SAFE_REQUEST_ID;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 fn access_label(mode: &str) -> Option<&'static str> {
@@ -64,19 +66,199 @@ pub struct SendModes {
     pub steer: bool,
 }
 
-/// Pure typed projection of a ZCode V4 conversation snapshot onto the shared session contract,
-/// matching `bridge/clients/zcode/adapter.py::project_snapshot` and `detached_session`.
-/// Unknown control/queue/turn states fail closed for write capabilities (`send`, `queue`, `steer`, `compact`).
+fn valid_counter(value: &Value) -> bool {
+    value.as_u64().is_some_and(|n| n <= MAX_SAFE_REQUEST_ID)
+}
+
+fn identifier(value: &Value) -> Option<&str> {
+    value.as_str().filter(|id| valid_identifier(id))
+}
+
+fn valid_control(control: &Value) -> bool {
+    matches!(
+        control["phase"].as_str(),
+        Some(
+            "draft"
+                | "prewarming"
+                | "running"
+                | "completedSuccess"
+                | "completedInterrupted"
+                | "error"
+        )
+    ) && control["sessionEnded"].is_boolean()
+        && control["canStop"].is_boolean()
+        && matches!(
+            control["stopState"].as_str(),
+            Some("idle" | "stoppable" | "stopping")
+        )
+        && matches!(
+            control["stopTargetKind"].as_str(),
+            Some(
+                "assistant"
+                    | "tool"
+                    | "subagent"
+                    | "compact"
+                    | "goalVerifier"
+                    | "goalContinuation"
+                    | "turnSteer"
+                    | "mixed"
+                    | "unknown"
+            )
+        )
+        && ["lastError", "apiRetry"].iter().all(|key| {
+            control
+                .get(key)
+                .is_some_and(|v| v.is_null() || v.is_object())
+        })
+        && control["activeWorks"].as_array().is_some_and(|works| {
+            works.iter().all(|work| {
+                matches!(
+                    work["kind"].as_str(),
+                    Some(
+                        "primaryTurn"
+                            | "foregroundSubagent"
+                            | "compact"
+                            | "goalVerifier"
+                            | "goalContinuation"
+                            | "turnSteer"
+                    )
+                ) && work["startedAt"].is_number()
+                    && work
+                        .get("foregroundExecutionId")
+                        .is_none_or(|v| identifier(v).is_some())
+            })
+        })
+}
+
+fn valid_queue(queue: &Value) -> bool {
+    let mut ids = HashSet::new();
+    queue["autoDrain"].is_boolean()
+        && queue
+            .get("pauseReason")
+            .is_none_or(|v| matches!(v.as_str(), Some("stopped" | "manual" | "error")))
+        && queue["items"].as_array().is_some_and(|items| {
+            items.iter().all(|item| {
+                identifier(&item["queueItemId"]).is_some_and(|id| ids.insert(id))
+                    && identifier(&item["sourceCommandId"]).is_some()
+                    && identifier(&item["clientId"]).is_some()
+                    && item["text"].is_string()
+                    && matches!(
+                        item["kind"].as_str(),
+                        Some("sendText" | "sendGoalCommand" | "compact")
+                    )
+                    && matches!(
+                        item["dispatch"]["state"].as_str(),
+                        Some("queued" | "reserved" | "promoting")
+                    )
+            })
+        })
+}
+
+// An option's ID can grant a persistent mode independently of its display kind.
+fn permission_decisions(payload: &Value) -> Option<Vec<Value>> {
+    let mut ids = HashSet::new();
+    let mut decisions = Vec::new();
+    for option in payload["options"].as_array()? {
+        let id = identifier(&option["optionId"])?;
+        let label = option["label"].as_str()?.trim();
+        if label.is_empty() || !ids.insert(id) {
+            return None;
+        }
+        let decision = match option["kind"].as_str()? {
+            "allowOnce" => "allow",
+            "deny" => "deny",
+            "allowAlways" | "custom" => continue,
+            _ => return None,
+        };
+        if matches!(
+            id,
+            "fullAccess" | "allowAndSwitchGuarded" | "workflowRefine"
+        ) {
+            return None;
+        }
+        if let Some(response) = option.get("response")
+            && (response["decision"] != decision
+                || response.get("modifiedInput").is_some()
+                || response
+                    .get("permissionUpdates")
+                    .is_some_and(|updates| !updates.as_array().is_some_and(Vec::is_empty)))
+        {
+            return None;
+        }
+        decisions.push(json!({"id": id, "label": label}));
+    }
+    Some(decisions)
+}
+
+// Validate the entire batch before publishing any choices. In particular, a
+// later duplicate can make the first otherwise valid interaction ambiguous.
+fn project_interactions(interactions: &[Value]) -> Option<Vec<Value>> {
+    let mut ids = HashSet::new();
+    let mut requests = Vec::new();
+    for interaction in interactions {
+        let id = identifier(&interaction["interactionId"])?;
+        let anchor = interaction.get("anchorRowId")?;
+        let payload = &interaction["payload"];
+        if !ids.insert(id)
+            || (!anchor.is_null() && !valid_counter(anchor))
+            || !interaction["createdAt"].is_number()
+            || interaction["kind"] != payload["kind"]
+        {
+            return None;
+        }
+        let request = match payload["kind"].as_str()? {
+            "permission" => {
+                identifier(&payload["toolCallId"])?;
+                payload["summary"].as_str()?;
+                let tool = payload["toolName"].as_str()?.trim();
+                if tool.is_empty() {
+                    return None;
+                }
+                json!({"id": id, "tool": tool, "input": payload.get("detail")?,
+                    "decisions": permission_decisions(payload)?})
+            }
+            "userInput" => {
+                payload["prompt"].as_str()?;
+                payload["freeText"].as_bool()?;
+                if let Some(options) = payload.get("options") {
+                    let mut option_ids = HashSet::new();
+                    for option in options.as_array()? {
+                        let option_id = identifier(&option["optionId"])?;
+                        if !option_ids.insert(option_id)
+                            || option["label"].as_str()?.trim().is_empty()
+                        {
+                            return None;
+                        }
+                    }
+                }
+                let tool = payload["toolName"].as_str().unwrap_or("等待确认");
+                let input = payload
+                    .get("input")
+                    .filter(|v| !v.is_null())
+                    .unwrap_or(payload);
+                json!({"id": id, "tool": tool, "input": input, "needsInput": true})
+            }
+            _ => return None,
+        };
+        requests.push(request);
+    }
+    Some(requests)
+}
+
+/// V4 transport and conversation snapshots have independent protocol versions.
+/// Incomplete current snapshots can display history but cannot establish idle state.
 pub fn project_snapshot(
     snapshot: &Value,
     workspace: &str,
     reply_models: Option<&BTreeMap<String, ReplyMetadata>>,
 ) -> Result<Value, &'static str> {
     let root = snapshot.as_object().ok_or("ZCode 快照格式无效")?;
+    if snapshot["protocolVersion"].as_u64() != Some(1) {
+        return Err("ZCode 会话快照协议版本不兼容");
+    }
     let session_id = root
         .get("sessionId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .and_then(identifier)
         .ok_or("ZCode 快照缺少 sessionId")?;
     let rows = as_obj(root.get("rows")).ok_or("ZCode 快照缺少 rows")?;
     let window = rows
@@ -87,11 +269,8 @@ pub fn project_snapshot(
         .get("totalCount")
         .and_then(Value::as_u64)
         .unwrap_or(window.len() as u64);
-    let pending_interactions = root
-        .get("pendingInteractions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let pending_interactions = snapshot["pendingInteractions"].as_array();
+    let projected_requests = pending_interactions.and_then(|items| project_interactions(items));
     let log_epoch = root.get("logEpoch").cloned().unwrap_or(Value::Null);
     let revision = root.get("revision").cloned().unwrap_or(Value::Null);
     let seq = root.get("seq").cloned().unwrap_or(Value::Null);
@@ -304,33 +483,44 @@ pub fn project_snapshot(
         .and_then(|t| t.get("status"))
         .and_then(Value::as_str);
 
-    let runtime_known = control_obj.is_some()
-        && works.is_some_and(|list| list.iter().all(Value::is_object))
-        && queue_items.is_some()
+    let routing = snapshot["inputRouting"]["mode"].as_str();
+    let runtime_known = valid_counter(&seq)
+        && valid_counter(&revision)
+        && identifier(&log_epoch).is_some()
+        && projected_requests.is_some()
+        && valid_control(&snapshot["control"])
+        && valid_queue(&snapshot["queue"])
+        && matches!(
+            routing,
+            Some("startNow" | "enqueue" | "guide" | "choice" | "reject")
+        )
         && latest_header.is_none_or(|header| {
             map_turn_state(header.get("state").and_then(Value::as_str)).is_some()
         });
 
     let has_works = works.is_some_and(|list| !list.is_empty());
     let has_queue = queue_items.is_some_and(|list| !list.is_empty());
+    let has_pending = pending_interactions.is_some_and(|items| !items.is_empty());
     let active = has_works
-        || !pending_interactions.is_empty()
+        || has_pending
         || has_queue
+        || matches!(
+            snapshot["control"]["phase"].as_str(),
+            Some("running" | "prewarming")
+        )
+        || snapshot["control"]["stopState"] != "idle"
+        || !snapshot["control"]["apiRetry"].is_null()
         || latest_turn == Some("inProgress");
-
-    let routing = as_obj(root.get("inputRouting"))
-        .and_then(|r| r.get("mode"))
-        .and_then(Value::as_str);
 
     let send_modes = SendModes {
         send: runtime_known && !active && routing == Some("startNow"),
         queue: runtime_known
             && matches!(routing, Some("startNow" | "enqueue" | "guide" | "choice"))
-            && pending_interactions.is_empty(),
+            && !has_pending,
         steer: runtime_known
             && has_works
             && matches!(routing, Some("enqueue" | "guide"))
-            && pending_interactions.is_empty(),
+            && !has_pending,
     };
 
     let error_obj = control_obj
@@ -364,76 +554,8 @@ pub fn project_snapshot(
         }));
     }
 
-    let mut requests = Vec::new();
-    for interaction_val in &pending_interactions {
-        let Some(interaction) = interaction_val.as_object() else {
-            continue;
-        };
-        let Some(interaction_id) = interaction.get("interactionId").and_then(Value::as_str) else {
-            continue;
-        };
-        let payload = as_obj(interaction.get("payload"));
-        let tool = payload
-            .and_then(|p| p.get("toolName"))
-            .and_then(Value::as_str)
-            .unwrap_or("等待确认");
-        let default_input = payload
-            .and_then(|p| {
-                p.get("detail")
-                    .filter(|v| !v.is_null())
-                    .or_else(|| p.get("input").filter(|v| !v.is_null()))
-            })
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-
-        let mut item = Map::new();
-        item.insert("id".into(), Value::String(interaction_id.to_owned()));
-        item.insert("tool".into(), Value::String(tool.to_owned()));
-        item.insert("input".into(), default_input);
-
-        match interaction.get("kind").and_then(Value::as_str) {
-            Some("userInput") => {
-                item.insert("needsInput".into(), Value::Bool(true));
-                let user_input = payload
-                    .and_then(|p| {
-                        p.get("input")
-                            .filter(|v| !v.is_null())
-                            .or_else(|| p.get("request").filter(|v| !v.is_null()))
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        interaction
-                            .get("payload")
-                            .filter(|v| v.is_object())
-                            .cloned()
-                            .unwrap_or_else(|| json!({}))
-                    });
-                item.insert("input".into(), user_input);
-            }
-            Some("permission") => {
-                let options = payload
-                    .and_then(|p| p.get("options"))
-                    .and_then(Value::as_array);
-                let mut decisions = Vec::new();
-                if let Some(options) = options {
-                    for opt in options.iter().filter_map(Value::as_object) {
-                        if matches!(
-                            opt.get("kind").and_then(Value::as_str),
-                            Some("allowOnce" | "deny")
-                        ) && let (Some(id), Some(label)) = (
-                            opt.get("optionId").and_then(Value::as_str),
-                            opt.get("label").and_then(Value::as_str),
-                        ) {
-                            decisions.push(json!({"id": id, "label": label}));
-                        }
-                    }
-                }
-                item.insert("decisions".into(), Value::Array(decisions));
-            }
-            _ => {}
-        }
-        requests.push(Value::Object(item));
-    }
+    let verified_interactions = pending_interactions.filter(|_| projected_requests.is_some());
+    let requests = projected_requests.unwrap_or_default();
 
     let foreground: Vec<&str> = works
         .into_iter()
@@ -516,13 +638,12 @@ pub fn project_snapshot(
         .and_then(Value::as_bool)
         == Some(true);
 
-    let can_stop = control_obj
-        .and_then(|c| c.get("canStop"))
-        .and_then(Value::as_bool)
-        == Some(true)
+    let can_stop = runtime_known
+        && snapshot["control"]["canStop"] == true
+        && snapshot["control"]["stopState"] == "stoppable"
         && foreground.len() == 1;
 
-    let stop_target = if foreground.len() == 1 {
+    let stop_target = if can_stop {
         json!({"executionId": foreground[0]})
     } else {
         json!({})
@@ -580,7 +701,7 @@ pub fn project_snapshot(
             "updatedAt": max_created_at,
         },
         "messages": messages,
-        "requests": pending_interactions,
+        "requests": verified_interactions.map(Vec::as_slice).unwrap_or_default(),
         "control": control_obj.cloned().map(Value::Object).unwrap_or_else(|| json!({})),
         "turns": turns,
         "native": {
@@ -667,58 +788,181 @@ pub fn detached_session(row: &Value, workspace: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{detached_session, project_snapshot};
+    use super::{detached_session, project_interactions, project_snapshot};
+    use crate::rpc_codec::MAX_SAFE_REQUEST_ID;
     use serde_json::{Value, json};
 
     fn base_snapshot() -> Value {
         json!({
+            "protocolVersion": 1,
             "sessionId": "sess_test",
             "revision": 1,
             "seq": 2,
             "logEpoch": "epoch",
-            "control": {"canStop": true, "activeWorks": [{"foregroundExecutionId": "execution"}]},
+            "control": {"phase": "completedSuccess", "sessionEnded": true, "canStop": false,
+                "stopState": "idle", "stopTargetKind": "unknown", "activeWorks": [],
+                "lastError": null, "apiRetry": null},
             "rows": {"totalCount": 0, "window": []},
             "pendingInteractions": [],
-            "queue": {"items": []},
+            "inputRouting": {"mode": "startNow"},
+            "availability": {"compact": {"allowed": true}},
+            "queue": {"items": [], "autoDrain": true},
         })
     }
 
     #[test]
-    fn unknown_control_or_current_turn_does_not_authorize_idle_writes() {
-        for (control, queue, state) in [
-            (Value::Null, Value::Null, "queued"),
-            (
-                json!({"activeWorks": null}),
-                json!({"items": []}),
-                "completedSuccess",
-            ),
-            (json!({"activeWorks": []}), Value::Null, "completedSuccess"),
-            (
-                json!({"activeWorks": []}),
-                json!({"items": null}),
-                "completedSuccess",
-            ),
-            (
-                json!({"activeWorks": []}),
-                json!({"items": []}),
-                "futureState",
-            ),
-            (
-                json!({"activeWorks": []}),
-                json!({"items": []}),
-                "completed",
-            ),
-            (
-                json!({"activeWorks": []}),
-                json!({"items": []}),
-                "interrupted",
-            ),
+    fn a_current_snapshot_requires_explicit_interactions_and_control_state() {
+        let mut missing = base_snapshot();
+        missing.as_object_mut().unwrap().remove("protocolVersion");
+        assert!(project_snapshot(&missing, "/project", None).is_err());
+        for value in [json!(3), json!("1"), Value::Null] {
+            missing["protocolVersion"] = value;
+            assert!(project_snapshot(&missing, "/project", None).is_err());
+        }
+        for (parent, field) in [
+            ("", "pendingInteractions"),
+            ("", "revision"),
+            ("", "logEpoch"),
+            ("", "seq"),
+            ("/queue", "autoDrain"),
+            ("/control", "stopState"),
+            ("/control", "phase"),
         ] {
             let mut snap = base_snapshot();
-            snap["inputRouting"] = json!({"mode": "startNow"});
-            snap["availability"] = json!({"compact": {"allowed": true}});
-            snap["control"] = control;
-            snap["queue"] = queue;
+            snap.pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let detail = project_snapshot(&snap, "/project", None).unwrap();
+            assert_eq!(detail["session"]["runtimeKnown"], false, "{field}");
+            for key in ["send", "queue", "steer", "stop", "compact"] {
+                assert_eq!(detail["capabilities"][key], false, "{field}:{key}");
+            }
+        }
+        for (pointer, value) in [
+            ("/pendingInteractions", json!({})),
+            ("/control/phase", json!("idle")),
+            ("/queue/autoDrain", json!(1)),
+            ("/pendingInteractions", json!([null])),
+        ] {
+            let mut snap = base_snapshot();
+            *snap.pointer_mut(pointer).unwrap() = value;
+            let detail = project_snapshot(&snap, "/project", None).unwrap();
+            assert_eq!(detail["session"]["runtimeKnown"], false, "{pointer}");
+            assert_eq!(detail["capabilities"]["send"], false);
+        }
+    }
+
+    #[test]
+    fn only_current_unambiguous_interactions_project_choices() {
+        let mut snap = base_snapshot();
+        let permission = json!({
+            "interactionId":"req", "kind":"permission", "anchorRowId":null, "createdAt":42,
+            "payload":{"kind":"permission", "toolCallId":"call", "toolName":"Bash",
+                "summary":"Test", "detail":{}, "options":[
+                    {"optionId":"once", "label":"Allow once", "kind":"allowOnce"},
+                    {"optionId":"deny", "label":"Deny", "kind":"deny"}
+                ]}
+        });
+        for (pointer, value) in [
+            ("/payload/kind", json!("userInput")),
+            ("/payload/toolCallId", Value::Null),
+            ("/payload/options/1/optionId", json!("once")),
+            ("/payload/options/0/optionId", json!("fullAccess")),
+            ("/payload/options/0/optionId", json!("workflowRefine")),
+            (
+                "/payload/options/0/optionId",
+                json!("allowAndSwitchGuarded"),
+            ),
+            ("/createdAt", Value::Null),
+        ] {
+            let mut invalid = permission.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            snap["pendingInteractions"] = json!([invalid]);
+            let detail = project_snapshot(&snap, "/project", None).unwrap();
+            assert_eq!(detail["session"]["requests"], json!([]), "{pointer}");
+            assert_eq!(detail["requests"], json!([]), "{pointer}");
+            assert_eq!(detail["capabilities"]["send"], false);
+        }
+        for response in [
+            json!({"decision":"deny"}),
+            json!({"decision":"allow","modifiedInput":{}}),
+            json!({"decision":"allow","permissionUpdates":[{}]}),
+        ] {
+            let mut invalid = permission.clone();
+            invalid["payload"]["options"][0]["response"] = response;
+            assert!(project_interactions(&[invalid]).is_none());
+        }
+        snap["pendingInteractions"] = json!([permission, permission]);
+        let detail = project_snapshot(&snap, "/project", None).unwrap();
+        assert_eq!(detail["session"]["requests"], json!([]));
+        assert_eq!(detail["capabilities"]["send"], false);
+    }
+
+    #[test]
+    fn input_requests_require_current_prompt_and_unique_options() {
+        let mut question = json!({
+            "interactionId":"question", "kind":"userInput", "anchorRowId":1, "createdAt":42,
+            "payload":{"kind":"userInput", "prompt":"Choose", "freeText":false,
+                "options":[{"optionId":"a","label":"A"}, {"optionId":"b","label":"B"}]}
+        });
+        let requests = project_interactions(std::slice::from_ref(&question)).unwrap();
+        assert_eq!(requests[0]["needsInput"], true);
+        assert_eq!(requests[0]["input"]["prompt"], "Choose");
+        question["payload"]["options"][1]["optionId"] = json!("a");
+        assert!(project_interactions(std::slice::from_ref(&question)).is_none());
+        question["payload"] = json!({"kind":"userInput", "request":{"prompt":"legacy"}});
+        assert!(project_interactions(&[question]).is_none());
+    }
+
+    #[test]
+    fn stop_needs_a_current_stoppable_foreground_and_verified_runtime() {
+        let mut snap = base_snapshot();
+        let work = json!({"kind":"primaryTurn", "startedAt":12, "foregroundExecutionId":"exec"});
+        snap["control"]["activeWorks"] = json!([work]);
+        snap["control"]["phase"] = json!("running");
+        snap["control"]["sessionEnded"] = json!(false);
+        snap["control"]["canStop"] = json!(true);
+        snap["control"]["stopState"] = json!("stoppable");
+        snap["control"]["stopTargetKind"] = json!("assistant");
+        snap["inputRouting"]["mode"] = json!("guide");
+        let detail = project_snapshot(&snap, "/project", None).unwrap();
+        assert_eq!(detail["capabilities"]["stop"], true);
+        assert_eq!(detail["capabilities"]["steer"], true);
+        assert_eq!(detail["session"]["stopTarget"]["executionId"], "exec");
+        for (pointer, value) in [
+            ("/seq", json!(MAX_SAFE_REQUEST_ID + 1)),
+            ("/control/activeWorks", json!([work, work])),
+            ("/control/stopState", json!("stopping")),
+            ("/control/activeWorks/0/kind", json!("legacy")),
+            ("/queue/items", json!([{}])),
+            ("/pendingInteractions", Value::Null),
+        ] {
+            let mut invalid = snap.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            let detail = project_snapshot(&invalid, "/project", None).unwrap();
+            assert_eq!(detail["capabilities"]["stop"], false, "{pointer}");
+            assert_eq!(detail["session"]["stopTarget"], json!({}), "{pointer}");
+        }
+    }
+
+    #[test]
+    fn unknown_control_or_current_turn_does_not_authorize_idle_writes() {
+        for (pointer, state) in [
+            (Some("/control"), "completedSuccess"),
+            (Some("/control/activeWorks"), "completedSuccess"),
+            (Some("/queue"), "completedSuccess"),
+            (Some("/queue/items"), "completedSuccess"),
+            (None, "queued"),
+            (None, "futureState"),
+            (None, "completed"),
+            (None, "interrupted"),
+        ] {
+            let mut snap = base_snapshot();
+            if let Some(pointer) = pointer {
+                *snap.pointer_mut(pointer).unwrap() = Value::Null;
+            }
             snap["rows"] = json!({
                 "totalCount": 1,
                 "window": [{"kind": "turnHeader", "rowId": 1, "turnId": "latest", "state": state}]
@@ -739,10 +983,6 @@ mod tests {
     #[test]
     fn old_unknown_turn_does_not_hide_verified_current_idle_or_permission_choices() {
         let mut snap = base_snapshot();
-        snap["control"] = json!({"phase": "idle", "activeWorks": []});
-        snap["queue"] = json!({"items": []});
-        snap["inputRouting"] = json!({"mode": "startNow"});
-        snap["availability"] = json!({"compact": {"allowed": true}});
         snap["rows"] = json!({
             "totalCount": 2,
             "window": [
@@ -762,8 +1002,13 @@ mod tests {
         snap["control"] = Value::Null;
         snap["pendingInteractions"] = json!([{
             "interactionId": "permission",
+            "anchorRowId": null,
+            "createdAt": 42,
             "kind": "permission",
             "payload": {
+                "kind": "permission",
+                "toolCallId": "call",
+                "summary": "Test",
                 "toolName": "Bash",
                 "detail": {"command": "test"},
                 "options": [
@@ -787,15 +1032,13 @@ mod tests {
     #[test]
     fn upstream_rate_limit_failure_and_null_nested_objects_project_safely() {
         let mut snap = base_snapshot();
-        snap["control"] = json!({
-            "phase": "error",
-            "activeWorks": [],
-            "lastError": {
+        snap["control"]["phase"] = json!("error");
+        snap["control"]["sessionEnded"] = json!(false);
+        snap["control"]["lastError"] = json!({
                 "code": "3009",
                 "message": "native busy",
                 "at": 123,
                 "attribution": {"reason": "rate_limited"}
-            }
         });
         snap["inputRouting"] = json!({"mode": "startNow"});
         let detail = project_snapshot(&snap, "/synthetic/project", None).unwrap();

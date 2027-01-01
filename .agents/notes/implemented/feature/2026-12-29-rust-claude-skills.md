@@ -8,7 +8,7 @@ Status: implemented
 
 ## Decision
 
-原生目录的可调用标记只接受当前的 `userInvocable` 布尔字段。带旧拼写或混用两种拼写的命令不可选。若在文件连接器中把旧字段转换成当前字段，Rust 端就无法再辨认旧目录。
+Claude Desktop 的[文件连接器](2026-12-29-windows-claude-desktop-control.md)修订 21 只接受当前的 `userInvocable` 布尔字段。缺少标记、沿用旧拼写、混用两种拼写或内置标记类型错误的命令不可选。内置压缩还必须有唯一的 `compact` 项及明确的 `builtin: true`。若在连接器中补造可调用标记，Rust 端就无法辨认旧目录。Claude Code 使用其原生控制响应的 `argumentHint` 识别已发布的命令。
 
 本机 Claude Code 和受管 SSH、WSL 助手从当前控制响应读取 commands。同会话的 commands_changed 事件替换整份目录。Windows 的 Claude Desktop 通过已认证的文件连接器按 sessionId 查询。发送时由原执行者核验单选和当前目录，再生成一条原生斜杠消息。回执绑定选择、正文和执行者。目录查询沿用本机代次或网关登录归属，不产生原生会话和模型请求。
 

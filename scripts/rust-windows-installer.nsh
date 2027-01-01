@@ -92,10 +92,10 @@
   ${EndIf}
 !macroend
 
-; Reject reparse points from the helper directory through the installation
+; Reject reparse points from each resource directory through the installation
 ; root and all of its parents. Missing directories are valid on first install.
-!macro CmbCheckInstallPath
-  StrCpy $R6 "$INSTDIR\resources\remote\bridge-remote-linux-x64"
+!macro CmbCheckInstallBranch Branch
+  StrCpy $R6 "$INSTDIR\${Branch}"
   ${DoWhile} $R6 != ""
     System::Call 'kernel32::GetFileAttributesW(w "$R6") i.r7 ?e'
     Pop $8
@@ -112,6 +112,11 @@
     ${EndIf}
     ${GetParent} "$R6" $R6
   ${Loop}
+!macroend
+
+!macro CmbCheckInstallPath
+  !insertmacro CmbCheckInstallBranch "resources\remote\bridge-remote-linux-x64"
+  !insertmacro CmbCheckInstallBranch "resources\codex\bridge-codex-hosted-windows-x64"
 !macroend
 
 !macro customCheckAppRunning
@@ -182,6 +187,8 @@
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\resources\remote\bridge-remote-linux-x64\bridge-remote"
   Delete "$INSTDIR\resources\remote\bridge-remote-linux-x64\bridge-remote.manifest.json"
+  Delete "$INSTDIR\resources\codex\bridge-codex-hosted-windows-x64\bridge-codex-hosted.exe"
+  Delete "$INSTDIR\resources\codex\bridge-codex-hosted-windows-x64\bridge-codex-hosted.manifest.json"
   ${If} ${Errors}
     !insertmacro CmbStop 31 "Unable to remove the program files. Close the app and retry."
   ${EndIf}
@@ -192,6 +199,8 @@
   Delete "$INSTDIR\${UNINSTALL_FILENAME}"
   RMDir "$INSTDIR\resources\remote\bridge-remote-linux-x64"
   RMDir "$INSTDIR\resources\remote"
+  RMDir "$INSTDIR\resources\codex\bridge-codex-hosted-windows-x64"
+  RMDir "$INSTDIR\resources\codex"
   RMDir "$INSTDIR\resources"
   RMDir "$INSTDIR"
 !macroend

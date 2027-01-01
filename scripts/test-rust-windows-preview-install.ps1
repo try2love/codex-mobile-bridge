@@ -120,12 +120,14 @@ if (Test-Path -LiteralPath (Join-Path $package 'bridge-gatewayd.exe')) {
     throw 'The Windows desktop package must not include a separate Gateway worker.'
 }
 $previewManifest = Get-Content -LiteralPath (Join-Path $package 'preview-manifest.json') -Raw | ConvertFrom-Json
-if ($previewManifest.formatVersion -notin @(5, 6) -or $previewManifest.files.Count -ne 6) {
-    throw 'The Windows preview manifest does not describe the command host and pinned Linux helper.'
+if ($previewManifest.formatVersion -ne 7 -or $previewManifest.files.Count -ne 8) {
+    throw 'The Windows preview manifest does not describe the command host, Linux helper and Hosted component.'
 }
 $expectedPackageFiles = @(
     'Codex Mobile Bridge.exe', 'LICENSE', 'NOTICE', 'README.md',
     $helperRelativePath.Replace('\', '/'), $helperManifestRelativePath.Replace('\', '/'),
+    'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe',
+    'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json',
     'preview-manifest.json'
 )
 $actualPackageFiles = @(
@@ -151,7 +153,7 @@ if ($packagedHelperManifest.version -cne $helperVersion -or
     $packagedHelperManifest.size -ne (Get-Item -LiteralPath $packagedHelperPath).Length) {
     throw 'The packaged Linux helper does not match its versioned manifest.'
 }
-if ($previewManifest.formatVersion -eq 6 -and
+if ($previewManifest.formatVersion -eq 7 -and
     ($previewManifest.version -cne $productMetadata.version -or
         $previewManifest.identifier -cne $productMetadata.build.appId -or
         $previewManifest.helperVersion -cne $packagedHelperManifest.version)) {
@@ -159,7 +161,12 @@ if ($previewManifest.formatVersion -eq 6 -and
 }
 
 $null = New-Item -ItemType Directory -Path $legacyPackage -Force
-Copy-Item -Path (Join-Path $package '*') -Destination $legacyPackage -Recurse -Force
+$legacyFiles = @($previewManifest.files | Where-Object { $_.path -cnotlike 'resources/codex/*' })
+foreach ($file in $legacyFiles) {
+    $destination = Join-Path $legacyPackage $file.path
+    $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+    Copy-Item -LiteralPath (Join-Path $package $file.path) -Destination $destination
+}
 $legacyManifest = [ordered]@{
     formatVersion = 5
     product = 'Codex Mobile Bridge'
@@ -168,7 +175,7 @@ $legacyManifest = [ordered]@{
     architecture = 'x64'
     executable = 'Codex Mobile Bridge.exe'
     sha256 = $previewManifest.sha256
-    files = @($previewManifest.files)
+    files = $legacyFiles
 }
 [IO.File]::WriteAllText(
     (Join-Path $legacyPackage 'preview-manifest.json'),
@@ -188,16 +195,28 @@ $v6Manifest = [ordered]@{
     architecture = 'x64'
     executable = 'Codex Mobile Bridge.exe'
     sha256 = $previewManifest.sha256
-    files = @($previewManifest.files)
+    files = $legacyFiles
 }
+$v6Package = Join-Path $fixture 'legacy-v6-package'
+$null = [IO.Directory]::CreateDirectory($v6Package)
+Copy-Item -Path (Join-Path $legacyPackage '*') -Destination $v6Package -Recurse -Force
+[IO.File]::WriteAllText(
+    (Join-Path $v6Package 'preview-manifest.json'),
+    (($v6Manifest | ConvertTo-Json -Depth 8) + "`n"),
+    [Text.UTF8Encoding]::new($false)
+)
+$v7Manifest = [ordered]@{}
+foreach ($property in $v6Manifest.GetEnumerator()) { $v7Manifest[$property.Key] = $property.Value }
+$v7Manifest.formatVersion = 7
+$v7Manifest.files = @($previewManifest.files)
 [IO.File]::WriteAllText(
     (Join-Path $package 'preview-manifest.json'),
-    (($v6Manifest | ConvertTo-Json -Depth 8) + "`n"),
+    (($v7Manifest | ConvertTo-Json -Depth 8) + "`n"),
     [Text.UTF8Encoding]::new($false)
 )
 $previewManifest = Get-Content -LiteralPath (Join-Path $package 'preview-manifest.json') -Raw | ConvertFrom-Json
 if ($previewManifest.version -ceq $previewManifest.helperVersion) {
-    throw 'The synthetic v6 package must keep its product and helper versions distinct.'
+    throw 'The synthetic v7 package must keep its product and helper versions distinct.'
 }
 
 $null = New-Item -ItemType Directory -Path $invalidTarget -Force
@@ -300,6 +319,26 @@ if ($legacyManifestRollback.ExitCode -ne 0 -or
     [IO.File]::ReadAllText((Join-Path $legacyTarget 'legacy-sentinel.txt')) -cne 'preserved v5 test installation') {
     $legacyManifestRollback.Output | Write-Output
     throw 'Rollback failed for a synthetic v5 package recorded as transaction v2.'
+}
+
+$v6Target = Join-Path $fixture 'v6-installation\Codex Mobile Bridge'
+$v6Transactions = Join-Path $fixture 'v6-transactions'
+$v6Install = Invoke-CapturedPowerShell $installer @(
+    '-Action', 'Install', '-PackageDirectory', $v6Package, '-InstallDirectory', $v6Target,
+    '-TransactionDirectory', $v6Transactions
+)
+if ($v6Install.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $v6Target 'Codex Mobile Bridge.exe'))) {
+    $v6Install.Output | Write-Output
+    throw 'The earlier six-file v6 package was not accepted for installation and recovery.'
+}
+$v6Record = Get-OnlyTransactionRecord $v6Transactions
+$v6Rollback = Invoke-CapturedPowerShell $installer @(
+    '-Action', 'Rollback', '-Record', $v6Record, '-InstallDirectory', $v6Target,
+    '-TransactionDirectory', $v6Transactions
+)
+if ($v6Rollback.ExitCode -ne 0 -or (Test-Path -LiteralPath $v6Target)) {
+    $v6Rollback.Output | Write-Output
+    throw 'The earlier six-file v6 package did not roll back its first installation.'
 }
 
 $null = New-Item -ItemType Directory -Path $target -Force

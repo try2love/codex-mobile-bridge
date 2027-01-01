@@ -201,26 +201,42 @@ impl DisplayMetadata {
     }
 
     pub fn decorate(&self, scope: &str, row: &SessionDisplayRow) -> Result<SessionDisplayRow> {
+        let mut result = row.clone();
+        self.decorate_batch([(scope, &mut result)])?;
+        Ok(result)
+    }
+
+    /// One consistent read for a mixed list, with a separate scope per entry.
+    pub fn decorate_batch<'a>(
+        &self,
+        rows: impl IntoIterator<Item = (&'a str, &'a mut SessionDisplayRow)>,
+    ) -> Result<()> {
         let _guard = self.lock.lock().unwrap();
         let data = self.read_data()?;
-        let mut result = row.clone();
+        for (scope, row) in rows {
+            Self::apply(&data, scope, row);
+        }
+        Ok(())
+    }
+
+    fn apply(data: &BTreeMap<String, JsonValue>, scope: &str, result: &mut SessionDisplayRow) {
         let Some(group) = data.get(scope).and_then(JsonValue::as_object) else {
-            return Ok(result);
+            return;
         };
         let Some(saved) = group
             .get("sessions")
             .and_then(JsonValue::as_object)
-            .and_then(|s| s.get(&row.id))
+            .and_then(|s| s.get(&result.id))
             .and_then(JsonValue::as_object)
         else {
-            return Ok(result);
+            return;
         };
 
         if let Some(alias) = saved.get("title").and_then(JsonValue::as_str)
             && !alias.is_empty()
-            && !row.supports_native_rename
+            && !result.supports_native_rename
         {
-            result.native_title = row.title.clone();
+            result.native_title = result.title.clone();
             result.title = Some(alias.to_owned());
             result.rename_scope = Some("bridge".into());
         }
@@ -264,8 +280,6 @@ impl DisplayMetadata {
             result.section_name = name;
             result.section_scope = Some("bridge".into());
         }
-
-        Ok(result)
     }
 
     pub fn change(

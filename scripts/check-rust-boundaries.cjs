@@ -21,7 +21,7 @@ const allowed = {
   'bridge-zcode': [],
   'bridge-providers': ['bridge-claude', 'bridge-domain', 'bridge-dsh-package', 'bridge-platform'],
   'bridge-transport': ['bridge-domain', 'bridge-app', 'bridge-network'],
-  'bridge-remote': ['bridge-domain', 'bridge-app', 'bridge-claude', 'bridge-codex', 'bridge-transport', 'bridge-model-catalog'],
+  'bridge-remote': ['bridge-domain', 'bridge-app', 'bridge-claude', 'bridge-codex', 'bridge-transport', 'bridge-model-catalog', 'bridge-platform', 'bridge-providers'],
   'bridge-gateway': ['bridge-domain', 'bridge-app', 'bridge-network', 'bridge-storage', 'bridge-codex', 'bridge-zcode', 'bridge-providers', 'bridge-platform'],
   'bridge-desktop': ['bridge-app', 'bridge-codex', 'bridge-domain', 'bridge-dsh-package', 'bridge-model-catalog', 'bridge-providers', 'bridge-storage', 'bridge-transport', 'bridge-platform', 'bridge-zcode'],
 };
@@ -32,9 +32,10 @@ const external = {
   'bridge-relay': ['anyhow', 'axum', 'base64', 'flate2', 'futures-util', 'hex', 'rand', 'rusqlite', 'serde', 'serde_json', 'sha2', 'subtle', 'tokio', 'tokio-stream', 'tokio-util'],
   'bridge-model-catalog': ['reqwest', 'serde_json'],
   'bridge-app': ['anyhow', 'async-trait', 'uuid'],
+  'bridge-storage': ['anyhow', 'aws-lc-rs', 'base64', 'hex', 'hmac', 'libc', 'pbkdf2', 'rand', 'rusqlite', 'serde', 'serde_json', 'sha2', 'subtle', 'tempfile', 'time', 'url', 'uuid', 'windows-sys', 'zeroize'],
   'bridge-claude': ['anyhow', 'base64', 'semver', 'serde', 'serde_json', 'sha2', 'time', 'tokio', 'uuid'],
   'bridge-zcode': ['base64', 'futures-util', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tokio', 'tokio-tungstenite', 'url', 'uuid', 'zeroize'],
-  'bridge-providers': ['anyhow', 'base64', 'hex', 'hmac', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tempfile', 'time', 'tokio', 'url', 'uuid', 'zeroize'],
+  'bridge-providers': ['anyhow', 'base64', 'hex', 'hmac', 'libc', 'reqwest', 'rusqlite', 'serde', 'serde_json', 'sha2', 'tempfile', 'time', 'tokio', 'tokio-util', 'url', 'uuid', 'zeroize'],
   'bridge-desktop': ['anyhow', 'aws-lc-rs', 'base64', 'hex', 'open', 'reqwest', 'serde', 'serde_json', 'sha2', 'tauri', 'tauri-build', 'tauri-plugin-dialog', 'tempfile', 'tokio', 'uuid', 'windows-sys', 'zeroize'],
   'bridge-tools': ['anyhow', 'base64', 'flate2', 'hex', 'quick-xml', 'regex', 'serde', 'serde_json', 'sha2', 'tempfile', 'tokio', 'toml', 'url', 'uuid'],
 };
@@ -120,6 +121,7 @@ for (const file of rustSourceFiles(path.join(root, 'rust')).filter(file => !file
   for (const marker of retiredPythonMarkers) {
     assert.doesNotMatch(source, marker, `Rust/Tauri source must not invoke the retired Python runtime: ${path.relative(root, file)}`);
   }
+  assert.doesNotMatch(source, /\bgetAuthStatus\b/, `Rust clients must not reintroduce the retired Codex credential-export method: ${path.relative(root, file)}`);
 }
 
 const retiredDesktopFrontendMarkers = [
@@ -179,6 +181,22 @@ for (const file of rustSourceFiles(path.join(root, 'rust', 'desktop'))) {
 
 const platformSourceFiles = rustSourceFiles(path.join(root, 'rust', 'platform')).filter(file => file.endsWith('.rs'));
 const nativeCodexSocketFile = path.join(root, 'rust', 'platform', 'src', 'codex_runtime.rs');
+// The original App's one-writer provider is separate from desktop/CLI
+// management IPC. Only these exact OS adapters may mention this transport.
+const hostedPipeFile = path.join(root, 'rust', 'platform', 'src', 'codex_hosted_pipe.rs');
+const codexPrivateFile = path.join(root, 'rust', 'platform', 'src', 'codex_private.rs');
+const hostedPipeSource = fs.readFileSync(hostedPipeFile, 'utf8');
+const codexPrivateSource = fs.readFileSync(codexPrivateFile, 'utf8');
+assert.match(hostedPipeSource, /cmb-codex-hosted-/, 'The Hosted provider must use its fixed private namespace');
+assert.match(hostedPipeSource, /validate_name\(name\)\?/, 'Every Hosted provider endpoint must validate its fixed namespace');
+for (const proof of ['GetNamedPipeClientProcessId', 'GetNamedPipeServerProcessId', 'GetNamedPipeClientSessionId', 'GetNamedPipeServerSessionId', 'process_snapshot_for_pid', 'verify_peer', 'HostedProcessChain']) {
+  assert.ok(hostedPipeSource.includes(proof), `Hosted native provider identity proof is missing: ${proof}`);
+}
+assert.match(codexPrivateSource, /reject_remote_clients\(true\)/, 'Hosted provider transport must reject remote clients');
+assert.match(codexPrivateSource, /pub\(crate\) fn create_pipe/, 'The generic SID-private creator must remain crate-private');
+assert.match(codexPrivateSource, /SE_DACL_PROTECTED/, 'Hosted provider transport must verify protected user-only ACLs');
+assert.match(fs.readFileSync(path.join(root, 'rust/codex/src/hosted/client.rs'), 'utf8'), /pub\(crate\) async fn connect_admitted/, 'Other crates must enter through an OS-verified Hosted endpoint');
+assert.match(fs.readFileSync(path.join(root, 'rust/codex/src/app_server/client.rs'), 'utf8'), /pub\(crate\) fn from_hosted/, 'Other crates must not construct a Hosted transport without admission');
 const platformServiceMarkers = [
   /\bbridge_gateway\b/,
   /\bRunningGateway\b/,
@@ -203,6 +221,8 @@ for (const file of platformSourceFiles) {
     assert.match(source, /AF_UNIX/, 'The Windows Codex socket exception must remain client-only');
   }
   for (const marker of platformServiceMarkers) {
+    if ([hostedPipeFile, codexPrivateFile].some(allowedFile => path.resolve(file) === path.resolve(allowedFile))
+        && (marker.source === 'named[ _-]?pipe' || marker.source === '(?:std|tokio)::os::windows::named_pipe')) continue;
     assert.doesNotMatch(
       source,
       marker,

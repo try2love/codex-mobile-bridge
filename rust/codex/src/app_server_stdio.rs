@@ -102,7 +102,7 @@ impl StdioAppServer {
         }
         if crate::app_server::current_server_version(&info).is_none() {
             return Err(StdioRequestError::NotSent(
-                "请升级到当前版本的 Codex app-server".into(),
+                "Codex app-server 握手缺少有效的服务标识".into(),
             ));
         }
         server

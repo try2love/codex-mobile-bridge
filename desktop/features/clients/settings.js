@@ -1,5 +1,69 @@
 'use strict';
 
+// The Windows host owns program selection separately from account credentials.
+// Only the default Codex program pane requests paths. Keep the original pin
+// until the user saves, so a concurrent change cannot overwrite another edit.
+class CodexDesktopProgram {
+  constructor(panel,connections){
+    this.panel=panel;
+    this.connections=connections;
+    this.input=panel.executable.input;
+    this.input.oninput=()=>this.update();
+    panel.scanDesktop.onclick=()=>this.change(true);
+    panel.saveDesktop.onclick=()=>this.change(false);
+    this.reset();
+  }
+  reset(){
+    this.visit=null;
+    this.input.value='';
+    this.update();
+  }
+  update(){
+    const {value,busy,scanDesktop,saveDesktop}=this.panel;
+    const ready=this.visit?.ready&&this.connections.activeClientId==='codex'&&
+      !busy&&value?.scope!=='profile'&&clientQuotaSettled(value||{});
+    this.input.disabled=scanDesktop.disabled=!ready;
+    saveDesktop.disabled=!ready||!this.input.value.trim()||this.input.value.trim()===this.visit.previous;
+  }
+  async load(){
+    if(this.visit||this.connections.applicationsButton?.hidden!==false)return;
+    const visit=this.visit={ready:false};
+    this.update();
+    try{
+      const {applications}=await this.connections.api.desktopSessions({action:'client-profiles',operation:'applications'});
+      if(visit!==this.visit)return;
+      const row=applications.find(item=>item.family==='codex'&&item.surface==='');
+      if(typeof row?.application!=='string')throw Error('程序路径设置无效');
+      visit.previous=row.application;
+      this.input.value=row.application||row.detected||'';
+      visit.ready=true;
+      if(row.missing)this.connections.feedback(BridgeI18n.t('原路径已不可用，请重新选择或恢复自动识别。'),true);
+    }catch(error){
+      if(visit===this.visit){this.reset();this.connections.feedback(BridgeI18n.t(error.message),true);}
+    }finally{if(visit===this.visit)this.update();}
+  }
+  async change(scan){
+    const visit=this.visit;
+    if(!visit?.ready||(scan?this.panel.scanDesktop:this.panel.saveDesktop).disabled)return;
+    visit.ready=false;
+    this.update();
+    const request=scan?{operation:'scan-codex'}:
+      {operation:'set-application',family:'codex',surface:'',application:this.input.value.trim()};
+    try{
+      await this.connections.api.desktopSessions({action:'client-profiles',previous:visit.previous,...request});
+    }catch(error){
+      if(visit===this.visit){visit.ready=true;this.update();this.connections.feedback(BridgeI18n.t(error.message),true);}
+      return;
+    }
+    if(visit===this.visit){
+      this.connections.feedback(BridgeI18n.t('配置已保存'));
+      this.reset();
+      await this.load();
+    }
+    await this.connections.refreshClients(true);
+  }
+}
+
 // A tab changes presentation only. The account panels own drafts, capability
 // checks and commands, including the confirmation before switching a provider.
 class ClientSettings {
@@ -46,6 +110,7 @@ class ClientSettings {
   }
   select(id) {
     this.observer.disconnect();
+    this.codex?.desktopProgram?.reset();
     if(this.id!==id)this.resetEditors();
     this.id=id;this.client=null;this.current='';this.wsl=null;this.sections=[];
     this.refreshTarget=null;this.tabs.replaceChildren();this.header.hidden=!id;
@@ -57,9 +122,12 @@ class ClientSettings {
       for(const editor of section.querySelectorAll('[data-client-editor]'))editor.enrollment?.reset();
     }
   }
-  mountCodex(panel,continuation) {
+  mountCodex(panel,continuation,connections) {
     if(!panel)return;
     this.codex=panel;
+    if(connections?.api.desktopServiceMode==='cli-only'&&connections.api.platform==='win32'){
+      panel.desktopProgram=new CodexDesktopProgram(panel,connections);
+    }
     const pane=(key,...nodes)=>{for(const node of nodes)node.dataset.clientPane=key;};
     const {root,tools,reminders,updates,desktopSettings,desktopRuntime,recover,sshHosts,globalReset}=panel;
     this.mountAccounts(panel);
@@ -104,6 +172,7 @@ class ClientSettings {
   }
   setEnvironment(provider,panel) {
     if(provider!==this.id)return;
+    if(provider==='codex'&&panel!==this.wsl)this.codex?.desktopProgram?.reset();
     if(panel!==this.wsl)this.resetEditors();
     this.wsl=panel;this.current='';
   }
@@ -173,6 +242,7 @@ class ClientSettings {
     const target=[...this.tabs.children].find(b=>b.dataset.clientTab===key);
     if(!target&&this.tabs.childElementCount)return;
     this.current=key;
+    if(key==='program'&&this.id==='codex'&&!this.isWsl)void this.codex?.desktopProgram?.load();
     for(const b of this.tabs.children)b.setAttribute('aria-pressed',String(b===target));
     for(const section of this.sections){
       section.dataset.clientView=key;

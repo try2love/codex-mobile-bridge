@@ -1,4 +1,4 @@
-//! Claude Desktop revision 20. A Desktop row cannot be used as a Claude Code
+//! Claude Desktop revision 21. A Desktop row cannot be used as a Claude Code
 //! resume target, even if its native id is a UUID.
 mod control;
 use super::{ClaudeCapabilities, HistoryEvent, timing, transcript, turns};
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub const REVISION: u64 = 20;
+pub const REVISION: u64 = 21;
 pub const PREFIX: &str = "claude:desktop:";
 const INVALID: &str = "Claude Desktop 会话信息无效，请刷新列表";
 const CHANGED: &str = "Claude Desktop 会话已变化，请刷新列表";

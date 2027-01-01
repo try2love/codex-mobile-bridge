@@ -17,17 +17,29 @@ fn remote_fixture(temp: &Path) -> Result<(Console, PathBuf, String, String)> {
     }
     let local = temp.join("local");
     fs::create_dir(&local)?;
-    let hosts = local.join(".codex-global-state.json");
-    fs::write(
-        &hosts,
-        serde_json::to_vec(&json!({
-            "codex-managed-remote-connections":[{"hostId":"ssh:fixture", "alias":"cmb-creation.invalid"}]
-        }))?,
+    let hosts = local.join(".codex-global-state.sqlite");
+    let db = rusqlite::Connection::open(&hosts)?;
+    db.execute_batch(
+        "CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key))",
+    )?;
+    db.execute(
+        "INSERT INTO settings VALUES('global', 'codex-managed-remote-connections', ?1)",
+        [json!([{"hostId":"ssh:fixture", "alias":"cmb-creation.invalid"}]).to_string()],
     )?;
     let directory = Directory::open(temp.join("settings"))?;
     let mut console = Console::new(directory, local)?;
     console.set_remote_access(RemoteAccess::for_executable(&temp.join("Bridge.exe")));
     Ok((console, hosts, root, user))
+}
+
+fn revoke_host(hosts: &Path) -> Result<()> {
+    let db = rusqlite::Connection::open(hosts)?;
+    let count = db.execute(
+        "DELETE FROM settings WHERE scope='global' AND key='codex-managed-remote-connections'",
+        [],
+    )?;
+    ensure!(count == 1);
+    Ok(())
 }
 
 #[tokio::test]
@@ -78,7 +90,7 @@ async fn packaged_claude_history_checks_the_registered_source() -> Result<()> {
             recent["history"]["before"].clone(),
         ));
     }
-    fs::write(hosts, b"{}")?;
+    revoke_host(&hosts)?;
     ensure!(list(&ssh).await.is_err());
     ensure!(console.claude_live_sessions.read().await.is_empty());
     Ok(())
@@ -251,7 +263,7 @@ async fn packaged_claude_control_is_bound_to_the_selected_host() -> Result<()> {
             );
             ensure!(state().await.is_err());
         } else {
-            fs::write(&hosts, b"{}")?;
+            revoke_host(&hosts)?;
             ensure!(state().await.is_err());
         }
         eprintln!(
@@ -469,6 +481,22 @@ async fn packaged_cli_creation_survives_helper_exit_and_checks_target() -> Resul
     let wsl_key = &wsl_list["projects"][0]["key"];
     let ssh_key = &ssh_list["projects"][0]["key"];
     ensure!(wsl_key != ssh_key);
+    let cold = if env::var("CMB_TEST_CREATION_TURNS").as_deref() == Ok("loopback-hold") {
+        // The fixture seeds a saved CLI thread through a separate process
+        // before starting the shared daemon. Its provenance is known but cold.
+        let listing = console
+            .action("codexWslSessions", json!({"hostId":wsl}))
+            .await?;
+        let rows = listing["sessions"]
+            .as_array()
+            .context("missing seed index")?;
+        ensure!(rows.len() == 1 && rows[0]["source"] == "cli");
+        Some(Uuid::parse_str(
+            rows[0]["id"].as_str().context("missing seed thread")?,
+        )?)
+    } else {
+        None
+    };
     for (transport, host, key, other_key, title) in [
         ("Remote", ssh, ssh_key, wsl_key, "SSH 创建"),
         ("Wsl", wsl, wsl_key, ssh_key, ""),
@@ -528,11 +556,11 @@ async fn packaged_cli_creation_survives_helper_exit_and_checks_target() -> Resul
         eprintln!(
             "{transport} verified native project, model, creation, receipt and empty history"
         );
-        if env::var("CMB_TEST_CREATION_TURNS").as_deref() == Ok("loopback-hold") {
-            verify_loaded_turn(&console, transport, host, thread).await?;
+        if let Some(cold) = cold {
+            verify_loaded_turn(&console, transport, host, thread, cold).await?;
         }
     }
-    fs::write(hosts, b"{}")?;
+    revoke_host(&hosts)?;
     ensure!(
         console
             .action("codexRemoteCreation", projects(ssh))
@@ -549,16 +577,29 @@ async fn verify_loaded_turn(
     transport: &str,
     host: &str,
     thread: &Value,
+    cold: Uuid,
 ) -> Result<()> {
     let observe = format!("codex{transport}Observe");
     let send = format!("codex{transport}Send");
     let stop = format!("codex{transport}Stop");
     let target = json!({"hostId":host,"thread":thread});
-    let absent = console
-        .action(&observe, json!({"hostId":host,"thread":Uuid::new_v4()}))
-        .await?;
+    // An unknown UUID has no indexed source from which to select an owner.
+    ensure!(
+        console
+            .action(&observe, json!({"hostId":host,"thread":Uuid::new_v4()}))
+            .await
+            .is_err()
+    );
+    let unloaded = console
+        .action(&observe, json!({"hostId":host,"thread":cold}))
+        .await
+        .context("indexed cold thread observation")?;
     let observation = |value: &Value| value.get("observation").unwrap_or(value).clone();
-    ensure!(observation(&absent)["loaded"] == false && absent["activeTurnId"].is_null());
+    ensure!(
+        observation(&unloaded)["loaded"] == false
+            && observation(&unloaded)["reason"] == "notLoaded"
+            && unloaded["activeTurnId"].is_null()
+    );
     let idle = console
         .action(&observe, target.clone())
         .await

@@ -3,7 +3,7 @@ use std::fmt;
 use url::Url;
 
 const ORIGIN_HOST: &str = "zcode.z.ai";
-const REMOTE_PATH: &str = "/remote/v4";
+pub(super) const REMOTE_PATH: &str = "/remote/v4";
 const MAX_DEVICE_ID_BYTES: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +52,15 @@ impl fmt::Display for LinkError {
 impl std::error::Error for LinkError {}
 
 pub fn parse_link(value: &str) -> Result<RemoteLink, LinkError> {
+    let (url, sid, mid) = parse_remote_url(value)?;
+    Ok(RemoteLink {
+        url: url.into(),
+        sid,
+        mid,
+    })
+}
+
+pub(super) fn parse_remote_url(value: &str) -> Result<(Url, String, String), LinkError> {
     let input = value.trim_matches(|character: char| character <= '\u{20}');
     let url = Url::parse(input).map_err(|_| LinkError::InvalidUrl)?;
 
@@ -86,11 +95,7 @@ pub fn parse_link(value: &str) -> Result<RemoteLink, LinkError> {
         return Err(LinkError::MissingDeviceInfo);
     }
 
-    Ok(RemoteLink {
-        url: url.into(),
-        sid,
-        mid,
-    })
+    Ok((url, sid, mid))
 }
 
 fn assign_once<T>(slot: &mut Option<T>, value: T) -> Result<(), LinkError> {

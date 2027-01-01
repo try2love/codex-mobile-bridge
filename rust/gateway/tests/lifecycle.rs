@@ -373,7 +373,7 @@ async fn display_preferences_publish_only_committed_revisions_and_survive_restar
     assert_eq!(id.as_str().unwrap().len(), 32);
     assert_eq!(
         auth["displayPreferences"],
-        json!({"gatewayId":id,"version":1,"sync":true})
+        json!({"gatewayId":id,"version":1,"sync":true,"sessionLists":true})
     );
     assert!(
         auth["updateTopics"]
@@ -403,6 +403,8 @@ async fn display_preferences_publish_only_committed_revisions_and_survive_restar
     );
     for bad in [
         json!({"key":"other","value":{}}),
+        json!({"key":"list-source:claude","value":{"value":"desktop"}}),
+        json!({"key":"list-mode:codex","value":{"value":"project","query":"private"}}),
         json!({"key":"appearance","value":[]}),
         json!({"key":"appearance","value":{},"ifAbsent":1}),
         json!({"key":"appearance","value":{},"extra":false}),
@@ -461,6 +463,18 @@ async fn display_preferences_publish_only_committed_revisions_and_survive_restar
             .await
             .is_err()
     );
+    let choice = json!({"key":"list-source:antigravity","value":{"value":"app"}});
+    let saved = write(&endpoint)
+        .json(&choice)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
+    assert_eq!(saved["revision"], 6);
+    assert_eq!(saved["values"]["list-source:antigravity"], choice["value"]);
+    assert_eq!(saved["values"]["appearance"], first["values"]["appearance"]);
+    assert_eq!(next_update(&mut stream).await?["changed"], json!([1]));
     drop(stream);
     gateway.stop().await?;
     let reopened = RunningGateway::start(&directory).await?;
@@ -477,7 +491,7 @@ async fn display_preferences_publish_only_committed_revisions_and_survive_restar
         .error_for_status()?
         .json::<Value>()
         .await?;
-    assert_eq!(result, first);
+    assert_eq!(result, saved);
     reopened.stop().await
 }
 

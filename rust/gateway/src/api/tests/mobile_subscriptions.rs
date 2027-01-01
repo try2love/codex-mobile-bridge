@@ -21,6 +21,100 @@ async fn next_signal(stream: &mut axum::body::BodyDataStream) -> Option<Bytes> {
 }
 
 #[tokio::test]
+async fn deepseek_native_events_share_a_listener_and_only_invalidate_the_bound_session() {
+    use super::transfer_browser::{seed_deepseek, stop_deepseek};
+    use bridge_providers::deepseek::Pinned;
+    use tokio::io::AsyncWriteExt;
+
+    let fixture = api_fixture(None);
+    let root = fixture._temp.path();
+    let project = root.join("work");
+    std::fs::create_dir(&project).unwrap();
+    let mut plugin = seed_deepseek(root, &project, false).await.unwrap();
+    let file = root.join("home/profiles/selected/codex-mobile-bridge/binding.json");
+    let pinned = Pinned::read(&file).unwrap();
+    let id = Uuid::new_v5(&pinned.instance_id, b"session-one").to_string();
+    let enable = json!({"provider":"deepseek","enabled":true});
+    assert_eq!(
+        api_request(&fixture, Method::POST, "/api/clients", enable)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let subscribe = || async {
+        let request = subscription(&fixture)
+            .method(Method::POST)
+            .header(header::ORIGIN, ORIGIN)
+            .header("x-csrf-token", &fixture.csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"specs":[
+                    {"kind":"list","provider":"deepseek","entry":""},
+                    {"kind":"session","provider":"deepseek","entry":"","host":"local","id":id}
+                ]})
+                .to_string(),
+            ))
+            .unwrap();
+        let response = router(fixture.service.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().into_data_stream()
+    };
+    let read = async |stream: &mut axum::body::BodyDataStream| -> Value {
+        let bytes = next_signal(stream).await.unwrap();
+        serde_json::from_slice(bytes.strip_prefix(b"data: ").unwrap()).unwrap()
+    };
+    let service = &fixture.service;
+    let mut events = service.updates.subscribe_session_invalidations();
+    let mut first = subscribe().await;
+    let mut second = subscribe().await;
+    let generation = service.deepseek.current().unwrap().generation;
+    let initial = timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        initial,
+        crate::updates::Invalidation::Deepseek {
+            generation,
+            id: id.clone()
+        }
+    );
+    for stream in [&mut first, &mut second] {
+        while read(stream).await["changed"] != json!([0, 1]) {}
+    }
+    let listener = service
+        .updates
+        .watch_deepseek(&service.deepseek, generation, &id)
+        .unwrap();
+    assert_eq!(Arc::strong_count(&listener), 3);
+    let weak = Arc::downgrade(&listener);
+    drop(listener);
+    plugin
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"signal")
+        .await
+        .unwrap();
+    for stream in [&mut first, &mut second] {
+        assert_eq!(read(stream).await, json!({"changed":[1],"unavailable":[]}));
+    }
+    drop((first, second));
+    timeout(Duration::from_secs(3), async {
+        while weak.upgrade().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!root.join("operations.jsonl").exists());
+    stop_deepseek(plugin).await.unwrap();
+}
+
+#[tokio::test]
 async fn native_stream_rejects_invalid_handshakes_and_shares_web_capacity() {
     let fixture = api_fixture(None);
     let routes = router(fixture.service.clone());

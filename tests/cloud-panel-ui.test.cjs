@@ -5,7 +5,7 @@ const copy=value=>JSON.parse(JSON.stringify(value));
 const grant={required:true,active:true,expires_at:'2030-06-01T00:00:00Z',server_time:'2030-05-01T00:00:00Z'};
 const account={configured:true,enabled:true,origin:'https://relay.example.test',account_id:'account-original',gateway_id:'gateway-original',login:'original-user',entitlement:grant,entitlement_error:'',runtime:{state:'connected'},bindings:[],web_access:{allowed:false,revision:0,error:''}};
 
-function fixture(){
+function fixture(readOnlyProfiles=false){
   const events=new Map(),timers=[],calls=[],responses={};
   let document,now=Date.parse('2030-05-01T00:00:00Z'),status={configured:false,enabled:false,entitlement:null,runtime:{state:'stopped'},bindings:[]};
   // Parse just the production panel's markup; no browser, Electron or live IPC runs.
@@ -78,6 +78,7 @@ function fixture(){
   let request=respond;
   class Clock extends Date{static now(){return now;}}
   const context=vm.createContext({document,Date:Clock,URL,TextEncoder,CustomEvent:class{constructor(type){this.type=type;}},localStorage:{getItem(){return null;},setItem(){}},setTimeout:fn=>{timers.push(fn);return timers.length;},clearTimeout:id=>{if(id)timers[id-1]=null;},window:{confirm:()=>false,bridgeDesktop:{cloud:async payload=>{calls.push(copy(payload));const scope=copy(status.profiles?.find(row=>row.profile_id===payload.profile_id)||status);const value=await request(payload);return payload.action==='devices'?{origin:scope.origin,account_id:scope.account_id,gateway_id:scope.gateway_id,connection_generation:scope.connection_generation,...value}:value;}}}});
+  context.window.bridgeDesktop.cloudProfilesReadOnly=readOnlyProfiles;
   for(const file of ['web/shared/i18n.js','desktop/features/connections/cloud.js'])vm.runInContext(fs.readFileSync(path.join(root,file),'utf8'),context,{filename:file});
   const node=key=>document.querySelector('[data-cloud-'+key+']');
   const flush=()=>new Promise(resolve=>setImmediate(resolve));
@@ -674,8 +675,8 @@ test('a replaced device row cannot change permission after switching cloud accou
   assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
 });
 
-function multipleAccounts(){
-  const ui=fixture(),a={...copy(account),profile_id:'a'.repeat(64),connection_generation:1};
+function multipleAccounts(readOnlyProfiles=false){
+  const ui=fixture(readOnlyProfiles),a={...copy(account),profile_id:'a'.repeat(64),connection_generation:1};
   const b={...copy(a),profile_id:'b'.repeat(64),account_id:'second-account',login:'second-user'};
   const c={...copy(a),profile_id:'c'.repeat(64),origin:'https://custom.example.test',login:'custom-user'};
   let profiles=[a,b,c],generation=1;
@@ -683,6 +684,7 @@ function multipleAccounts(){
   const respond=payload=>{
     const profile=profiles.find(item=>item.profile_id===payload.profile_id);
     if(payload.action==='status')return payload.profile_id?copy({...profile,profiles_generation:generation}):aggregate();
+    if(payload.action==='entitlement')return copy({...profile.entitlement,profile_id:profile.profile_id,connection_generation:profile.connection_generation});
     if(payload.action==='set-enabled'){
       profile.enabled=payload.enabled;profile.connection_generation++;profile.runtime={state:payload.enabled?'connecting':'disabled'};
       generation++;return copy({...profile,profiles_generation:generation});
@@ -855,12 +857,90 @@ test('a failed cloud toggle restores the switch and leaves other account control
   assert.equal(ui.calls.filter(call=>call.action!=='devices').length,1);
 });
 
-test('a stopped cloud account exposes settings without polling its devices',async()=>{
-  const {ui,a,toggle,open}=multipleAccounts();
-  await toggle(a.profile_id,false);ui.calls.length=0;await open(a.profile_id);await ui.tick(6000);
+test('Tauri scopes automatic and manual expiry checks without offering gateway writes',async()=>{
+  const {ui,a,aggregate,open,selector}=multipleAccounts(true);
+  a.enabled=false;
+  a.connection_generation=7;
+  delete a.web_access;
+  ui.update(aggregate(),'/synthetic/gateway');
+  ui.calls.length=0;
+  await open(a.profile_id);
+  assert.equal(selector('profile-enabled',a.profile_id).disabled,true);
+  assert.equal(ui.node('logout').hidden,true);
+  assert.equal(ui.node('web-state').hidden,true);
+  assert.equal(ui.node('state').textContent,'Cloud connection off on this computer');
+  await ui.node('refresh-entitlement').onclick();
+  assert.deepEqual(ui.calls,[false,true].map(manual=>({action:'entitlement',profile_id:a.profile_id,
+    dataDir:'/synthetic/gateway',connection_generation:7,manual})));
+});
+
+test('opening a disabled connection checks only its expiry and explains the local switch',async()=>{
+  const {ui,a,aggregate,open,selector}=multipleAccounts();
+  a.enabled=false;
+  a.runtime={state:'disabled'};
+  a.web_access={allowed:false,revision:0,error:'web_access_unavailable'};
+  a.entitlement={...grant,expires_at:'2027-01-05T08:41:35Z',server_time:'2026-12-05T07:00:00Z'};
+  const old=aggregate();
+  ui.update(old,'/synthetic/gateway');
+  a.entitlement={...grant,expires_at:'2035-03-24T08:41:35Z',server_time:'2026-12-31T05:00:00Z'};
+  ui.calls.length=0;
+  await open(a.profile_id);
+  ui.language('zh');
+  await ui.tick(60000);
+  assert.match(ui.node('entitlement').textContent,/2035/);
+  assert.match(ui.node('state').textContent,/本机云连接已关闭/);
+  assert.equal(ui.node('web-state').hidden,true);
+  assert.equal(selector('profile-enabled',a.profile_id).checked,false);
   assert.equal(ui.node('web-allow').disabled,true);
-  assert.deepEqual(ui.calls.filter(call=>call.action!=='devices'),[]);
+  assert.deepEqual(ui.calls,[{action:'entitlement',profile_id:a.profile_id,dataDir:'/synthetic/gateway'}]);
+  ui.update(old,'/synthetic/gateway');
+  assert.match(ui.node('entitlement').textContent,/2035/);
+  const prior=old.profiles.find(row=>row.profile_id===a.profile_id);
+  prior.entitlement=null;
+  ui.update(old,'/synthetic/gateway');
+  assert.match(ui.node('entitlement').textContent,/2035/);
+  prior.entitlement={...a.entitlement,expires_at:'2028-01-01T00:00:00Z',server_time:'2026-12-31T06:00:00Z'};
+  ui.update(old,'/synthetic/gateway');
+  assert.match(ui.node('entitlement').textContent,/2028/);
   assert.equal(ui.node('logout').hidden,false);
+});
+
+test('failed service reads do not present stale expiry as current and can be retried without renewing',async()=>{
+  const {ui,a,open,respond}=multipleAccounts();
+  ui.setRequest(payload=>{
+    if(payload.action==='entitlement')throw Error('network_or_certificate_error');
+    return respond(payload);
+  });
+  await open(a.profile_id);
+  assert.equal(ui.node('entitlement').textContent,'Cloud service status could not be verified.');
+  assert.equal(ui.node('refresh-entitlement').disabled,false);
+  ui.setRequest(respond);
+  a.entitlement={...grant,active:false,server_time:'2030-06-02T00:00:00Z'};
+  await ui.node('refresh-entitlement').onclick();
+  assert.equal(ui.node('entitlement').textContent,'Cloud service inactive');
+  assert.equal(ui.calls.filter(call=>call.action==='entitlement').length,2);
+  assert.equal(ui.calls.some(call=>['redeem','login','set-enabled'].includes(call.action)),false);
+});
+
+test('an outstanding expiry read cannot replace another account or a newer connection',async()=>{
+  const {ui,a,b,open,respond,aggregate}=multipleAccounts();
+  let finish;
+  ui.setRequest(payload=>payload.action==='entitlement'&&payload.profile_id===a.profile_id?
+    new Promise(resolve=>finish=resolve):respond(payload));
+  const stale={...grant,expires_at:'2040-01-01T00:00:00Z',profile_id:a.profile_id,connection_generation:1};
+  await open(a.profile_id);
+  assert.equal(ui.node('refresh-entitlement').disabled,true);
+  assert.equal(ui.node('entitlement').textContent,'Checking service expiry…');
+  ui.node('close-profile').onclick();
+  await open(b.profile_id);
+  finish(stale);await ui.flush();
+  assert.match(ui.node('entitlement').textContent,/2030/);
+  ui.node('close-profile').onclick();
+  await open(a.profile_id);
+  a.connection_generation++;
+  ui.update(aggregate());
+  finish(stale);await ui.flush();
+  assert.match(ui.node('entitlement').textContent,/2030/);
 });
 
 test('an older desktop snapshot cannot restore a stopped or removed cloud profile',async()=>{

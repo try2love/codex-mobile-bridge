@@ -120,6 +120,11 @@ fn acknowledged(reply: &Value) -> bool {
 
 impl LiveCodexThread {
     pub(super) fn release_target(&self, login: Option<&str>) -> Result<Option<Target>> {
+        // The App owns the shared stdio subscription. CLI hangup must never
+        // unsubscribe it or stop the App's tasks when releasing Bridge.
+        if self.is_hosted() {
+            return Ok(None);
+        }
         let Some(key) = self.subscription.lock().unwrap().key_for(login) else {
             return Ok(None);
         };

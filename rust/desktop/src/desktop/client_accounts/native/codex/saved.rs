@@ -52,7 +52,6 @@ fn connection(row: &LegacyApiAccount) -> Result<ApiConnection> {
 pub(in crate::desktop) struct Choices {
     directory: Option<LocalDirectoryIdentity>,
     pub(super) rows: HashMap<String, Binding>,
-    pub(super) routes: HashMap<String, (String, String)>,
 }
 
 impl Choices {
@@ -64,7 +63,6 @@ impl Choices {
     ) -> Result<HashMap<String, LegacyCredentialState>> {
         let directory = profiles.saved_codex_accounts().ok();
         let mut choices = HashMap::new();
-        let mut routes = HashMap::new();
         let states = inspect_legacy_account_credentials(accounts, rows, |credential| {
             if directory.is_none() {
                 return;
@@ -72,12 +70,6 @@ impl Choices {
             let (id, binding) = match credential {
                 LegacyCredential::Api(row) => {
                     let binding = Binding::api(row);
-                    if let (Ok(_), Some(model)) = (&binding, row.model()) {
-                        routes.insert(
-                            row.id().to_owned(),
-                            (row.base_url().to_owned(), model.to_owned()),
-                        );
-                    }
                     (row.id(), binding)
                 }
                 LegacyCredential::ChatGpt(row) => (row.id(), Binding::chatgpt(row)),
@@ -89,7 +81,6 @@ impl Choices {
         if directory.is_some() && directory == profiles.saved_codex_accounts().ok() {
             self.directory = directory;
             self.rows = choices;
-            self.routes = routes;
         }
         Ok(states)
     }

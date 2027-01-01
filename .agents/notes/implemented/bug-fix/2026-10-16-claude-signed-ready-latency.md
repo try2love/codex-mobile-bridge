@@ -10,7 +10,7 @@ Status: implemented
 
 [Windows Tauri](../feature/2026-12-29-windows-claude-desktop-control.md)使用单个工作线程串行处理初始化、回执和退出。对外发布就绪前完成签名确认、助手清理尝试和原进程复核。以下清理与就绪并行的顺序适用于 Python 宿主。
 
-Claude 文件连接按[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)核验签名和修订 20，交接协议单独声明版本 1。收到同修订原连接确认、无在途读写且再次核对持有者后，才能换用新组件。macOS 静默恢复继续保留前台授权边界。
+Claude 文件连接按[当前 AI 协议](../simplification/2026-12-28-current-ai-protocols.md)核验签名和修订 21，交接协议单独声明版本 1。收到同修订原连接确认、无在途读写且再次核对持有者后，才能换用新组件。macOS 静默恢复继续保留前台授权边界。
 
 当前连接器的已签名回执被接受后，如果此前读取探测失败，还需既有探测成功，然后在关闭 DevTools 前将邮箱标记为可供普通调用。原生清理继续运行，在结果已知前报告 `consoleCleanupPending`。清理失败保留现有手动关闭提示。代次、归属、取消、完整源码注入和未确认写入检查继续有效。
 

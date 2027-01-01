@@ -459,10 +459,19 @@ fn parse_delivery(value: &str) -> Result<Delivery> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use anyhow::Context;
     use bridge_domain::{
         CanonicalPath, DaemonProcessIdentity, PathFlavor, RuntimeOwnerIdentity,
         RuntimeSocketIdentity, Source, ThreadProvenance,
     };
+
+    fn private_tempdir() -> Result<tempfile::TempDir> {
+        let directory = tempfile::tempdir()?;
+        #[cfg(unix)]
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))?;
+        Ok(directory)
+    }
 
     fn owner() -> CodexOwnerIdentity {
         let home = CanonicalPath::new("/home/user/.codex", PathFlavor::Posix).unwrap();
@@ -495,7 +504,8 @@ mod tests {
                     )
                     .unwrap(),
                     peer_pid: 42,
-                },
+                }
+                .into(),
             },
             proxy_generation: 1,
         }
@@ -503,7 +513,7 @@ mod tests {
 
     #[test]
     fn creation_reservations_survive_process_exit_and_bind_the_saved_thread() -> Result<()> {
-        let dir = tempfile::tempdir()?;
+        let dir = private_tempdir()?;
         let store = WriteReceipts::open(dir.path())?;
         let request = Uuid::new_v4();
         let binding = [7; 32];
@@ -541,7 +551,7 @@ mod tests {
 
     #[test]
     fn unknown_receipt_is_never_reserved_for_a_second_dispatch() -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let store = WriteReceipts::open(temp.path())?;
         let owner = owner();
         let request = Uuid::from_u128(2);
@@ -559,7 +569,7 @@ mod tests {
 
     #[test]
     fn completed_receipt_returns_the_saved_delivery_without_dispatch() -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let store = WriteReceipts::open(temp.path())?;
         let owner = owner();
         let request = Uuid::from_u128(3);
@@ -574,7 +584,7 @@ mod tests {
 
     #[test]
     fn unknown_send_receipt_is_never_reserved_for_a_second_dispatch() -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let store = WriteReceipts::open(temp.path())?;
         let owner = owner();
         let request = Uuid::from_u128(5);
@@ -596,7 +606,7 @@ mod tests {
 
     #[test]
     fn completed_send_receipt_returns_saved_delivery_without_dispatch() -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let store = WriteReceipts::open(temp.path())?;
         let owner = owner();
         let request = Uuid::from_u128(6);
@@ -611,7 +621,7 @@ mod tests {
 
     #[test]
     fn request_identity_cannot_cross_between_stop_and_send() -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let store = WriteReceipts::open(temp.path())?;
         let owner = owner();
         let stop_request = Uuid::from_u128(7);
@@ -630,9 +640,11 @@ mod tests {
 
     #[test]
     fn unknown_receipt_survives_helper_cache_upgrade() -> Result<()> {
-        let temp = tempfile::tempdir()?;
+        let temp = private_tempdir()?;
         let state = temp.path().join(".local/state/codex-mobile-bridge");
         fs::create_dir_all(&state)?;
+        #[cfg(unix)]
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700))?;
         let owner = owner();
         let request = Uuid::from_u128(4);
         let old_helper = WriteReceipts::open(&state)?;
@@ -651,13 +663,30 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn receipt_cache_rejects_public_permissions_without_repair() -> Result<()> {
+        for mode in [0o755, 0o770, 0o707] {
+            let temp = private_tempdir()?;
+            fs::set_permissions(temp.path(), fs::Permissions::from_mode(mode))?;
+            let error = WriteReceipts::open(temp.path())
+                .err()
+                .context("public receipt cache was accepted")?;
+            assert_eq!(error.to_string(), "write receipt directory is not private");
+            assert_eq!(fs::metadata(temp.path())?.mode() & 0o777, mode);
+            assert_eq!(fs::read_dir(temp.path())?.count(), 0);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn receipt_database_rejects_active_and_dangling_symlinks() -> Result<()> {
         use std::os::unix::fs::symlink;
 
         for dangling in [false, true] {
-            let temp = tempfile::tempdir()?;
+            let temp = private_tempdir()?;
             let cache = temp.path().join("cache");
             fs::create_dir(&cache)?;
+            fs::set_permissions(&cache, fs::Permissions::from_mode(0o700))?;
             let writes = cache.join("writes");
             fs::create_dir(&writes)?;
             let database = writes.join("receipts.sqlite3");
@@ -669,7 +698,13 @@ mod tests {
                 target
             };
             symlink(&target, &database)?;
-            assert!(WriteReceipts::open(&cache).is_err());
+            let error = WriteReceipts::open(&cache)
+                .err()
+                .context("linked receipt database was accepted")?;
+            assert_eq!(
+                error.to_string(),
+                "write receipt database is not a regular file"
+            );
             if !dangling {
                 assert_eq!(fs::read(target)?, b"external");
             }

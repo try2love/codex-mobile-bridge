@@ -4,7 +4,7 @@ Status: implemented
 
 ## 问题
 
-Codex 已将受管 SSH 连接登记保存在全局 SQLite/JSON 状态中，但 Windows Tauri 尚未提供安全的观察入口。直接从页面提交 alias、路径或凭据会把旧 Python 远程执行边界带回桌面。
+Codex 将受管 SSH 连接登记保存在[当前全局 SQLite 设置](../architecture/2026-12-17-rust-managed-ssh-host-registry.md)中。Windows Tauri 需要安全的观察入口，直接从页面提交 alias、路径或凭据会越过登记边界。
 
 ## 决定
 

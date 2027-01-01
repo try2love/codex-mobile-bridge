@@ -250,9 +250,14 @@ class ClientNavigation {
   }
   async refresh({silent=false}={}){
     if(this.loading||this.pending.size||this.choosing||document.hidden||document.getElementById('app').hidden)return;
-    this.loading=true;const revision=this.revision;
+    this.loading=true;const revision=this.revision,initialClients=this.clients,visit=this.listVisit;
     try{const data=await ClientLifecycle.request(signal=>this.request('/api/clients',undefined,signal),{timeout:this.statusTimeout??25000,uncertain:false,message:'客户端状态读取超时，请重试。'});if(revision===this.revision){this.statusPending=data.pending===true;if(data.refreshError)throw Error(data.refreshError);if(!this.statusPending){ClientLifecycle.reconcile(this.operationFailures,this.managementClients(data.clients));this.applyClients(data);}}}
     catch(error){if(!(silent&&this.clientsKnown))this.notify(error.message);return false;}finally{this.loading=false;this.paint();}
+    // A selection during startup invalidates the old read. Fetch the names for
+    // the new selection, but never carry a read across clear() or logout.
+    if(visit!==this.listVisit&&initialClients===this.clients&&!this.clientsKnown&&!this.clients.length){
+      return this.refresh({silent});
+    }
     if(this.clientsKnown&&this.pendingChatLink&&!document.getElementById('app').hidden){const {hash,openCodex}=this.pendingChatLink;this.pendingChatLink=null;try{await this.openChatLink(hash,openCodex);}catch(error){this.notify(error.message);}}
   }
   clear(){this.revision++;this.clients=[];this.clientsKnown=false;this.enabledClients=null;this.pendingChatLink=null;this.choosing=null;this.startingWsl=null;this.wslDistributions=[];this.pending.clear();this.operationFailures?.clear();this.swipeSnapshots.clear();}

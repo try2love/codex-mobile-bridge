@@ -1,11 +1,11 @@
 //! Explicit continuation runs on the joined thread and inherits its native settings.
-use super::{LiveCodexThread, accepts_direct_input, dispatch_failure, valid_codex_turn_id};
+use super::{LiveCodexThread, TurnInput, accepts_direct_input, valid_codex_turn_id};
 use anyhow::{Result, ensure};
 use bridge_app::{DispatchFailure, LiveSession};
 use bridge_domain::{CodexOwnerIdentity, Delivery};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::{sync::LazyLock, time::Duration};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
 fn transient_failure(error: &Value) -> bool {
@@ -122,27 +122,11 @@ impl LiveCodexThread {
         };
         preflight.await.map_err(DispatchFailure::NotSent)?;
         // The target is a local precondition. It is not an app-server argument.
-        let reply = self
-            .client
-            .request(
-                self.owner.proxy_generation,
-                "turn/start",
-                continuation_params(self.thread_id(), id),
-                Duration::from_secs(30),
-                None,
-            )
-            .await
-            .map_err(dispatch_failure)?;
-        let started = &reply["turn"];
-        if started["status"] == "inProgress"
-            && started["id"]
-                .as_str()
-                .is_some_and(|id| id != turn && valid_codex_turn_id(id))
-        {
-            Ok(Delivery::Accepted)
-        } else {
-            Ok(Delivery::Unknown)
-        }
+        self.submit_turn_input(
+            TurnInput::Continue(turn.to_owned()),
+            continuation_params(self.thread_id(), id),
+        )
+        .await
     }
 }
 

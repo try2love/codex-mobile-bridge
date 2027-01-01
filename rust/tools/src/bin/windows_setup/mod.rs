@@ -25,7 +25,7 @@ fn slot_path(install: &Path, slot: Uuid) -> PathBuf {
 
 fn check_tree(build: &Build, root: &Path) -> Result<()> {
     if legacy::original(build) {
-        ensure!(legacy::inspect(root)? == *build, CHANGED);
+        ensure!(legacy::inspect(root, &build.version)? == *build, CHANGED);
         return Ok(());
     }
     build.check(root)

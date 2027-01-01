@@ -60,29 +60,17 @@ pub(in crate::desktop) fn installed_images(
     };
     let inventory = client_install_snapshot()?;
     ensure!(inventory.available, "无法核验客户端安装");
-    let installed = inventory
+    let mut installed = inventory
         .clients
         .into_iter()
-        .find(|client| client.id == installation && client.installed)
+        .find(|client| client.id == installation)
         .context("未检测到桌面应用")?;
-    let settings = client_inventory::legacy_settings(profiles.legacy.as_deref())?;
-    let selected = &settings["discovered"][family.name()]["executable"];
-    let selected = if !selected.is_null() && selected != "" {
-        let path = Path::new(selected.as_str().context(CHANGED)?);
-        ensure!(path.is_absolute(), CHANGED);
-        let canonical = path.canonicalize()?;
-        ensure!(
-            installed
-                .executables
-                .iter()
-                .any(|exe| canonical == Path::new(exe)),
-            "客户端安装位置已变化"
-        );
-        Some(canonical)
-    } else {
-        None
-    };
-    ensure!(!installed.executables.is_empty(), CHANGED);
+    let selected = client_inventory::paths::native_selection(
+        &profiles.directory,
+        profiles.legacy.as_deref(),
+        &mut installed,
+    )?;
+    ensure!(!installed.executables.is_empty(), "未检测到桌面应用");
     Ok(InstalledImages {
         paths: installed
             .executables

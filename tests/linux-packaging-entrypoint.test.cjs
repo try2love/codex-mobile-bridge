@@ -12,7 +12,7 @@ const packager = fs.readFileSync(path.join(root, 'scripts/package-rust-linux.sh'
 
 test('Linux Rust desktop and CLI packaging enter through the Linux storage wrapper', () => {
   assert.equal(scripts['build:linux'], 'npm run build:linux:rust');
-  assert.equal(scripts['build:linux:legacy'], 'electron-builder --linux AppImage deb --publish never');
+  assert.equal(scripts['build:linux:legacy'], undefined);
   assert.equal(scripts['build:linux:rust'], 'bash scripts/cargo-linux.sh package-linux desktop');
   assert.equal(scripts['build:cli:linux'], 'bash scripts/cargo-linux.sh package-linux cli');
   assert.equal(scripts['build:relay:linux'], 'bash scripts/cargo-linux.sh package-linux relay');

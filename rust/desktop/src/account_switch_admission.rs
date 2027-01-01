@@ -177,7 +177,8 @@ mod tests {
                 )
                 .unwrap(),
                 peer_pid: 4242,
-            },
+            }
+            .into(),
         }
     }
 
@@ -202,6 +203,7 @@ mod tests {
             kind: CodexIdentityKind::Chatgpt,
             name: "Fixture Account".into(),
             email: None,
+            workspace_fingerprint: Some([1; 32]),
             plan_type: None,
             profile: Some("fixture-profile".into()),
             provider: "openai".into(),
@@ -257,7 +259,7 @@ mod tests {
 
         let mut changed_owner = owner.clone();
         changed_owner.daemon.pid += 1;
-        changed_owner.socket.peer_pid += 1;
+        changed_owner.socket.native_mut().unwrap().peer_pid += 1;
         let changed = PreflightEvidence {
             owner_after: Some(&changed_owner),
             ..base

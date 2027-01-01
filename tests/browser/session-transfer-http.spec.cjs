@@ -230,7 +230,9 @@ test('opening a native chat with an earlier cache cleanup loads without returnin
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     await page.goto(origin);
     await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
+    const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
     await page.locator('#login-button').click();
+    expect((await login).status()).toBe(200);
     const entry=page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'});
     await expect(entry).toBeVisible();
     await page.evaluate(()=>{
@@ -321,6 +323,18 @@ async function openHarness(page,context,transfer){
   await expect(composer.locator('textarea')).toBeEnabled({timeout:12000});
   return {chat,composer,action,writes};
 }
+
+harnessTest('Harness fork uses a completed answer and opens the child without a writer',async({page,context,transfer})=>{
+  harnessTest.slow();
+  const {chat,action,writes}=await openHarness(page,context,transfer);
+  const answer=chat.locator('.message.assistant').filter({hasText:'Answer 89'}).last();
+  const button=answer.getByRole('button',{name:'从这里分支',exact:true});
+  await expectHarness(button).toBeEnabled();
+  await action(button,'fork');
+  await expectHarness(chat.locator('.ds-title:visible')).toHaveText('Harness branch');
+  await expectHarness(chat.getByRole('button',{name:'继续会话',exact:true})).toBeVisible();
+  expect(writes).toEqual(['resume','fork']);
+});
 
 harnessTest('Harness native control needs explicit Continue and a current turn',async({page,context,transfer})=>{
   // Each native write reads back the verified plugin on the real filesystem.
@@ -471,6 +485,9 @@ harnessTest('Harness native control verifies rename, compact and independent tas
 
 if(['win32','linux'].includes(process.platform)){
   transferTest({provider:'antigravity-control'})('Antigravity native control requires Continue and rechecks approvals and stop',async({page,context,transfer})=>{
+    // This flow includes the initial approval, uploads, queue edits and a
+    // separate native conversation. Each UI step retains its own assertion.
+    test.slow();
     const {origin}=transfer;
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     const writes=[];
@@ -499,7 +516,7 @@ if(['win32','linux'].includes(process.platform)){
       const response=page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/antigravity/'+operation));
       await button.click();
       const result=await response;
-      expect(result.status(),await result.text()).toBe(200);
+      expect(result.status(),operation).toBe(200);
     };
     await action(resume,'resume');
     const card=chat.locator('.approval');
@@ -562,15 +579,53 @@ if(['win32','linux'].includes(process.platform)){
     await action(row.getByRole('button',{name:'编辑',exact:true}),'queue-action');
     await expect(composer).toHaveValue('Waiting for a native hook');
     await expect(manage).toBeHidden();
-    expect(writes).toEqual(['resume','respond','stop','settings','uploads','thumb','uploads','send','access','send','queue-action','queue-action']);
+    await composer.fill('/btw Separate question');
+    await action(chat.locator('.ds-composer button[type="submit"]'),'create-side-chat');
+    await expect(chat).toContainText('Separate question',{timeout:12000});
+    await expect(resume).toBeVisible();
+    expect(writes).toEqual(['resume','respond','stop','settings','uploads','thumb','uploads','send','access','send','queue-action','queue-action','create-side-chat']);
   });
 }
+
+transferTest({review:true})('production HTTP opens saved native file reviews and continues only the selected patch',async({page,context,transfer})=>{
+  const {origin}=transfer,reads=[],errors=[];
+  await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname.endsWith('/sync')&&url.searchParams.has('fileIndex'))reads.push(Object.fromEntries(url.searchParams));
+  });
+  await page.goto(origin);await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');
+  const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
+  await page.locator('#login-button').click();expect((await login).status()).toBe(200);
+  const recent=syncResponse(page,'recent');
+  await page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'}).click();
+  expect((await recent).status()).toBe(200);
+  await expect(page.locator('#messages')).toContainText('Review fixture ready');
+  await page.locator('.edited-files-label').click();
+  const files=page.locator('button.edited-files-path');await expect(files).toHaveCount(3);expect(reads).toHaveLength(0);
+  await files.first().click();const cards=page.locator('.chat-diff-file');
+  await expect(cards.first()).toContainText('recorded-line-0');
+  await expect(cards.first()).not.toContainText('review-tail-verified');
+  await cards.first().getByRole('button',{name:'加载后续补丁',exact:true}).click();
+  await expect(cards.first()).toContainText('review-tail-verified');
+  await cards.nth(1).locator(':scope > summary').click();
+  await expect(cards.nth(1).locator('.chat-diff-line.removed')).toContainText('saved deleted content');
+  await cards.last().locator(':scope > summary').click();
+  await expect(cards.last().locator('.chat-review-state')).toHaveText('此记录未保存补丁');
+  expect(reads.map(row=>[row.fileIndex,row.offset])).toEqual([['0','0'],['0','16000'],['1','0'],['2','0']]);
+  expect(reads.every(row=>row.key&&row.version&&!row.path)).toBe(true);expect(errors).toEqual([]);
+});
 
 for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-codex','legacy-claude']){
   const legacy=name.startsWith('legacy-'),provider=name.replace(/^legacy-/,'');
   const title=legacy?'normal '+provider+' history opens when the gateway does not advertise sync':
     'production HTTP reuses '+provider+' history from committed IndexedDB records with deterministic cache latency';
   transferTest({provider,legacy})(title,async({page,context,transfer},info)=>{
+    // This scenario includes cold native reads as well as cached rendering.
+    // Windows path verification can exceed the suite's default total budget;
+    // the cache latency and zero-retransmission assertions below stay fixed.
+    if(provider==='deepseek'&&process.platform==='win32')info.setTimeout(180000);
     const {origin}=transfer;
       await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
       const pages=[];
@@ -582,7 +637,9 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       await page.goto(origin);
       await page.locator('#username').fill('fixture');
       await page.locator('#password').fill('session-transfer-test-only');
+      const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
       await page.locator('#login-button').click();
+      expect((await login).status()).toBe(200);
       const codex=provider==='codex';
       const listSelector=codex?'#sessions':'.ds-list .sessions';
       const chatSelector=codex?'#messages':'.ds-conversation .ds-messages';
@@ -632,20 +689,32 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       async function recent(){
         await contentTime();
         const response=syncResponse(page,'recent');await entry.click();
+        // A cold native read can outlast the render assertion's budget.
+        // Keep timing from the click, but validate HTTP before checking paint.
+        const result=await payload(await response);
         await expect(chat.locator('.message.assistant').last()).toContainText('Answer 89');
-        return {page:await payload(await response),visibleMs:await page.evaluate(()=>window.transferContentTime)};
+        return {page:result,visibleMs:await page.evaluate(()=>window.transferContentTime)};
       }
       async function older(){
         const response=syncResponse(page,'older');await page.locator(codex?'#older':'.ds-history-older').evaluate(button=>button.click());
+        const result=await payload(await response);
         await expect(chat.locator('.message.user').first()).toContainText('Question 30');
-        return payload(await response);
+        return result;
       }
       async function processPages(){
         const completion=chat.getByRole('button',{name:/^已完成(?:，用时 \d+ 秒)?$/}).last();
-        if(await completion.getAttribute('aria-expanded')!=='true')await completion.click();
+        if(await completion.getAttribute('aria-expanded')!=='true'){
+          const response=syncResponse(page,'process');
+          await completion.click();
+          await payload(await response);
+        }
         const next=chat.getByRole('button',{name:'加载后续过程',exact:true});
         await expect.poll(async()=>await loadedSteps.count()===24||await next.isVisible()).toBe(true);
-        if(await loadedSteps.count()<24)await next.click();
+        if(await loadedSteps.count()<24){
+          const response=syncResponse(page,'process');
+          await next.click();
+          await payload(await response);
+        }
         await expect(loadedSteps).toHaveCount(24);
         if(await page.evaluate(codex=>codex?chatTimeline.compact:desktopSessions.compact,codex)){
           const toggle=chat.locator('.chat-process-group:not(.is-prose) .chat-process-group-toggle').last();
@@ -675,7 +744,9 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
         await anchor.click();
         const dialog=page.locator('dialog[open]');
         await expect(dialog.getByRole('button',{name:'定位并打开所在文件夹',exact:true})).toBeEnabled();
+        const preview=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/workspace/preview'));
         await dialog.getByRole('button',{name:'预览文件',exact:true}).click();
+        expect((await preview).status()).toBe(200);
         await expect(page.getByText('Fixture file preview',{exact:true})).toBeVisible();
         await page.evaluate(codex=>(codex?workbench:desktopSessions.workbench).select('chat'),codex);
         await anchor.click();
@@ -693,7 +764,9 @@ for(const name of ['codex','claude','deepseek','zcode','antigravity','legacy-cod
       expect(cold.page.rows.filter(row=>['user','assistant'].includes(row.role))).toHaveLength(20);
       if(provider==='antigravity'){
         const image=chat.getByRole('img',{name:'fixture.png',exact:true});
-        await image.scrollIntoViewIfNeeded();
+        // A fresh page may replace the preview node while the reply expands.
+        // Scroll the current node atomically, then check the loaded image.
+        await image.evaluate(node=>node.scrollIntoView({block:'center'}));
         await expect(image).toHaveJSProperty('naturalWidth',1);
         await expect(image).toHaveAttribute('src',/\/antigravity\/images\/[0-9a-f]{64}\?sessionId=/);
         await page.getByRole('button',{name:'工作区',exact:true}).click();

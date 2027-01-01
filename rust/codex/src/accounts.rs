@@ -1,4 +1,4 @@
-use crate::{CodexIdentityKind, CodexIdentitySnapshot};
+use crate::{CodexIdentityKind, CodexIdentitySnapshot, CodexQuotaSnapshot};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -8,9 +8,9 @@ pub use bridge_model_catalog::valid_model_id;
 mod discovery;
 pub use discovery::{LocalApiCandidate, local_api_candidates};
 #[cfg(windows)]
-mod live_api;
+mod service;
 #[cfg(windows)]
-pub use live_api::{ApiRoute, LiveApi, LiveLogin, LiveRoute};
+pub use service::{ApiRoute, LiveRoute, ServicePreflight};
 #[cfg(windows)]
 mod drain;
 #[cfg(windows)]
@@ -161,6 +161,9 @@ fn readonly_account_id(identity: &CodexIdentitySnapshot, kind: &str) -> Option<S
         digest.update(value.as_bytes());
         digest.update([0]);
     }
+    if let Some(scope) = identity.workspace_fingerprint {
+        digest.update(scope);
+    }
     Some(format!("codex-readonly-{}", hex::encode(digest.finalize())))
 }
 
@@ -280,18 +283,11 @@ pub fn valid_read_only_account_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-pub fn codex_account_usage_projection(quota: Value) -> Result<(String, Option<String>, Value)> {
-    ensure!(quota["status"] == "ready", "Codex 额度响应无效");
-    let updated_at = quota["updatedAt"]
-        .as_u64()
-        .context("Codex 额度时间戳无效")?;
-    let limits = quota["limits"].as_array().context("Codex 额度列表无效")?;
-    let verified = readonly_accounts_snapshot(&serde_json::from_value(
-        quota
-            .get("identity")
-            .cloned()
-            .context("Codex 额度身份快照无效")?,
-    )?)?;
+pub fn codex_account_usage_projection(
+    quota: CodexQuotaSnapshot,
+) -> Result<(String, Option<String>, Value)> {
+    ensure!(quota.status == "ready", "Codex 额度响应无效");
+    let verified = readonly_accounts_snapshot(&quota.identity)?;
     let id = verified["activeId"]
         .as_str()
         .filter(|_| verified["current"]["kind"] == "chatgpt")
@@ -303,11 +299,11 @@ pub fn codex_account_usage_projection(quota: Value) -> Result<(String, Option<St
         model,
         json!({
             "status":"ready",
-            "checkedAt":updated_at,
-            "updatedAt":updated_at,
+            "checkedAt":quota.updated_at,
+            "updatedAt":quota.updated_at,
             "accountKey":verified["loginAccount"]["accountKey"],
             "planType":verified["current"]["planType"],
-            "limits":limits
+            "limits":quota.limits
         }),
     ))
 }
@@ -317,6 +313,7 @@ pub struct AccountUsageCache(tokio::sync::Mutex<Option<UsageEntry>>);
 
 struct UsageEntry {
     home: std::path::PathBuf,
+    scope: String,
     identity: Value,
     updated: std::time::Instant,
     usage: Value,
@@ -326,10 +323,11 @@ impl AccountUsageCache {
     pub async fn details(
         &self,
         home: &std::path::Path,
+        scope: &str,
         mut snapshot: Value,
         id: &str,
         refresh: bool,
-        fetch: impl Future<Output = Result<Value>>,
+        fetch: impl Future<Output = Result<CodexQuotaSnapshot>>,
     ) -> Result<Value> {
         let login = &snapshot["loginAccount"];
         ensure!(
@@ -346,6 +344,7 @@ impl AccountUsageCache {
         if !refresh
             && let Some(entry) = cache.as_ref()
             && entry.home == home
+            && entry.scope == scope
             && entry.identity == snapshot["current"]
             && entry.updated.elapsed().as_secs() < 300
         {
@@ -361,6 +360,7 @@ impl AccountUsageCache {
         );
         *cache = Some(UsageEntry {
             home: home.to_path_buf(),
+            scope: scope.to_owned(),
             identity: snapshot["current"].clone(),
             updated: std::time::Instant::now(),
             usage: usage.clone(),
@@ -389,6 +389,7 @@ mod tests {
             name: name.into(),
             email: email.map(str::to_owned),
             plan_type: plan_type.map(str::to_owned),
+            workspace_fingerprint: None,
             profile: profile.map(str::to_owned),
             provider: provider.into(),
             model: model.map(str::to_owned),
@@ -587,9 +588,14 @@ mod tests {
         let id = snapshot["activeId"].as_str().unwrap();
         let cache = AccountUsageCache::default();
         let home = std::path::Path::new("first-home");
-        let quota = json!({"status":"ready","identity":user,"updatedAt":120,"limits":[]});
+        let quota = CodexQuotaSnapshot {
+            status: "ready",
+            identity: user.clone(),
+            updated_at: 120,
+            limits: vec![],
+        };
         let first = cache
-            .details(home, snapshot.clone(), id, false, async {
+            .details(home, "login", snapshot.clone(), id, false, async {
                 Ok(quota.clone())
             })
             .await?;
@@ -599,7 +605,7 @@ mod tests {
             snapshot["loginAccount"]["accountKey"]
         );
         let cached = cache
-            .details(home, snapshot.clone(), id, false, async {
+            .details(home, "login", snapshot.clone(), id, false, async {
                 panic!("cache hit fetched quota")
             })
             .await?;
@@ -607,7 +613,13 @@ mod tests {
         let fail = || async { anyhow::bail!("simulated disconnect") };
         assert!(
             cache
-                .details(home, snapshot.clone(), id, true, fail())
+                .details(home, "next-login", snapshot.clone(), id, false, fail())
+                .await
+                .is_err()
+        );
+        assert!(
+            cache
+                .details(home, "login", snapshot.clone(), id, true, fail())
                 .await
                 .is_err()
         );
@@ -615,6 +627,7 @@ mod tests {
             cache
                 .details(
                     std::path::Path::new("other-home"),
+                    "login",
                     snapshot.clone(),
                     id,
                     false,
@@ -629,13 +642,13 @@ mod tests {
         })?;
         assert!(
             cache
-                .details(home, changed, id, false, async { Ok(quota) })
+                .details(home, "login", changed, id, false, async { Ok(quota) })
                 .await
                 .is_err()
         );
         assert!(
             cache
-                .details(home, snapshot.clone(), "wrong-id", true, async {
+                .details(home, "login", snapshot.clone(), "wrong-id", true, async {
                     panic!("stale identity made a native call")
                 })
                 .await

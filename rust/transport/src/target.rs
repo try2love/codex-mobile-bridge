@@ -15,6 +15,9 @@ use std::{
 };
 use tokio::process::Command;
 use uuid::Uuid;
+#[cfg(all(test, windows))]
+#[path = "ssh_tests/windows_ssh.rs"]
+mod windows_ssh;
 
 enum Target {
     Ssh {
@@ -34,6 +37,8 @@ pub struct Remote {
     helper_target: HelperTarget,
     version: String,
     digest: String,
+    #[cfg(all(test, windows))]
+    ssh_test: Option<(PathBuf, PathBuf)>,
 }
 
 impl Remote {
@@ -72,6 +77,8 @@ impl Remote {
             helper_target,
             version: version.into(),
             digest: digest.to_ascii_lowercase(),
+            #[cfg(all(test, windows))]
+            ssh_test: None,
         })
     }
 
@@ -112,11 +119,18 @@ impl Remote {
             helper_target: HelperTarget::LinuxX64,
             version: version.into(),
             digest: digest.to_ascii_lowercase(),
+            #[cfg(all(test, windows))]
+            ssh_test: None,
         })
     }
 
     pub(crate) fn ssh_process(&self, command: &str) -> Command {
         let mut process = Command::new("ssh");
+        #[cfg(all(test, windows))]
+        if let Some((executable, config)) = &self.ssh_test {
+            process = Command::new(executable);
+            process.arg("-F").arg(config);
+        }
         #[cfg(windows)]
         process.creation_flags(0x08000000);
         process.args([
@@ -247,6 +261,32 @@ exec /proc/self/fd/3"#;
             "WSL profile mismatch"
         );
         Ok(proof)
+    }
+
+    pub async fn terminal_channel(&self, thread: Uuid) -> Result<crate::TerminalChannel> {
+        ensure!(
+            !thread.is_nil() && self.helper_target.platform() == "linux",
+            "unsupported terminal target"
+        );
+        ensure!(
+            matches!(&self.target, Target::Ssh { .. }),
+            "terminal requires a registered SSH target"
+        );
+        let mut child = self
+            .ssh_process(&format!("{} --terminal", self.helper_command()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let hello = exchange(
+            child.stdout.as_mut().context("no helper stdout")?,
+            child.stdin.as_mut().context("no helper stdin")?,
+            Query::Hello,
+        )
+        .await?;
+        self.validate_hello(&hello)?;
+        Ok(crate::TerminalChannel::new(child, thread))
     }
 
     pub async fn claude_channel(&self, target: String, id: String) -> Result<crate::ClaudeChannel> {
@@ -471,6 +511,40 @@ impl Library for Remote {
         {
             Response::HistoryDetail(detail) => Ok(detail),
             _ => bail!("remote history details unavailable"),
+        }
+    }
+
+    async fn history_file_patch(
+        &self,
+        thread: Uuid,
+        request: bridge_domain::HistoryFileRequest,
+    ) -> Result<bridge_domain::HistoryFilePatch> {
+        ensure!(
+            !thread.is_nil() && request.validate(),
+            "invalid history file request"
+        );
+        let selection = request.selection;
+        let offset = request.offset;
+        match self
+            .call(Query::HistoryFilePatch { thread, request })
+            .await?
+        {
+            Response::HistoryFilePatch(patch)
+                if patch.selection == selection
+                    && patch.offset == offset
+                    && patch.path.chars().count() <= 4096
+                    && patch.text.chars().count() <= bridge_domain::HistoryFileRequest::CHARS
+                    && patch.next.is_none_or(|next| {
+                        next > offset && next == offset + patch.text.chars().count()
+                    })
+                    && (patch.available
+                        || patch.text.is_empty()
+                            && patch.next.is_none()
+                            && !patch.complete_file) =>
+            {
+                Ok(patch)
+            }
+            _ => bail!("remote history file patches unavailable"),
         }
     }
 }

@@ -300,9 +300,10 @@ class DesktopConnectionsPanel {
   }
   async toggleClient(id,enabled,{initializeDesktop=false,connectionMode}={}){
     const client=this.managementClients().find(row=>row.id===id);
+    initializeDesktop=initializeDesktop||enabled&&id==='codex'&&client?.localDesktop===true&&client.configured!==true;
     if(this.busy||this.scanning||this.choosingClient||this.hasUncertain()||!client||(enabled&&!(client.selectable??client.configured)))return;
     let choice;
-    if(initializeDesktop&&(!enabled||this.gatewayRunning===false||!this.connection(client).canInitialize))return;
+    if(initializeDesktop&&(!enabled||this.gatewayRunning===false&&!client.localDesktop||!this.connection(client).canInitialize))return;
     if(initializeDesktop||(!enabled&&this.gatewayRunning!==false&&client.canQuitDesktop!==false)){
       this.choosingClient=id;this.clientsRevision++;this.statusRevision++;this.renderClients();this.renderScan();
       try{choice=await (initializeDesktop?ClientLifecycle.chooseInitialize(client):ClientLifecycle.chooseDisable(client));}
@@ -312,7 +313,15 @@ class DesktopConnectionsPanel {
     if(id==='codex'&&initializeDesktop){
       this.busy=true;this.operationFailures??=new Map();this.operationFailures.delete(id);this.renderClients();
       try{
-        await ClientLifecycle.request(()=>this.api.accounts({action:'initializeDesktopRuntime',...ClientLifecycle.codexInitialization(choice)}),{timeout:this.lifecycleTimeout??45000});
+        const initialized=await ClientLifecycle.request(()=>this.api.accounts({action:'initializeDesktopRuntime',...ClientLifecycle.codexInitialization(choice)}),{timeout:this.lifecycleTimeout??45000});
+        const review=initialized?.desktopRuntime?.initializationConfirmation;
+        if(client.localDesktop===true&&review){
+          if(!window.confirm(BridgeI18n.t(review.reason))){
+            await this.api.accounts({action:'cancelDesktopRuntimeInitialization',requestId:review.requestId,quitConfirmation:review.token});
+            return;
+          }
+          await ClientLifecycle.request(()=>this.api.accounts({action:'initializeDesktopRuntime',requestId:review.requestId,confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true,quitConfirmation:review.token}),{timeout:this.lifecycleTimeout??45000});
+        }
         this.feedback(BridgeI18n.t('正在初始化 Codex 连接'));
       }catch(error){this.operationFailures.set(id,ClientLifecycle.failure('initialize',error,'desktop'));this.feedback(error.message,true);}
       finally{this.busy=false;await this.refreshClients(true);}
@@ -646,7 +655,7 @@ class DesktopConnectionsPanel {
       blocked||this.clientsLoading||(!failure.uncertain&&uncertain),()=>failure.uncertain?this.refreshClients(true):this.retryOperation(client.id));
     if(!failure&&state.retryable&&this.gatewayRunning!==false)
       action('reconnect','重试连接','is-primary',blocked||uncertain,()=>this.toggleClient(client.id,true));
-    if(client.enabled&&!failure?.uncertain&&['codex','zcode'].includes(client.id)&&!(client.id==='codex'&&state.ready&&client.componentUpdate?.state!=='failed')&&state.canInitialize&&this.gatewayRunning!==false)
+    if((client.enabled||client.localDesktop===true)&&!failure?.uncertain&&['codex','zcode'].includes(client.id)&&!(client.id==='codex'&&state.ready&&client.componentUpdate?.state!=='failed')&&state.canInitialize&&(this.gatewayRunning!==false||client.localDesktop===true))
       action('initialize',state.initializeLabel,'is-soft',blocked||uncertain,()=>this.toggleClient(client.id,true,{initializeDesktop:true}));
     const canRecover=!update||client.componentUpdate.state==='failed';
     if(canRecover&&client.enabled&&!failure&&client.id==='deepseek'&&client.backgroundRunning&&(!client.mainRunning||['restart-required','failed'].includes(client.setupStatus))){

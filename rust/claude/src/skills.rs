@@ -62,6 +62,20 @@ pub fn validate_message(text: &str, plugins: &[String]) -> Result<()> {
     }
 }
 
+pub(crate) fn builtin_compact(commands: &Value) -> Option<&Value> {
+    let mut matches = commands.as_array()?.iter().filter(|item| {
+        item.as_str()
+            .or_else(|| item["name"].as_str())
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("compact"))
+    });
+    let command = matches.next()?;
+    (matches.next().is_none()
+        && command["name"] == "compact"
+        && command["builtin"] == true
+        && command.get("user_invocable").is_none())
+    .then_some(command)
+}
+
 pub(crate) fn catalog(commands: &Value, desktop: bool) -> Option<Vec<Skill>> {
     let commands = commands.as_array()?;
     if commands.len() > 4096 {

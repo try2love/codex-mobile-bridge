@@ -14,7 +14,9 @@ Status: implemented
 
 网关持久化 `DisplayMetadata`，记录 Bridge 项目、分区及显示别名。界面在相应操作页显示“仅在 Bridge 中生效”；手机与 Web 读取同一网关记录。分类按 provider、接入目录、原生 home、host 与 backend 隔离，避免 Code、Cowork、CLI、WSL 或其他 DSH 实例互相套用标签。原有会话 ID、cwd、owner、provider、auth 不变。
 
-具有可验证原生能力时优先使用原生操作：Claude Code/Cowork 原生改名；DSH 已加载会话原生改名和同 cwd 的工作区成员变更。Claude CLI 及未加载的 DSH 会话使用显示别名，不为改名启动会话。DSH 的分区仍是 Bridge 分类；项目与分区分别标明作用范围。原生具体接口、冷会话限制及版本核验由[原生接入笔记](2026-10-28-native-session-metadata.md)记录。
+Linux CLI 的 Rust 网关在原版列表、详情和增量同步中投影相同的项目、分区和[置顶状态](2026-10-26-local-first-session-pins.md)。网关用已登记的来源重新查找会话。菜单提交时还要匹配本次登录、服务实例、启用代次、会话和原工作目录生成的修订。Claude CLI、Antigravity、ZCode 和缺少原生工作区能力的 Harness 使用明确标注的 Bridge 分类。显示别名不能遮盖原生标题。改名只能走[当前原生接口](2026-11-04-native-session-renames.md)。
+
+Harness 提供原生工作区时，项目来自[原生项目成员关系](2026-10-28-native-session-metadata.md)，分区仍属于 Bridge。原生项目权限不足时只显示继续条件，禁止改写为同名的本地项目。原生状态与显示分类分别签发修订，页面的分区写入不能作为修改原生项目的凭据。展示字段只加在公开投影上，不能参与文件授权、原生正文游标或消息发送。
 
 `RenameCommands` 在原生写入前保存目标标题和执行身份；结果未知后，新请求 ID 或网关重启均不能重复派发。后续只读查询确认原目标后才解除阻塞。明确 `notSent` 的操作可以修正重试。原生改名确认后清除旧 Bridge 别名，使列表和聊天标题显示原生结果。原生项目继续复用 `OrganizationCommands` 的预期成员关系和持久化未知结果保护。
 
@@ -28,6 +30,8 @@ Bridge 分类创建与选择、显示改名在同一私有原子文件事务中�
 - CLI 新建、恢复及 SSH/WSL 接入笔记：执行身份约束继续适用，本篇不改变这些会话的启动或账号行为。
 
 ## 验证
+
+Windows 和 Debian 的 `sidebar_labels_and_pins_survive_refresh_without_crossing_provider_or_opening_a_writer` 从登录路由创建、移出、重试本地分类，核验 Claude、ZCode 与 Antigravity 的列表、详情和同步，原始 Claude 历史逐字节相同。Harness 专项核验分区与原生成员变更并存。下列早期证据仅记录原行为。
 
 `tests/test_display_metadata.py` 覆盖跨进程对象重建后的持久化读取、分类/别名隔离、原身份不变、重复创建回执、过期选择拒绝、原生未知改名不重放、明确未发送可纠正、原生改名清理别名及 DSH 原生项目与 Bridge 分区混合范围。浏览器从已登录合成列表进入三家菜单，验证改名、项目、分区与返回，不操作真实会话。构建与共同回归证据保存于 `.tmp/session-followups-20261028/`；合成原生接口测试不等于所有第三方客户端实机验证。
 

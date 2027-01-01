@@ -38,20 +38,9 @@ struct ApiAuth {
 }
 
 pub(super) enum Login {
-    ApiKey(Zeroizing<String>),
-    ChatGpt(Zeroizing<String>),
+    ApiKey,
+    ChatGpt,
     SignedOut,
-}
-
-impl Login {
-    pub fn expected(&self) -> bridge_codex::accounts::LiveLogin<'_> {
-        use bridge_codex::accounts::LiveLogin;
-        match self {
-            Self::ApiKey(key) => LiveLogin::ApiKey(key),
-            Self::ChatGpt(access) => LiveLogin::ChatGpt(access),
-            Self::SignedOut => LiveLogin::SignedOut,
-        }
-    }
 }
 
 pub(super) fn fingerprint(scope: [u8; 32], hashes: Hashes) -> Result<[u8; 32]> {
@@ -168,10 +157,8 @@ impl Image {
         let auth: SavedLogin =
             serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!(UNSUPPORTED))?;
         match (auth.key, auth.tokens) {
-            (Some(key), None) if !key.is_empty() => Ok(Login::ApiKey(key)),
-            (None, Some(tokens)) if !tokens.access_token.is_empty() => {
-                Ok(Login::ChatGpt(tokens.access_token))
-            }
+            (Some(key), None) if !key.is_empty() => Ok(Login::ApiKey),
+            (None, Some(tokens)) if !tokens.access_token.is_empty() => Ok(Login::ChatGpt),
             (None, None) => Ok(Login::SignedOut),
             _ => anyhow::bail!(UNSUPPORTED),
         }

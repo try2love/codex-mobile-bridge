@@ -14,12 +14,16 @@ use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 use uuid::Uuid;
 
-pub use connection::Verified;
+pub use connection::{SessionWatch, Verified};
 pub use control::{
     Answer, ControlState, ExpectedGoal, GoalChange, Message, Mode, Operation, Prepared, Selection,
+    WorkspaceMembership,
 };
 pub use creation::Creation;
 pub use identity::{CHANGED, Pinned, discover, private_json};
@@ -50,6 +54,7 @@ struct Session {
     connection_state: Value,
     #[serde(default)]
     runtime_known: Value,
+    open_turn_start_seq: Option<u64>,
     #[serde(default)]
     status: Value,
     #[serde(default)]
@@ -111,6 +116,7 @@ impl Session {
             "connected":false,"readOnly":true,"runtimeKnown":false,"requests":[],
             "connectionState":"history-only","status":"unknown",
             "capabilities":{"resume":false,"send":false,"interrupt":false,"approve":false,
+              "organization":self.capabilities["organization"] == true,
               "rename":false,"archive":false,"unarchive":false,"create":false,"models":false,
               "effort":false,"permissions":false,"attachments":false,"skills":false,"queue":false,"steer":false,
               "plan":false,"goal":false}})
@@ -173,6 +179,14 @@ pub struct Page {
     pub revision: String,
     pub before: Option<String>,
     pub images: Vec<(String, ImageSource)>,
+    pub edits: std::collections::HashMap<String, bridge_domain::recorded_edit::EditEvidence>,
+}
+
+fn history_proof(generation: Uuid, scope: &[u8], raw: &str) -> Result<Hmac<Sha256>> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(generation.as_bytes())?;
+    mac.update(scope);
+    mac.update(raw.as_bytes());
+    Ok(mac)
 }
 
 impl connection::Reader<'_> {
@@ -208,11 +222,27 @@ impl connection::Reader<'_> {
 impl Verified {
     // The public list omits running state and pending requests. Changes to
     // either can arrive without a new history record or updatedAt value.
-    pub async fn watch_revision(&self, generation: Uuid) -> Result<u64> {
+    pub async fn watch_revisions(
+        &self,
+        generation: Uuid,
+        selected: &HashSet<String>,
+    ) -> Result<(u64, HashMap<String, u64>)> {
         let reader = self.connect().await?;
         let rows = reader.sessions().await?;
-        let hash = Sha256::digest(serde_json::to_vec(&(generation, self.generation(), rows))?);
-        Ok(u64::from_le_bytes(hash[..8].try_into()?))
+        let stamp = |items: &[Session]| -> Result<u64> {
+            let hash = Sha256::digest(serde_json::to_vec(&(generation, self.generation(), items))?);
+            Ok(u64::from_le_bytes(hash[..8].try_into()?))
+        };
+        let mut sessions = HashMap::new();
+        if !selected.is_empty() {
+            for row in &rows {
+                let id = row.public_id(self.pinned.instance_id);
+                if selected.contains(&id) {
+                    sessions.insert(id, stamp(std::slice::from_ref(row))?);
+                }
+            }
+        }
+        Ok((stamp(&rows)?, sessions))
     }
 
     pub async fn sessions(&self) -> Result<Vec<Value>> {
@@ -253,12 +283,7 @@ impl Verified {
         let scope = serde_json::to_vec(&(self.generation(), &summary))?;
         // A plugin cursor is plain base64 JSON. Bind it to the visible owner,
         // endpoint, project and this enablement before accepting another page.
-        let sign = |raw: &str| -> Result<Hmac<Sha256>> {
-            let mut mac = Hmac::<Sha256>::new_from_slice(generation.as_bytes())?;
-            mac.update(&scope);
-            mac.update(raw.as_bytes());
-            Ok(mac)
-        };
+        let sign = |raw: &str| history_proof(generation, &scope, raw);
         let mut native = None;
         let mut previous = None;
         if let Some(token) = before {
@@ -320,19 +345,33 @@ impl Verified {
             None => None,
         };
         let mut images = Vec::new();
-        let messages = transcript::messages(&detail.records, self.generation(), |source| {
-            let image_id = hex::encode(Sha256::digest(
-                serde_json::to_vec(&(id, self.generation(), &source)).unwrap(),
-            ));
-            images.push((image_id.clone(), source));
-            image_id
-        })?;
+        let mut edits = std::collections::HashMap::new();
+        let messages = transcript::messages(
+            &mut edits,
+            &detail.records,
+            self.generation(),
+            |source| {
+                let image_id = hex::encode(Sha256::digest(
+                    serde_json::to_vec(&(id, self.generation(), &source)).unwrap(),
+                ));
+                images.push((image_id.clone(), source));
+                image_id
+            },
+            |seq| {
+                if session.capabilities["fork"] != true || session.archived != Some(false) {
+                    return Ok(None);
+                }
+                let proof = sign(&format!("fork:{seq}"))?.finalize().into_bytes();
+                Ok(Some(format!("{seq}.{}", hex::encode(proof))))
+            },
+        )?;
         Ok(Page {
             session: summary,
             messages,
             revision,
             before,
             images,
+            edits,
         })
     }
 }

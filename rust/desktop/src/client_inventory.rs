@@ -5,6 +5,9 @@ use bridge_storage::Directory;
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[cfg(windows)]
+pub(crate) mod paths;
+
 pub(super) fn legacy_settings(legacy: Option<&Path>) -> Result<Value> {
     let Some(bytes) = crate::zcode_mid::read_legacy_desktop_settings(legacy)? else {
         return Ok(json!({}));
@@ -18,21 +21,19 @@ pub(super) fn legacy_settings(legacy: Option<&Path>) -> Result<Value> {
 }
 
 fn client_row(id: ClientInstallId, name: &str, registered: bool) -> Value {
-    let (kind, setup_status, description) = match id {
-        ClientInstallId::Codex => ("codex-local", "history-only", "仅支持本机只读查看。"),
-        ClientInstallId::Zcode => (
-            "desktop-profile",
-            "unsupported",
-            "请在管理页配置本机官方远控。",
-        ),
+    let (setup_status, description) = match id {
+        ClientInstallId::Codex => ("history-only", "仅支持本机只读查看。"),
+        ClientInstallId::Zcode => ("unsupported", "请在管理页配置本机官方远控。"),
         ClientInstallId::Claude | ClientInstallId::Deepseek | ClientInstallId::Antigravity => {
-            ("desktop-profile", "unsupported", "暂不可用。")
+            ("unsupported", "暂不可用。")
         }
     };
+    // The original settings panel reserves codex-local and desktop-profile
+    // for independent homes. Default clients use their own per-family tabs.
     let mut row = json!({
         "id": id,
         "name": name,
-        "kind": kind,
+        "kind": "desktop",
         "installed": true,
         "enabled": false,
         "configured": registered,
@@ -63,6 +64,7 @@ fn include_claude_cli(clients: &mut Vec<Value>, home: &Path) {
     }
     if let Some(desktop) = clients.iter_mut().find(|row| row["id"] == "claude") {
         desktop["cliAvailable"] = json!(true);
+        desktop["localCliAvailable"] = json!(true);
         return;
     }
 
@@ -71,7 +73,7 @@ fn include_claude_cli(clients: &mut Vec<Value>, home: &Path) {
     clients.push(json!({
         "id":"claude", "kind":"claude-cli", "name":"Claude Code",
         "description":"Claude Code CLI 接入", "accountNotice":"独立管理账号与 API",
-        "installed":false, "configured":true, "cliAvailable":true,
+        "installed":false, "configured":true, "cliAvailable":true, "localCliAvailable":true,
         "enabled":false, "selectable":false, "connected":false, "running":false,
         "setupStatus":"registered", "connectionState":"idle",
         "capabilities":{"accounts":false, "create":false, "management":false}
@@ -106,6 +108,8 @@ pub(super) fn include_antigravity(inventory: &mut Value, home: &Path) {
 pub fn snapshot(directory: &Directory, legacy: Option<&Path>) -> Value {
     let snapshot = bridge_platform::client_install_snapshot()
         .unwrap_or_else(|_| bridge_platform::ClientInstallSnapshot::unavailable());
+    #[cfg(windows)]
+    let snapshot = paths::include_desktop_choices(snapshot, directory, legacy);
     let clients = snapshot
         .clients
         .into_iter()
@@ -132,7 +136,7 @@ pub fn snapshot(directory: &Directory, legacy: Option<&Path>) -> Value {
         &mut clients,
         ClaudeCliStore::from_environment().profile_dir(),
     );
-    crate::desktop::dsh::project_client(directory, &mut clients);
+    let plugin = crate::desktop::dsh::project_client(directory, &mut clients);
     #[cfg(windows)]
     if !clients.iter().any(|row| row["id"] == "deepseek")
         && (bridge_storage::HarnessConfigStore::new(directory)
@@ -141,7 +145,7 @@ pub fn snapshot(directory: &Directory, legacy: Option<&Path>) -> Value {
             || bridge_platform::detect_harness_executable().is_some())
     {
         clients.push(json!({
-            "id":"deepseek", "kind":"desktop-profile", "name":"DeepSeek Harness",
+            "id":"deepseek", "kind":"desktop", "name":"DeepSeek Harness",
             "description":"官方 Web", "accountNotice":"官方 Web", "reason":"官方 Web",
             "installed":false, "configured":false, "cliAvailable":true,
             "enabled":false, "selectable":false, "connected":false, "running":false,
@@ -162,8 +166,10 @@ pub fn snapshot(directory: &Directory, legacy: Option<&Path>) -> Value {
         .unwrap_or(error);
     json!({
         "clients": clients,
+        "deepseekPlugin": plugin,
         "instanceError": error,
         "inventoryAvailable": snapshot.available,
+        "applicationPathsSupported": cfg!(windows) && snapshot.available,
         "gatewayRunning": false,
         "wslSupported": false,
         "wslManagementAvailable": false
@@ -182,7 +188,7 @@ mod windows {
     };
     use bridge_storage::ClientApplications;
     use serde::Deserialize;
-    use std::path::{Component, PathBuf, Prefix};
+    use std::path::PathBuf;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "lowercase")]
@@ -203,20 +209,17 @@ mod windows {
     }
 
     fn identify(path: &Path) -> Option<DefaultApplication> {
-        let raw = path.to_str()?;
-        if raw.trim() != raw
-            || raw.len() > 32768
-            || !path.is_absolute()
-            || !matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_)))
-        {
+        if !bridge_platform::local_application_path(path) {
             return None;
         }
         identify_default_application(path).map(|(kind, _)| kind)
     }
 
     fn zcode_registered(current: &ClientApplications, legacy: &Value) -> bool {
-        current.zcode.as_deref().and_then(identify) == Some(DefaultApplication::Zcode)
-            || read_saved_application(legacy).ok().flatten().is_some()
+        match current.zcode.as_deref() {
+            Some(path) => identify(path) == Some(DefaultApplication::Zcode),
+            None => read_saved_application(legacy).ok().flatten().is_some(),
+        }
     }
 
     fn antigravity_registered(current: &ClientApplications, legacy: &Value) -> bool {
@@ -244,11 +247,11 @@ mod windows {
         ]
         .into_iter()
         .filter_map(Value::as_str)
-        .any(|path| {
-            matches!(
-                identify(Path::new(path)),
-                Some(AntigravityApp | AntigravityIde | AntigravityCli)
-            )
+        .any(|path| match identify(Path::new(path)) {
+            Some(AntigravityApp) => current.antigravity_app.is_none(),
+            Some(AntigravityIde) => current.antigravity_ide.is_none(),
+            Some(AntigravityCli) => current.antigravity_cli.is_none(),
+            _ => false,
         })
     }
 
@@ -284,7 +287,7 @@ mod windows {
         rows
     }
 
-    fn enabled(settings: &Value, family: &str) -> bool {
+    pub(super) fn enabled(settings: &Value, family: &str) -> bool {
         settings["enabled"]
             .get(family)
             .is_some_and(|enabled| enabled != false)
@@ -355,20 +358,23 @@ mod windows {
         let path = PathBuf::from(application);
         directory.update_client_applications(|current| {
             let settings = legacy_settings(legacy)?;
-            let slot = match family {
+            match family {
                 Family::Antigravity => {
                     ensure!(
                         !enabled(&settings, "antigravity"),
                         "请先停用 Antigravity 手机接入，再选择客户端程序"
                     );
-                    match identify(&path) {
-                        Some(DefaultApplication::AntigravityApp) => &mut current.antigravity_app,
-                        Some(DefaultApplication::AntigravityIde) => &mut current.antigravity_ide,
-                        Some(DefaultApplication::AntigravityCli) => &mut current.antigravity_cli,
+                    let app = match identify(&path) {
+                        Some(
+                            app @ (DefaultApplication::AntigravityApp
+                            | DefaultApplication::AntigravityIde
+                            | DefaultApplication::AntigravityCli),
+                        ) => app,
                         _ => anyhow::bail!(
                             "所选路径不是可核验的 Antigravity App、IDE 或官方 agy 程序"
                         ),
-                    }
+                    };
+                    paths::check_change(current, legacy, &scan()?, app, None, Some(&path))?;
                 }
                 Family::Zcode => {
                     if let Some(reason) = zcode_blocker(current, &settings, zcode_busy, scan) {
@@ -378,10 +384,9 @@ mod windows {
                         identify(&path) == Some(DefaultApplication::Zcode),
                         "所选路径不是可用的 ZCode 客户端应用"
                     );
-                    &mut current.zcode
+                    current.zcode = Some(path);
                 }
             };
-            *slot = Some(path);
             Ok(())
         })?;
         let row = match family {

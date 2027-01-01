@@ -1,9 +1,10 @@
 {
   "repositoryName": "dsh-codex-mobile-bridge",
   "remotePublished": false,
-  "commit": "cef2d14fc12abb0067b7b34a40666de4b8fa8fc4",
+  "commit": "7564077db356ff69061bbf9ddd126e49ac5a49aa",
   "files": {
     "host.mjs": "bridge/clients/deepseek/host.mjs",
+    "scripts/archives.rs": "rust/dsh-package/archives.rs",
     "index.mjs": "bridge/clients/deepseek/plugin/index.mjs",
     "cordis.patch.yml": "bridge/clients/deepseek/plugin/cordis.patch.yml",
     "LICENSE": "LICENSE",

@@ -3,6 +3,15 @@ const {test,expect}=require('./transfer-gateway.cjs');
 const path = require('node:path');
 const {readFileSync}=require('node:fs');
 
+async function loginForHistory(page,origin){
+  await page.goto(origin);
+  await page.locator('#username').fill('fixture');
+  await page.locator('#password').fill('session-transfer-test-only');
+  const login=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/login');
+  await page.locator('#login-button').click();
+  expect((await login).status()).toBe(200);
+}
+
 async function openOfflineActivity(detail){
   await expect(detail).toBeAttached();
   const group=detail.locator('xpath=ancestor::div[contains(concat(" ", normalize-space(@class), " "), " chat-process-group ")][1]');
@@ -58,9 +67,7 @@ test('phone selection retains choices through a space warning and resumes verifi
           {id: 'file', kind: 'attachment', version: 'file', bytes: 900000, chunkBytes: 524288, key: 'image', cacheSessionId: 'native', turnId: 'turn', questionTime: 1, session: {title: 'Portable history'}},
         ]}});
     });
-    await page.goto(origin);
-    await page.locator('#username').fill('fixture'); await page.locator('#password').fill('session-transfer-test-only');
-    await page.locator('#login-button').click();
+    await loginForHistory(page,origin);
     await expect(page.locator('#app')).toBeVisible();
     await page.locator('#sidebar [data-open-appearance]').click();
     for(const id of ['cli-connections-button','history-transfer-open','transfer-usage','open-message-management']){
@@ -352,8 +359,7 @@ test('uploaded attachment captions follow the resolved body link on initial rend
 for(const blocked of ['read','write'])test('browser shows fresh chat while persistent cache '+blocked+' is stalled',async({page,context,transfer})=>{
   const {origin}=transfer;
   await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
-  await page.goto(origin);
-  await page.locator('#username').fill('fixture');await page.locator('#password').fill('session-transfer-test-only');await page.locator('#login-button').click();
+  await loginForHistory(page,origin);
   await expect(page.locator('#sessions .session').filter({hasText:'Transfer HTTP fixture'})).toBeVisible();
   await page.evaluate(blocked=>{
    if(window.CodexBridgeNativeOffline)throw Error('This regression requires a plain browser');

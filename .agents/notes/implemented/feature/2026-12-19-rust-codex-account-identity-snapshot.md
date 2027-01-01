@@ -23,7 +23,7 @@ Rust Windows 预览能发现并读取 Codex 会话，但概览中的账号身份
 
 ## Alternatives considered
 
-新增公开 `GET /api/account` 最容易让 Web 工作台复用现有 HTTP 调用，但 Gateway 可监听局域网，认证后的远程页面也会获得本机账号身份；不能用 HTTP 路由缩短 Tauri 接线。
+通过 `GET /api/account` 传递完整身份能让 Web 工作台复用 HTTP 调用，但 Gateway 可监听局域网，远程聊天页面也会获得本机账号元数据。[网关的额度入口](2026-12-19-rust-codex-readonly-accounts-route.md)只投影展示字段，Tauri 从本机命令读取身份。
 
 复用完整 Python `/api/accounts` 响应可保留额度、已保存账号和切换 UI，但会继续依赖 Python、携带比身份展示更宽的管理合同，并可能把凭据元数据投影到错误边界；账号 CRUD、额度查询与 profile 切换留待独立 Rust 迁移。
 

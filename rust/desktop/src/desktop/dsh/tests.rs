@@ -57,6 +57,11 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     let root = canonical.as_path();
     let open = || Console::new(Directory::open(root.join("bridge"))?, root.join("codex"));
     let console = open()?;
+    let unbound = execute(&console, json!({"action":"status"})).await?;
+    assert_eq!(
+        unbound["deepseekPlugin"],
+        json!({"state":"unbound","available":bridge_dsh_package::VERSION})
+    );
     let export = json!({"action":"export-deepseek-plugin","destination":root});
     assert!(execute(&console, export.clone()).await.is_err());
     console.dsh.select("dsh-export", root).await?;
@@ -92,7 +97,15 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     let scan = json!({"action":"scan-deepseek-plugins","home":home});
     let preview = json!({"action":"preview-deepseek-plugin","file":file});
     let original = fs::read(&file)?;
-    for revision in [None, Some(9), Some(11), Some(12), Some(14)] {
+    for revision in [
+        None,
+        Some(9),
+        Some(11),
+        Some(12),
+        Some(13),
+        Some(14),
+        Some(16),
+    ] {
         let mut incompatible: Value = serde_json::from_slice(&original)?;
         let mut manifest_copy = metadata.clone();
         if let Some(revision) = revision {
@@ -109,13 +122,13 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     old_core["engines"]["dsh"] = json!("0.3.0-rc.4");
     fs::write(&file, &original)?;
     fs::write(&manifest, serde_json::to_vec(&old_core)?)?;
-    assert!(console.dsh.select("dsh-binding", &file).await.is_err());
+    console.dsh.select("dsh-binding", &file).await?;
     fs::write(&manifest, &bytes)?;
     let mut unrelated: Value = serde_json::from_slice(&original)?;
     unrelated["home"] = json!(root.join("other-home"));
     fs::write(&file, serde_json::to_vec(&unrelated)?)?;
     assert!(console.dsh.select("dsh-binding", &file).await.is_err());
-    fs::write(&file, original)?;
+    fs::write(&file, &original)?;
     let alias = root.join("second-link.json");
     fs::hard_link(&credentials, &alias)?;
     assert!(console.dsh.select("dsh-binding", &file).await.is_err());
@@ -129,7 +142,7 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
         json!([{"file":file,"profile":"selected"}])
     );
     let review = execute(&console, preview.clone()).await?;
-    assert_eq!(review["plugin"]["revision"], 13);
+    assert_eq!(review["plugin"]["revision"], 15);
     let wrong = bind(&review);
     stop(host).await?;
     let host = launch(root).await?;
@@ -145,6 +158,8 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     assert_eq!(result, json!({"bound":true}));
     assert!(execute(&console, request).await.is_err());
     let status = execute(&console, json!({"action":"status"})).await?;
+    assert_eq!(status["deepseekPlugin"]["state"], "compatible");
+    assert_eq!(status["deepseekPlugin"]["installed"], metadata["version"]);
     let revision = &status["deepseekBinding"]["revision"];
     assert!(revision.is_string());
     let list = json!({"action":"accounts","provider":"deepseek","operation":"list"});
@@ -189,6 +204,7 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
         assert_eq!(error.to_string(), READ_ONLY);
     }
     let inventory = execute(&console, json!({"action":"list"})).await?;
+    assert_eq!(inventory["deepseekPlugin"], status["deepseekPlugin"]);
     let row = inventory["clients"]
         .as_array()
         .unwrap()
@@ -196,11 +212,39 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
         .find(|row| row["id"] == "deepseek")
         .unwrap();
     assert_eq!(row["bindingMode"], "manual");
+    assert_eq!(row["kind"], "desktop");
     assert_eq!(row["canQuitDesktop"], false);
     assert_eq!(row["selectable"], false);
     stop(host).await?;
     drop(console);
     let console = open()?;
+    let saved = fs::read(console.directory.root().join(FILE))?;
+    for (version, wire_revision, loaded, expected) in [
+        ("0.2.1", 15, "0.2.1", "update"),
+        ("0.2.2", 15, "0.2.1", "reload"),
+        ("0.2.2", 11, "0.2.2", "incompatible"),
+        ("0.2.2", 14, "0.2.2", "incompatible"),
+        ("0.2.2+build.1", 15, "0.2.2+build.1", "compatible"),
+        ("0.2.10", 15, "0.2.10", "compatible"),
+    ] {
+        let mut installed = metadata.clone();
+        installed["version"] = json!(version);
+        installed["dshBridge"]["revision"] = json!(wire_revision);
+        fs::write(&manifest, serde_json::to_vec(&installed)?)?;
+        let mut binding: Value = serde_json::from_slice(&original)?;
+        binding["plugin"]["version"] = json!(loaded);
+        fs::write(&file, serde_json::to_vec(&binding)?)?;
+        let offline = execute(&console, json!({"action":"status"})).await?;
+        assert_eq!(offline["deepseekPlugin"]["state"], expected);
+        assert_eq!(offline["deepseekBinding"]["revision"], *revision);
+        if matches!(expected, "incompatible" | "reload") {
+            assert!(Pinned::read(&file).is_err());
+        }
+    }
+    assert_eq!(fs::read(console.directory.root().join(FILE))?, saved);
+    assert_eq!(fs::read(&credentials)?, connection);
+    fs::write(&file, &original)?;
+    fs::write(&manifest, &bytes)?;
     let offline = execute(&console, list.clone()).await?;
     assert_eq!(offline["readOnly"], true);
     assert_eq!(offline["accounts"], json!([]));
@@ -218,6 +262,9 @@ async fn exported_plugin_is_bound_to_one_profile_and_remains_read_only_after_res
     let mut changed = secret.clone();
     changed["token"] = json!("b".repeat(64));
     fs::write(&credentials, serde_json::to_vec(&changed)?)?;
+    let mismatch = execute(&console, json!({"action":"status"})).await?;
+    assert_eq!(mismatch["deepseekPlugin"]["state"], "unverified");
+    assert!(mismatch["deepseekPlugin"].get("installed").is_none());
     assert!(execute(&console, read_models).await.is_err());
     assert_eq!(execute(&console, list).await?["accounts"], json!([]));
     fs::write(&credentials, &connection)?;

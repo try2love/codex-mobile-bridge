@@ -2,11 +2,11 @@
 
 ## WSL Codex 会话
 
-旧 Python Gateway 的 WSL Direct Codex 会话连接、恢复、写入、创建和模型目录已退役。Python Gateway 不会为了查看或操作 WSL Codex 而启动发行版、建立原生 daemon 连接或回退到旧实现；旧会话写入口拒绝请求。应用管理中的发行版发现、登记状态和账号管理不等于会话连接授权，也不会重新启用旧 WSL CLI runtime。
+Windows 的 Tauri 控制台从本机登记中解析发行版、Linux 用户和 Codex 资料目录。先在 WSL 中打开对应环境，再选择已登记且启用的入口。查看列表、历史或状态只读取索引和现有原生执行者。发行版检查与实际调用之间存在时间差，期间若发行版退出，Windows 可能再次唤醒它。
 
-当前 Windows Rust/Tauri 桌面只提供本机命令，不运行 Gateway、不携带远端 helper，也不提供 WSL Codex 会话路由；Linux `bridge-cli` 也尚未装配 WSL helper。较早的 Windows Gateway 预览曾提供只读 helper 路由，但不属于当前桌面能力，历史实现和验证范围见[Windows Rust 预览说明](windows-rust.md)。
+随包的 Linux x64 助手通过标准输入输出处理单次请求。桌面核对目标身份和助手摘要，助手按原生索引核验 CLI 来源、模型提供商、工作目录和进程。新建会话时选择已知项目，随后用同一目标返回的新会话编号核对结果。详见 [Windows WSL 命令与限制](windows-rust.md#wsl-codex-会话)。
 
-旧 WSL Direct Codex 端点与早期 Rust helper 协议均不可作为当前接入方式。不要启动旧 Python 网关尝试接管会话；请在原 Codex 环境继续工作，等待对应平台明确发布并验收的新能力。
+向已加载且空闲的线程发送文本时，命令绑定主机、线程和请求 ID。停止前还需要当前活动回合 ID。回合变化时重新读取状态。相同请求只读取已保存的回执，结果待核对时先检查原客户端。手机和 Web 服务由 [Linux CLI](linux-rust.md) 提供，WSL 桌面登记权限只供 Windows 控制台使用。
 
 ## WSL 中的 Claude Code
 
@@ -18,4 +18,4 @@ Claude 页面可查看历史、继续聊天和新建项目聊天。新建时选�
 
 ## Magpie 与外部配置
 
-Magpie 配置保护仅约束支持的 Codex 账号/配置管理路径：Bridge 不自动转换 provider、不覆盖认证，也不将展示 ID 变更为路由组 ID。WSL Direct Codex 会话控制已退役，因此这些配置保护不代表 WSL 会话模型目录、模型设置或会话写入可用。Rust 预览的 provider/catalog 能力按[Windows Rust 预览说明](windows-rust.md)中的实际路由与验收记录判断。
+Bridge 保留原提供商、账号和模型标识。账号页的配置权限与会话控制分开核验。Windows x64 在 Debian 的隔离目录中使用 Codex CLI 0.180.0 和回环模型，验证了 WSL 与 OpenSSH 两个目标各自的项目选择、模型目录、新建、发送、精确停止及回执重查。真实模型服务、用户会话和异机网络另行验收。[创建与核验记录](../.agents/notes/implemented/feature/2026-12-20-rust-tauri-codex-session-create.md)

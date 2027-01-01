@@ -72,9 +72,9 @@ test('the original accounts model control maps to the owner-gated Rust catalog',
   const adapter = read('rust/desktop/adapter.js');
   assert.ok(accounts.includes("section:'models'"));
   assert.ok(desktop.includes('section == AccountDetailsSection::Models'));
-  assert.ok(desktop.includes('let catalog = Self::catalog_at(home).await?;'));
+  assert.ok(desktop.includes('let catalog = Self::catalog_at(home, api_accounts::runtime_source(entry)).await?;'));
   const catalog = desktop.slice(desktop.indexOf('async fn catalog_at('), desktop.indexOf('async fn codex_preflight('));
-  assert.match(catalog, /Self::preflight_at[\s\S]*preflight\["status"\] != "ready"[\s\S]*Codex::new\(home\.to_owned\(\)\)\.account_model_catalog\(\)/);
+  assert.match(catalog, /Self::preflight_at[\s\S]*preflight\["status"\] != "ready"[\s\S]*Codex::new\(home\.to_owned\(\)\)[\s\S]*with_account_source\(source\)[\s\S]*account_model_catalog\(\)/);
   assert.ok(desktop.includes('codex_account_model_catalog_projection'));
   assert.ok(adapter.includes("'accounts'"));
   assert.doesNotMatch(renderer, /codexAccountModel|modelCatalogTauri/);

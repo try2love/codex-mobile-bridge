@@ -14,6 +14,8 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+pub(super) mod branch;
+pub(super) mod files;
 mod images;
 mod turn_items;
 use turn_items::TurnItems;
@@ -45,7 +47,11 @@ pub fn checked_path(root: &Path, path: PathBuf) -> Result<PathBuf> {
 }
 
 pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<History> {
-    let (recent, has_more) = recorded_turns(root, session.id, path, limit)?;
+    let (recent, has_more) = recorded_turns(root, session.id, path, limit, None)?;
+    Ok(history(session, recent, has_more))
+}
+
+fn history(session: Session, recent: VecDeque<RecordedTurn>, has_more: bool) -> History {
     let turns = recent
         .into_iter()
         .map(|turn| Turn {
@@ -53,11 +59,11 @@ pub fn load(root: &Path, session: Session, path: PathBuf, limit: u16) -> Result<
             items: turn.items.into_iter().map(|(message, _)| message).collect(),
         })
         .collect();
-    Ok(History {
+    History {
         session,
         turns,
         has_more,
-    })
+    }
 }
 
 struct RecordedTurn {
@@ -72,7 +78,7 @@ pub(super) fn subagent_turns(
     id: uuid::Uuid,
     path: PathBuf,
 ) -> Result<(Vec<SavedTurn>, bool)> {
-    let (recent, has_more) = recorded_turns(root, id, path, MAX_TURNS as u16)?;
+    let (recent, has_more) = recorded_turns(root, id, path, MAX_TURNS as u16, None)?;
     let turns = recent
         .into_iter()
         .map(|turn| SavedTurn {
@@ -115,14 +121,8 @@ pub(super) fn subagent_turns(
     Ok((turns, !has_more))
 }
 
-fn recorded_turns(
-    root: &Path,
-    thread: uuid::Uuid,
-    path: PathBuf,
-    limit: u16,
-) -> Result<(VecDeque<RecordedTurn>, bool)> {
-    let mut file = File::open(checked_path(root, path)?)?;
-    let length = file.metadata()?.len();
+pub(super) fn open_rollout(path: &Path, thread: uuid::Uuid) -> Result<File> {
+    let mut file = File::open(path)?;
     let mut header = String::new();
     BufReader::new((&mut file).take(1024 * 1024)).read_line(&mut header)?;
     let meta: Value = serde_json::from_str(&header)?;
@@ -130,6 +130,20 @@ fn recorded_turns(
         meta["type"] == "session_meta" && meta["payload"]["id"] == thread.to_string(),
         "rollout identity mismatch"
     );
+    Ok(file)
+}
+
+fn recorded_turns(
+    root: &Path,
+    thread: uuid::Uuid,
+    path: PathBuf,
+    limit: u16,
+    end: Option<u64>,
+) -> Result<(VecDeque<RecordedTurn>, bool)> {
+    let mut file = open_rollout(&checked_path(root, path)?, thread)?;
+    let available = file.metadata()?.len();
+    let length = end.unwrap_or(available);
+    ensure!(length <= available, "rollout truncated");
     let offset = length.saturating_sub(WINDOW);
     file.seek(SeekFrom::Start(offset))?;
     let mut input = BufReader::new(file.take(length - offset));
@@ -139,7 +153,7 @@ fn recorded_turns(
         0
     };
     let mut turns = VecDeque::new();
-    let mut calls = TurnItems::default();
+    let mut calls = TurnItems::new(thread);
     let mut has_more = offset != 0;
     let limit = usize::from(limit.clamp(1, 100));
     let mut cursor = offset + skipped as u64;
@@ -273,6 +287,7 @@ pub fn page(
     cursor_key: &[u8; 32],
 ) -> Result<HistoryPage> {
     let path = checked_path(root, path)?;
+    let rollout = branch::rollout_id(&path, session.id);
     let mut file = File::open(&path)?;
     let length = file.metadata()?.len();
     let stamp = file_stamp(&mut file, &path)?;
@@ -310,6 +325,7 @@ pub fn page(
         let before = Some(encode_cursor(cursor_key, session.id, &stamp, record_start));
         return Ok(HistoryPage {
             session,
+            rollout_id: Some(rollout),
             context_usage: None,
             rows: Vec::new(),
             epoch,
@@ -333,7 +349,7 @@ pub fn page(
     let mut turn_id: Option<String> = None;
     let mut timing = HistoryContext::default();
     let mut context_usage = None;
-    let mut calls = TurnItems::default();
+    let mut calls = TurnItems::new(session.id);
     let mut line = String::new();
     loop {
         line.clear();
@@ -451,7 +467,7 @@ pub fn page(
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("reasoning-{start}"));
             recent.push_back(HistoryRow {
-                key: row_key(session.id, start),
+                key: row_key(rollout, start),
                 id,
                 turn_id: turn_id.clone(),
                 role: HistoryRole::Activity,
@@ -462,6 +478,8 @@ pub fn page(
                 order: start,
                 cursor: encode_cursor(cursor_key, session.id, &stamp, start),
                 truncated: false,
+                body_chars: None,
+                body_hash: None,
                 images: Vec::new(),
                 activity: None,
             });
@@ -484,7 +502,7 @@ pub fn page(
             let truncated = activity_truncated(&activity)
                 || (!images.is_empty() && activity.kind != "imageGeneration");
             recent.push_back(HistoryRow {
-                key: row_key(session.id, start),
+                key: row_key(rollout, start),
                 id,
                 turn_id: turn_id.clone(),
                 role: HistoryRole::Activity,
@@ -497,6 +515,8 @@ pub fn page(
                 truncated,
                 images,
                 activity: Some(activity),
+                body_chars: None,
+                body_hash: None,
             });
             if recent.len() > limit {
                 recent.pop_front();
@@ -533,12 +553,16 @@ pub fn page(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| format!("rollout-{start}"));
+        let mut context = timing.clone();
+        if let Some(input) = user_input(payload, turn_id) {
+            context.user_input_hash = Some(Sha256::digest(input.as_bytes()).into());
+        }
         recent.push_back(HistoryRow {
-            key: row_key(session.id, start),
+            key: row_key(rollout, start),
             id,
             turn_id: turn_id.clone(),
             role,
-            context: timing.clone(),
+            context,
             phase: match (role, payload["phase"].as_str()) {
                 (HistoryRole::Assistant, Some("commentary")) => {
                     Some(bridge_domain::HistoryPhase::Commentary)
@@ -559,6 +583,8 @@ pub fn page(
             truncated,
             images,
             activity: None,
+            body_chars: Some(text.chars().count()),
+            body_hash: Some(text_version(&text)),
         });
         if recent.len() > limit {
             recent.pop_front();
@@ -579,6 +605,7 @@ pub fn page(
     };
     Ok(HistoryPage {
         session,
+        rollout_id: Some(rollout),
         context_usage: context_usage.filter(|_| end == length),
         rows,
         epoch,
@@ -694,6 +721,7 @@ pub fn detail<const CHARS: usize>(
     text_offset: usize,
     cursor_key: &[u8; 32],
 ) -> Result<bridge_domain::HistoryDetail> {
+    let rollout = branch::rollout_id(&path, session.id);
     let (offset, payload) = checked_record(root, &session, path, cursor, cursor_key)?;
     let payload = &payload;
     let images = images::references(payload);
@@ -724,7 +752,7 @@ pub fn detail<const CHARS: usize>(
         .collect::<String>();
     let next_offset = text_offset + chunk.chars().count();
     Ok(bridge_domain::HistoryDetail {
-        key: row_key(session.id, offset),
+        key: row_key(rollout, offset),
         version,
         offset: text_offset,
         next: (next_offset < character_count).then_some(next_offset),
@@ -1059,6 +1087,33 @@ pub(crate) fn check_thread(payload: &Value, thread: uuid::Uuid) -> Result<()> {
     Ok(())
 }
 
+// The rollout includes harness-supplied messages with role=user. Only the
+// native user text can be matched to thread/items/list for an edit.
+fn user_input<'a>(payload: &'a Value, turn: &str) -> Option<&'a str> {
+    let meta = &payload["internal_chat_message_metadata_passthrough"];
+    if payload["role"] != "user" || meta["turn_id"] != turn {
+        return None;
+    }
+    let parts = payload["content"].as_array()?;
+    let kinds = meta["content_item_kinds"].as_array()?;
+    let origins = meta["content_item_metadata"].as_array()?;
+    if parts.len() != kinds.len() || kinds.len() != origins.len() {
+        return None;
+    }
+    let mut texts = kinds
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| *kind == "user.text");
+    let (index, _) = texts.next()?;
+    if texts.next().is_some()
+        || origins[index]["provenance"]["type"] != "user"
+        || parts[index]["type"] != "input_text"
+    {
+        return None;
+    }
+    parts[index]["text"].as_str()
+}
+
 fn message_text(payload: &Value) -> Option<String> {
     if !matches!(payload["role"].as_str(), Some("user" | "assistant")) {
         return None;
@@ -1071,6 +1126,17 @@ fn message_text(payload: &Value) -> Option<String> {
         });
     }
     let content = payload["content"].as_array()?;
+    let meta = &payload["internal_chat_message_metadata_passthrough"];
+    if payload["role"] == "user" {
+        if meta["content_item_kinds"] == serde_json::json!(["environments.environment_context"]) {
+            return None;
+        }
+        if let Some(turn) = meta["turn_id"].as_str()
+            && let Some(text) = user_input(payload, turn)
+        {
+            return Some(user_display_text(text));
+        }
+    }
     let text = content
         .iter()
         .filter(|part| {

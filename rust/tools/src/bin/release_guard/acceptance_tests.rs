@@ -33,8 +33,7 @@ fn immutable_history_first() {
 #[test]
 fn restricted_paths() {
     for path in [
-        "desktop/main.cjs",
-        "bridge/app/service.py",
+        "rust/cli/src/main.rs",
         "rust/desktop/src/main.rs",
         "rust/gateway/src/lib.rs",
         "tests/browser/unreviewed-fixture.spec.cjs",
@@ -48,7 +47,6 @@ fn restricted_paths() {
         &[
             DESKTOP.into(),
             "tests/browser/codex-initialization.browser.js".into(),
-            "tests/test_windows_processes.py".into(),
         ],
         false,
     )

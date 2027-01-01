@@ -14,6 +14,7 @@ use axum::{
 use bridge_providers::antigravity::{AccountSources, Store};
 pub(crate) use control::Controls;
 pub(super) use control::attachments;
+pub(super) use control::side_chat;
 pub(super) use control::{access_options, set_access};
 pub(super) use control::{compact, decorate, queue_action, respond, resume, send, settings, stop};
 pub(crate) use control::{hook, hook_result};
@@ -169,6 +170,13 @@ pub(super) async fn list(
         .await
     {
         Ok(mut sessions) => {
+            let scope = super::pins::scope(super::pins::Provider::Antigravity, &entry.identity);
+            if let Err(response) = super::pins::decorate(&service, scope, &mut sessions).await {
+                return response;
+            }
+            if !service.antigravity.active(entry.generation) {
+                return disabled();
+            }
             for session in &mut sessions {
                 session["access"] = access();
             }
@@ -187,10 +195,12 @@ pub(super) async fn page(
     limit: usize,
 ) -> Result<bridge_providers::antigravity::Page, Response> {
     let session = id.clone();
+    let side = service.antigravity_controls.side(generation, login, &id);
     let mut page = service
         .antigravity
         .read(generation, move |store| {
             store
+                .with_side_chat(side)
                 .page(&session, before.as_deref(), limit)
                 .map_err(|_| Failure::Missing)
         })
@@ -206,6 +216,7 @@ pub(super) async fn page(
 
 pub(super) async fn image(
     State(service): State<Shared>,
+    axum::Extension(super::TransferOwner(login)): axum::Extension<super::TransferOwner>,
     axum::extract::Path(id): axum::extract::Path<String>,
     Query(query): Query<ImageQuery>,
 ) -> Response {
@@ -222,10 +233,14 @@ pub(super) async fn image(
         return error(StatusCode::NOT_FOUND, "请重新加载聊天中的图片");
     };
     let allow_project = service.local_management;
+    let side = service
+        .antigravity_controls
+        .side(entry.generation, &login, &query.session_id);
     let result = service
         .antigravity
         .read(entry.generation, move |store| {
             store
+                .with_side_chat(side)
                 .history_image(&query.session_id, &id, &source, allow_project)
                 .map_err(|_| Failure::Missing)
         })
@@ -271,14 +286,13 @@ pub(super) async fn catalog(
         return control::command_catalog(&service, &headers, entry.generation, &query.session_id)
             .await;
     }
-    let session = service
-        .antigravity
-        .read(entry.generation, move |store| {
-            store
-                .native_session(&query.session_id, None)
-                .map_err(|_| Failure::NativeUnavailable)
-        })
-        .await;
+    let Some(login) = service.auth.session_owner(&headers) else {
+        return disabled();
+    };
+    let side = service
+        .antigravity_controls
+        .side(entry.generation, &login, &query.session_id);
+    let session = control::discover(&service, entry.generation, &login, &query.session_id).await;
     let session = match session {
         Ok(session) => session,
         Err(reason) => return unavailable(reason),
@@ -290,7 +304,7 @@ pub(super) async fn catalog(
         .antigravity
         .read(entry.generation, move |store| {
             session
-                .recheck(&store)
+                .recheck(&store.with_side_chat(side))
                 .map_err(|_| Failure::NativeUnavailable)
         })
         .await
@@ -382,6 +396,12 @@ pub(super) async fn detail(
         &mut page.session,
     )
     .await;
+    let scope = super::pins::scope(super::pins::Provider::Antigravity, &entry.identity);
+    if let Err(response) =
+        super::pins::decorate(&service, scope, std::slice::from_mut(&mut page.session)).await
+    {
+        return response;
+    }
     if !service.antigravity.active(entry.generation)
         || service.auth.session_owner(&headers) != Some(owner)
     {

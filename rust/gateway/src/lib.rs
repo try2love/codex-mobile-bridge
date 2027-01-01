@@ -2,6 +2,10 @@ mod accounts;
 mod api;
 mod assets;
 mod auth;
+#[cfg(any(target_os = "linux", test))]
+mod cloud;
+#[cfg(target_os = "linux")]
+pub use cloud::{CloudConnection, CloudEnrollment, CloudProfile, CloudRegistration};
 mod creation;
 #[cfg(target_os = "linux")]
 mod harness;

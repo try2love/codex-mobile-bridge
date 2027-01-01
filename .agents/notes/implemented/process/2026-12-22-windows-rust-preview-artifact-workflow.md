@@ -4,13 +4,13 @@ Status: implemented
 
 ## Problem
 
-`desktop.yml` 的正式 Windows release 仍调用 `build:windows:legacy`，继续依赖 Electron/Python、旧签名安装器和更新验收。Rust/Tauri ZIP 目前没有正式签名 NSIS 或更新清单，直接切换正式发布会破坏既有 release 契约；但 Windows Rust 预览需要一个可复现、可下载、带摘要的 CI 入口，而不能只依赖开发机本地打包。
+Windows 预览需要针对精确提交重复构建，验收者需要独立取得带摘要的 ZIP。若只能通过发布流程取得该包，验证提交就要依赖整套发行权限。
 
 ## Decision
 
 新增仅 `workflow_dispatch` 触发的 `.github/workflows/windows-rust-preview.yml`。调用者可提供精确 `source_ref`，否则使用当前 workflow SHA；Ubuntu 与 Windows job 在 checkout 后都拒绝非 40 位小写提交 SHA 或 checkout 不匹配。工作流分为两个 job：Ubuntu x64 构建并校验 Linux x64 `bridge-remote` manifest；Windows runner 下载该 helper，调用 `scripts/package-rust-windows.ps1` 生成 Rust/Tauri ZIP 和 `.sha256`，重新计算 ZIP 摘要并运行隔离安装事务测试。成功后仅上传 `bridge-desktop-windows-rust-preview` artifact；不创建 GitHub Release、不签名、不修改正式更新清单、不安装到 runner 默认目录。Windows job 使用 `windows-rust-preview-artifact` 标识该预览产物，不将其混入正式发布矩阵。
 
-正式 `.github/workflows/desktop.yml` 继续显式使用 `build:windows:legacy`，不把 Rust 预览接入正式矩阵；macOS/Linux 和自动更新链不在本切片中修改。现有 `rust-client.yml` 的 PR/main CI artifact 也保持不变；新增 workflow 是明确的人工预览入口，避免把预览 ZIP 冒充正式安装包。
+[运行链切换](2026-12-30-rust-runtime-cutover.md)后，`desktop.yml` 在正式矩阵中使用同一 Rust 打包脚本，另生成安装器和候选元数据。手动作业按精确提交提供隔离预览。
 
 ## Alternatives considered
 
@@ -20,7 +20,7 @@ Status: implemented
 
 ## Consequences
 
-任何有权限的维护者可对精确源码 SHA 手动生成并下载 Rust Windows x64 预览 artifact，且 helper、ZIP checksum 和隔离事务均有 CI 证据。代价是正式 Windows release 仍是 legacy，Rust 预览 artifact 不是签名安装器、不是自动更新包，也不代表 Python/Electron 运行链已退役。
+维护者可以按精确提交下载 ZIP，复查助手、摘要和隔离安装事务。手动作业只对该提交负责，发布授权、升级和签名由发行流程验证。
 
 ## Verification
 

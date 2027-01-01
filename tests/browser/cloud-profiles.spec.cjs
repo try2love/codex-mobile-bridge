@@ -70,7 +70,8 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
       profile_id: id, configured: true, enabled: true, origin, login,
       account_id: account, gateway_id: gateway, connection_generation: 1,
       runtime: {state: 'connected'}, bindings: [],
-      entitlement: {required: origin === officialOrigin, active: true, expires_at: null},
+      entitlement: {required: origin === officialOrigin, active: true, server_time: '2026-12-01T00:00:00Z',
+        expires_at: origin === officialOrigin ? '2027-01-05T08:41:35Z' : null},
       web_access: {allowed: webAllowed, revision: 2, error: ''},
     });
     window.cloudProfiles = [
@@ -129,6 +130,8 @@ test.beforeEach(async ({page, context, baseURL, request}) => {
         }
         if (payload.action === 'status') return payload.profile_id ?
           copy({...current, profiles_generation: window.cloudGeneration}) : window.cloudAggregate();
+        if (payload.action === 'entitlement') return copy({...current.entitlement,
+          profile_id: current.profile_id, connection_generation: current.connection_generation});
         if (payload.action === 'set-enabled') {
           current.enabled = payload.enabled;
           window.cloudGeneration++;
@@ -225,6 +228,34 @@ async function closeProfile(page) {
 async function calls(page, action) {
   return page.evaluate(action => window.cloudCalls.filter(item => item.action === action), action);
 }
+
+test('denied connections can sign in again on the same server without deleting the profile',async({page})=>{
+  await page.evaluate(()=>{
+    window.cloudProfiles[2].runtime={state:'unavailable',code:'access_denied'};
+    window.cloudProfiles[3].runtime={state:'unavailable',code:'connection_failed'};
+    window.CloudPanel.update(window.cloudAggregate());
+  });
+  const renew=page.locator('[data-cloud-reauth]:visible');
+  await expect(renew).toHaveCount(1);
+  await openProfile(page,profileIds.c);
+  await expect(page.locator('[data-cloud-profile-reauth]')).toBeVisible();
+  await expect(page.locator('[data-cloud-refresh-entitlement]')).toBeHidden();
+  expect(await calls(page,'entitlement')).toEqual([]);
+  expect(await calls(page,'devices')).toEqual([]);
+  await page.locator('[data-cloud-profile-reauth]').click();
+  await expect(page.locator('[data-cloud-login]')).toHaveValue('selfhost-one');
+  await page.locator('[data-cloud-close-login]').click();
+  await renew.click();
+  await expect(page.locator('[data-cloud-server]')).toHaveValue('custom');
+  await expect(page.locator('[data-cloud-origin]')).toHaveValue(customOrigin);
+  await expect(page.locator('[data-cloud-login]')).toHaveValue('selfhost-one');
+  await expect(page.locator('[data-cloud-password]')).toHaveValue('');
+  await page.locator('[data-cloud-close-login]').click();
+  await page.locator('[data-cloud-open-login]').click();
+  await expect(page.locator('[data-cloud-login]')).toHaveValue('');
+  expect(await calls(page,'logout')).toEqual([]);
+  expect(await calls(page,'login')).toEqual([]);
+});
 
 test('a new verified phone waits for the current dialog and pairs from overview without a permission write', async ({page}, info) => {
   await showPanel(page, 'overview');
@@ -422,6 +453,27 @@ test('late disable receipts and rejected switches preserve newer and unrelated p
   await expect(row(page, profileIds.c)).toContainText('network_or_certificate_error');
   await expect(toggle(page, profileIds.b)).toBeEnabled();
   expect(await calls(page, 'set-enabled')).toHaveLength(2);
+});
+
+test('the disabled profile displays the new server expiry without enabling a connection', async ({page}) => {
+  await toggle(page, profileIds.a).uncheck();
+  await page.evaluate(id => {
+    const profile = window.cloudProfiles.find(item => item.profile_id === id);
+    profile.web_access = {allowed: false, revision: 0, error: 'web_access_unavailable'};
+    window.CloudPanel.update(window.cloudAggregate());
+    profile.entitlement.server_time = '2026-12-31T05:00:00Z';
+    profile.entitlement.expires_at = '2035-03-24T08:41:35Z';
+    BridgeI18n.setLanguage('zh');
+    window.cloudCalls = [];
+  }, profileIds.a);
+  await openProfile(page, profileIds.a);
+  await expect(page.locator('[data-cloud-entitlement]')).toContainText('2035');
+  await expect(page.locator('[data-cloud-state]')).toContainText('本机云连接已关闭');
+  await expect(page.locator('[data-cloud-web-state]')).toBeHidden();
+  await expect(page.locator('[data-cloud-web-allow]')).toBeDisabled();
+  await expect(page.locator('[data-cloud-refresh-entitlement]')).toHaveText('刷新有效期');
+  await expect(toggle(page, profileIds.a)).not.toBeChecked();
+  expect(await page.evaluate(() => window.cloudCalls)).toEqual([{action: 'entitlement', profile_id: profileIds.a}]);
 });
 
 test('a disabled account keeps its management dialog without polling devices', async ({page}) => {

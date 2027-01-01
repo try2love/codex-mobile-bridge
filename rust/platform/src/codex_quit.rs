@@ -16,13 +16,22 @@ pub enum CodexQuitOutcome {
 }
 
 pub fn request_codex_normal_quit(snapshot: &ProcessSnapshot) -> CodexQuitOutcome {
+    request_codex_normal_quit_checked(snapshot, || Ok(()))
+}
+
+/// The caller rechecks task ownership and persists its single-dispatch receipt
+/// immediately before Invoke. Returning an error guarantees no Quit dispatch.
+pub fn request_codex_normal_quit_checked(
+    snapshot: &ProcessSnapshot,
+    before_submit: impl FnOnce() -> Result<(), String>,
+) -> CodexQuitOutcome {
     #[cfg(windows)]
     {
-        windows::request_codex_normal_quit(snapshot)
+        windows::request_codex_normal_quit(snapshot, before_submit)
     }
     #[cfg(not(windows))]
     {
-        let _ = snapshot;
+        let _ = (snapshot, before_submit);
         CodexQuitOutcome::NotSubmitted {
             reason: "Codex UI Automation quit is only available on Windows".into(),
         }
@@ -57,18 +66,17 @@ fn process_identity_matches(expected: &ProcessSnapshot, observed: &ProcessSnapsh
 
 #[cfg(any(windows, test))]
 fn is_quit_label(label: &str) -> bool {
-    QUIT_LABELS.contains(&label)
+    // The current Chromium accessibility tree may put the shortcut in Name.
+    QUIT_LABELS.contains(&label.strip_suffix(" Ctrl+Q").unwrap_or(label))
 }
 
 #[cfg(any(windows, test))]
 fn is_ctrl_q_quit(label: &str, accelerator: &str, child_texts: &[String]) -> bool {
+    let shortcuts = child_texts.iter().filter(|text| *text == CTRL_Q).count();
     is_quit_label(label)
-        && (accelerator == CTRL_Q
-            || child_texts
-                .iter()
-                .filter(|text| text.as_str() == CTRL_Q)
-                .count()
-                == 1)
+        && (accelerator.is_empty() || accelerator == CTRL_Q)
+        && shortcuts <= 1
+        && (label.ends_with(" Ctrl+Q") || accelerator == CTRL_Q || shortcuts == 1)
 }
 
 #[cfg(any(windows, test))]
@@ -157,8 +165,11 @@ pub(crate) mod windows {
         error: Option<String>,
     }
 
-    pub(super) fn request_codex_normal_quit(snapshot: &ProcessSnapshot) -> CodexQuitOutcome {
-        match request(snapshot) {
+    pub(super) fn request_codex_normal_quit(
+        snapshot: &ProcessSnapshot,
+        before_submit: impl FnOnce() -> Result<(), String>,
+    ) -> CodexQuitOutcome {
+        match request(snapshot, before_submit) {
             Ok(()) => CodexQuitOutcome::OutcomeUnknown {
                 reason: "Quit Invoke was submitted; process exit has not been verified".into(),
             },
@@ -180,7 +191,10 @@ pub(crate) mod windows {
         }
     }
 
-    fn request(snapshot: &ProcessSnapshot) -> Result<(), RequestFailure> {
+    fn request(
+        snapshot: &ProcessSnapshot,
+        before_submit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), RequestFailure> {
         revalidate_process(snapshot).map_err(RequestFailure::NotSubmitted)?;
         let main_window = unique_main_window(snapshot.pid).map_err(RequestFailure::NotSubmitted)?;
         let _apartment = ComApartment::initialize().map_err(RequestFailure::NotSubmitted)?;
@@ -192,65 +206,59 @@ pub(crate) mod windows {
             .map_err(|error| RequestFailure::NotSubmitted(error.to_string()))?;
         ensure_element_owner(&root, snapshot.pid).map_err(RequestFailure::NotSubmitted)?;
 
-        let menu = match find_unique_by_automation_id(
+        if find_unique_by_automation_id(
             &automation,
             &root,
             snapshot.pid,
             "application-menu-content",
         )
         .map_err(RequestFailure::NotSubmitted)?
+        .is_none()
         {
-            Some(menu) => menu,
-            None => {
-                let trigger = find_unique_menu_trigger(&automation, &root, snapshot.pid)
-                    .map_err(RequestFailure::NotSubmitted)?;
-                ensure_same_main_window(snapshot.pid, main_window)
-                    .map_err(RequestFailure::NotSubmitted)?;
-                let expansion = unsafe {
-                    trigger.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
-                        UIA_ExpandCollapsePatternId,
-                    )
-                };
-                match expansion {
-                    Ok(pattern) => {
-                        revalidate_process(snapshot).map_err(RequestFailure::NotSubmitted)?;
-                        unsafe { pattern.Expand() }.map_err(|error| {
-                            RequestFailure::NotSubmitted(format!(
-                                "File menu expansion failed without retry: {error}"
-                            ))
-                        })?;
-                    }
-                    Err(error) if error.code().0 as u32 == UIA_E_NOTSUPPORTED => {
-                        let pattern = unsafe {
-                            trigger.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
-                                UIA_InvokePatternId,
-                            )
-                        }
-                        .map_err(|invoke_error| {
-                            RequestFailure::NotSubmitted(format!(
-                                "File menu trigger has no expansion or Invoke pattern: {invoke_error}"
-                            ))
-                        })?;
-                        revalidate_process(snapshot).map_err(RequestFailure::NotSubmitted)?;
-                        unsafe { pattern.Invoke() }.map_err(|invoke_error| {
-                            RequestFailure::NotSubmitted(format!(
-                                "File menu trigger Invoke failed without retry: {invoke_error}"
-                            ))
-                        })?;
-                    }
-                    Err(error) => {
-                        return Err(RequestFailure::NotSubmitted(format!(
-                            "File menu ExpandCollapse pattern lookup failed: {error}"
-                        )));
-                    }
+            let trigger = find_unique_menu_trigger(&automation, &root, snapshot.pid)
+                .map_err(RequestFailure::NotSubmitted)?;
+            ensure_same_main_window(snapshot.pid, main_window)
+                .map_err(RequestFailure::NotSubmitted)?;
+            let expansion = unsafe {
+                trigger.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )
+            };
+            match expansion {
+                Ok(pattern) => {
+                    revalidate_process(snapshot).map_err(RequestFailure::NotSubmitted)?;
+                    unsafe { pattern.Expand() }.map_err(|error| {
+                        RequestFailure::NotSubmitted(format!(
+                            "File menu expansion failed without retry: {error}"
+                        ))
+                    })?;
                 }
-                wait_for_menu(&automation, &root, snapshot.pid)
-                    .map_err(RequestFailure::NotSubmitted)?
+                Err(error) if error.code().0 as u32 == UIA_E_NOTSUPPORTED => {
+                    let pattern = unsafe {
+                        trigger
+                            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                    }
+                    .map_err(|invoke_error| {
+                        RequestFailure::NotSubmitted(format!(
+                            "File menu trigger has no expansion or Invoke pattern: {invoke_error}"
+                        ))
+                    })?;
+                    revalidate_process(snapshot).map_err(RequestFailure::NotSubmitted)?;
+                    unsafe { pattern.Invoke() }.map_err(|invoke_error| {
+                        RequestFailure::NotSubmitted(format!(
+                            "File menu trigger Invoke failed without retry: {invoke_error}"
+                        ))
+                    })?;
+                }
+                Err(error) => {
+                    return Err(RequestFailure::NotSubmitted(format!(
+                        "File menu ExpandCollapse pattern lookup failed: {error}"
+                    )));
+                }
             }
-        };
+        }
 
-        let quit_item = find_unique_quit_item(&automation, &menu, snapshot.pid)
-            .map_err(RequestFailure::NotSubmitted)?;
+        let quit_item = wait_for_quit_item(&automation, &root, snapshot.pid)?;
         let invoke = unsafe {
             quit_item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
         }
@@ -262,6 +270,7 @@ pub(crate) mod windows {
         ensure_element_owner(&quit_item, snapshot.pid).map_err(RequestFailure::NotSubmitted)?;
         ensure_visible_enabled(&quit_item).map_err(RequestFailure::NotSubmitted)?;
         revalidate_process(snapshot).map_err(RequestFailure::NotSubmitted)?;
+        before_submit().map_err(RequestFailure::NotSubmitted)?;
         match unsafe { invoke.Invoke() } {
             Ok(()) => Ok(()),
             Err(error) => Err(RequestFailure::OutcomeUnknown(format!(
@@ -454,7 +463,7 @@ pub(crate) mod windows {
         Ok(trigger)
     }
 
-    fn wait_for_menu(
+    fn wait_for_quit_item(
         automation: &IUIAutomation,
         root: &IUIAutomationElement,
         pid: u32,
@@ -464,10 +473,14 @@ pub(crate) mod windows {
             if let Some(menu) =
                 find_unique_by_automation_id(automation, root, pid, "application-menu-content")?
             {
-                return Ok(menu);
+                // Chromium can publish the menu container before its children.
+                // Only repeat discovery. Never reopen File or retry a dispatch.
+                if let Some(item) = find_unique_quit_item(automation, &menu, pid)? {
+                    return Ok(item);
+                }
             }
             if Instant::now() >= deadline {
-                return Err("Codex File menu did not appear within the bounded wait".into());
+                return Err("Codex Quit item did not appear within the bounded wait".into());
             }
             thread::sleep(MENU_POLL);
         }
@@ -494,11 +507,10 @@ pub(crate) mod windows {
         automation: &IUIAutomation,
         menu: &IUIAutomationElement,
         pid: u32,
-    ) -> Result<IUIAutomationElement, String> {
+    ) -> Result<Option<IUIAutomationElement>, String> {
         let elements = menu_items(automation, menu, pid)?;
         let length = unsafe { elements.Length() }.map_err(|error| error.to_string())?;
-        let mut matches = Vec::new();
-        let mut quit_items = Vec::new();
+        let mut quit = None;
         for index in 0..length {
             let item = unsafe { elements.GetElement(index) }.map_err(|error| error.to_string())?;
             ensure_element_owner(&item, pid)?;
@@ -508,36 +520,25 @@ pub(crate) mod windows {
                 continue;
             }
             ensure_visible_enabled(&item)?;
-            quit_items.push((item, name));
-        }
-        if quit_items.len() != 1 {
-            return Err(format!(
-                "expected one Codex Quit menu item, found {}",
-                quit_items.len()
-            ));
-        }
-        let (item, name) = quit_items.pop().expect("the length was checked");
-        {
+            if quit.is_some() {
+                return Err("multiple Codex Quit menu items were found".into());
+            }
             let accelerator = unsafe { item.CurrentAcceleratorKey() }
                 .map_err(|error| error.to_string())?
                 .to_string();
-            let child_texts = child_texts_named_ctrl_q(automation, &item)?;
-            if is_ctrl_q_quit(&name, &accelerator, &child_texts) {
-                matches.push(item);
+            let child_texts = child_texts_named_ctrl_q(automation, &item, pid)?;
+            if !is_ctrl_q_quit(&name, &accelerator, &child_texts) {
+                return Err("Codex Quit item lacks an exact Ctrl+Q shortcut".into());
             }
+            quit = Some(item);
         }
-        match matches.len() {
-            1 => Ok(matches.pop().expect("the length was checked")),
-            0 => Err("no unique Codex Quit item with Ctrl+Q was found".into()),
-            count => Err(format!(
-                "multiple Codex Quit items with Ctrl+Q were found: {count}"
-            )),
-        }
+        Ok(quit)
     }
 
     fn child_texts_named_ctrl_q(
         automation: &IUIAutomation,
         item: &IUIAutomationElement,
+        pid: u32,
     ) -> Result<Vec<String>, String> {
         let condition = unsafe {
             automation.CreatePropertyCondition(
@@ -553,6 +554,7 @@ pub(crate) mod windows {
         for index in 0..length {
             let element =
                 unsafe { elements.GetElement(index) }.map_err(|error| error.to_string())?;
+            ensure_element_owner(&element, pid)?;
             let name = unsafe { element.CurrentName() }.map_err(|error| error.to_string())?;
             let name = name.to_string();
             if name == CTRL_Q {
@@ -686,6 +688,19 @@ mod tests {
         for label in QUIT_LABELS {
             assert!(is_ctrl_q_quit(label, "Ctrl+Q", &[]));
             assert!(is_ctrl_q_quit(label, "", &["Ctrl+Q".into()]));
+            let combined = format!("{label} Ctrl+Q");
+            assert!(is_ctrl_q_quit(&combined, "", &[]));
+            assert!(!is_ctrl_q_quit(&combined, "Ctrl+W", &[]));
+        }
+        for other in [
+            "Quit ChatGPT Ctrl+Q extra",
+            "Quit ChatGPT Ctrl+Q Ctrl+Q",
+            "Quit ChatGPT Ctrl+Shift+Q",
+            "Quit Claude Ctrl+Q",
+            "退出登录 Ctrl+Q",
+            "Close Ctrl+W",
+        ] {
+            assert!(!is_ctrl_q_quit(other, "Ctrl+Q", &[]));
         }
         assert!(!is_ctrl_q_quit("Quit Codex (new window)", "Ctrl+Q", &[]));
         assert!(!is_ctrl_q_quit("Quit Codex", "Ctrl+Shift+Q", &[]));

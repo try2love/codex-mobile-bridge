@@ -12,18 +12,10 @@ const FILES: &[&str] = &[
     "package-lock.json",
     ".github/workflows/tests.yml",
     ".github/workflows/mobile.yml",
-    "scripts/ci-mobile-scope.py",
     "scripts/ci-android-build.sh",
-    "tests/test_mobile_ios_build.py",
 ];
 
-const PREFIXES: &[&str] = &[
-    "mobile/",
-    "web/hosts/",
-    "web/client-icons/",
-    "scripts/build-mobile-",
-    "rust/",
-];
+const PREFIXES: &[&str] = &["mobile/", "web/hosts/", "web/client-icons/", "rust/"];
 
 const USAGE: &str = "Usage: ci-mobile-scope [--base SHA] [--head SHA]";
 
@@ -122,10 +114,7 @@ mod tests {
             "mobile/android/src/Example.java",
             "web/hosts/mobile.css",
             "web/client-icons/codex.svg",
-            "scripts/build-mobile-ios.py",
             "scripts/ci-android-build.sh",
-            "scripts/ci-mobile-scope.py",
-            "tests/test_mobile_ios_build.py",
             ".github/workflows/tests.yml",
             ".github/workflows/mobile.yml",
             "package.json",
@@ -139,7 +128,6 @@ mod tests {
         }
         assert!(!needs_mobile([
             "README.md",
-            "bridge/features/accounts/accounts.py",
             "mobile-guide.md",
             "docs/mobile.md",
         ]));

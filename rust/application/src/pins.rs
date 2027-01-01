@@ -3,7 +3,7 @@ use anyhow::{Result, bail, ensure};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
@@ -24,12 +24,18 @@ pub struct PinResult {
     pub revision: Option<u64>,
 }
 
-/// Bridge display preferences, independent of native Codex pins (`pins.py::SessionPins`).
-pub struct SessionPins {
+/// All listeners and providers updating the same file share its write lock.
+struct PinFile {
     path: PathBuf,
-    environment: String,
     lock: Mutex<()>,
     save: JsonSaver,
+}
+
+/// Bridge display preferences, independent of the native client's pins.
+#[derive(Clone)]
+pub struct SessionPins {
+    file: Arc<PinFile>,
+    environment: String,
 }
 
 impl SessionPins {
@@ -43,23 +49,32 @@ impl SessionPins {
         save: JsonSaver,
     ) -> Self {
         Self {
-            path: directory.as_ref().join("session-pins.json"),
+            file: Arc::new(PinFile {
+                path: directory.as_ref().join("session-pins.json"),
+                lock: Mutex::new(()),
+                save,
+            }),
             environment: environment.into(),
-            lock: Mutex::new(()),
-            save,
+        }
+    }
+
+    pub fn scoped(&self, environment: String) -> Self {
+        Self {
+            file: self.file.clone(),
+            environment,
         }
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.file.path
     }
 
     fn read_root(&self) -> Result<BTreeMap<String, JsonValue>> {
-        read_json_object_or_empty(&self.path, "聊天置顶记录无效")
+        read_json_object_or_empty(self.path(), "聊天置顶记录无效")
     }
 
     pub fn identifiers(&self) -> Result<Vec<String>> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.file.lock.lock().unwrap();
         let root = self.read_root()?;
         let Some(entry) = root.get(&self.environment) else {
             return Ok(Vec::new());
@@ -105,7 +120,7 @@ impl SessionPins {
             None
         };
 
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.file.lock.lock().unwrap();
         let mut root = self.read_root()?;
         let mut identifiers = BTreeSet::new();
         if let Some(existing) = root.get(&self.environment) {
@@ -162,7 +177,7 @@ impl SessionPins {
             self.environment.clone(),
             JsonValue::Array(identifiers.into_iter().map(JsonValue::Str).collect()),
         );
-        (self.save)(&self.path, &JsonValue::Object(root))?;
+        (self.file.save)(self.path(), &JsonValue::Object(root))?;
 
         Ok(PinResult {
             id: identifier.to_owned(),

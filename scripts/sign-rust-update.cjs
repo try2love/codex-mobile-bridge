@@ -4,16 +4,10 @@
 const {createPublicKey, sign} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const {buildManifest, readSidecar} = require('./package-rust-update-manifest.cjs');
+const {buildManifest} = require('./package-rust-update-manifest.cjs');
 
 function downloadPayload(directory, notes) {
   const {schema, identifier, runtime, version, assets} = buildManifest(directory);
-  for (const asset of Object.values(assets)) {
-    if (asset.size < 1 || asset.size > 1024 ** 3) throw Error('Invalid Rust desktop archive size.');
-    for (const name of [asset.name, asset.name + '.sha256']) {
-      if (!fs.lstatSync(path.join(directory, name)).isFile()) throw Error('Expected regular release files.');
-    }
-  }
   if (typeof notes !== 'string' || Array.from(notes).length > 20000) throw Error('Invalid release notes.');
   const payload = Buffer.from(JSON.stringify({schema, identifier, runtime, version, purpose:'download', notes, assets}));
   if (payload.length > 190 * 1024) throw Error('Release metadata too large.');
@@ -35,24 +29,16 @@ function signDownloads(directory, notes, key) {
   return signPayload(downloadPayload(directory, notes), key);
 }
 
-function signWindowsInstaller(directory, key) {
-  const {schema, identifier, runtime, version, assets} = buildManifest(directory);
+function windowsInstallerPayload(directory) {
+  const {schema, identifier, runtime, version, assets, installer} = buildManifest(directory, {includeInstaller: true});
   const archive = assets['windows-x64'];
-  if (!archive) throw Error('The matching Windows archive is required.');
-  const name = 'Codex-Mobile-Bridge-' + version + '-Windows-x64-Setup.exe';
-  const setup = path.join(directory, name);
-  for (const file of [setup, path.join(directory, archive.name)]) {
-    for (const entry of [file, file + '.sha256']) {
-      const stat = fs.lstatSync(entry);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size < 1 || stat.size > 1024 ** 3) {
-        throw Error('Unexpected Windows release asset.');
-      }
-    }
-  }
-  const installer = {name, platform:'windows', architecture:'x64', format:'exe', ...readSidecar(setup, name)};
-  return signPayload(Buffer.from(JSON.stringify({schema, identifier, runtime, version,
+  return Buffer.from(JSON.stringify({schema, identifier, runtime, version,
     purpose:'windows-install', protocol:'nsis-user-swap-v1', profile:'rust-gateway-v1',
-    archive, installer})), key);
+    archive, installer}));
+}
+
+function signWindowsInstaller(directory, key) {
+  return signPayload(windowsInstallerPayload(directory), key);
 }
 
 if (require.main === module) {
@@ -67,4 +53,4 @@ if (require.main === module) {
   fs.writeFileSync(path.join(directory, name), envelope, {flag:'wx'});
 }
 
-module.exports = {downloadPayload, signDownloads, signWindowsInstaller};
+module.exports = {downloadPayload, windowsInstallerPayload, signDownloads, signWindowsInstaller};

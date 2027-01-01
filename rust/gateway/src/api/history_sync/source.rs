@@ -1,11 +1,12 @@
 use super::super::{
-    RemoteLibrary, claude_ssh, codex_images, decorate_live, remote_entry, timeline,
+    RemoteLibrary, claude_ssh, codex_images, decorate_live, pins, remote_entry, timeline,
 };
 use super::{Gateway, changed, digest, error, invalid, projection::Row};
 use axum::{http::StatusCode, response::Response};
 use bridge_app::Library;
 use bridge_codex::Codex;
 use bridge_domain::claude::{ClaudePage, ClaudeRead, ClaudeSyncPage, ClaudeSyncRole};
+use bridge_domain::recorded_edit::{EditEvidence, RecordedEdit};
 use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
@@ -50,8 +51,8 @@ pub(super) struct Batch {
 
 pub(super) struct Locator {
     key: String,
-    version: String,
-    cursor: String,
+    pub(super) version: String,
+    pub(super) cursor: String,
 }
 
 fn library<'a>(service: &'a Gateway, remote: &'a Option<RemoteLibrary>) -> &'a dyn Library {
@@ -89,7 +90,9 @@ async fn claude_page(
     let continuing = before.is_some();
     let detail = tokio::time::timeout(
         Duration::from_secs(5),
-        tokio::task::spawn_blocking(move || store.sync_history(&session, before.as_deref(), limit)),
+        tokio::task::spawn_blocking(move || {
+            store.local_sync_history(&session, before.as_deref(), limit)
+        }),
     )
     .await
     .map_err(|_| unavailable())?
@@ -99,6 +102,20 @@ async fn claude_page(
         Err(_) if continuing => Ok(None),
         _ => Err(error(StatusCode::NOT_FOUND, "Claude 会话历史不可用")),
     }
+}
+
+fn provider_rows(
+    scope: &str,
+    messages: Vec<Value>,
+    mut edits: std::collections::HashMap<String, EditEvidence>,
+) -> Vec<Row> {
+    messages
+        .into_iter()
+        .map(|message| {
+            let edit = message["key"].as_str().and_then(|key| edits.remove(key));
+            Row::new(scope, message, None).with_edit(edit)
+        })
+        .collect()
 }
 
 impl Source {
@@ -196,23 +213,39 @@ impl Source {
                 {
                     return Err(changed());
                 }
-                let meta = timeline::history_meta(&page);
+                let mut meta = timeline::history_meta(&page);
                 let epoch = digest((&page.epoch, &page.session));
                 let scope = self.binding("");
+                if let Some(rollout) = page.rollout_id {
+                    meta["historyGeneration"] = json!(digest((&scope, rollout)));
+                }
                 let rows = page
                     .rows
                     .into_iter()
                     .map(|row| {
                         let mut value = timeline::history_row(&row);
+                        let fork = if remote.is_none()
+                            && crate::workspace::available(service, page.session.source)
+                        {
+                            bridge_codex::live::fork::ForkPoint::from_row(&row)
+                        } else {
+                            None
+                        };
                         if remote.is_none() {
                             codex_images::project(service, *id, &row, &mut value);
                         }
-                        let locator = row.truncated.then_some(Locator {
+                        let file_change = row
+                            .activity
+                            .as_ref()
+                            .is_some_and(|activity| activity.kind == "fileChange");
+                        let locator = (row.truncated || file_change).then_some(Locator {
                             key: row.key,
                             version: row.version,
                             cursor: row.cursor,
                         });
-                        Row::new(&scope, value, locator)
+                        let mut projected = Row::new(&scope, value, locator);
+                        projected.fork = fork;
+                        projected
                     })
                     .collect();
                 Ok(Batch {
@@ -250,11 +283,7 @@ impl Source {
                     epoch: page.revision,
                     before: page.before,
                     reset: false,
-                    rows: page
-                        .messages
-                        .into_iter()
-                        .map(|message| Row::new(&scope, message, None))
-                        .collect(),
+                    rows: provider_rows(&scope, page.messages, page.edits),
                     meta: page.session,
                 })
             }
@@ -278,11 +307,7 @@ impl Source {
                     epoch: page.revision,
                     before: page.before,
                     reset: false,
-                    rows: page
-                        .messages
-                        .into_iter()
-                        .map(|message| Row::new(&scope, message, None))
-                        .collect(),
+                    rows: provider_rows(&scope, page.messages, page.edits),
                     meta: page.session,
                 })
             }
@@ -328,7 +353,11 @@ impl Source {
                         data["attachments"] = json!([]);
                     }
                     data["truncated"] = json!(false);
-                    rows.push(Row::new(&scope, data, None));
+                    let edit = message.recorded_edit.and_then(|edit| {
+                        RecordedEdit::replacement(&edit.path, &edit.before, &edit.after, true)
+                            .map(|patch| EditEvidence::Applied(vec![patch]))
+                    });
+                    rows.push(Row::new(&scope, data, None).with_edit(edit));
                 }
                 Ok(Batch {
                     epoch,
@@ -357,7 +386,11 @@ impl Source {
                     .map(|message| {
                         let mut value = json!({"role":message.role, "key":message.key,
                         "turnId":message.turn, "attachments":[],"truncated":false});
-                        if let Some(command) = message.command {
+                        if message.edit.is_some() {
+                            value["kind"] = json!("fileChange");
+                            value["title"] = json!("编辑文件");
+                            value["text"] = json!("");
+                        } else if let Some(command) = message.command {
                             let length = command.chars().count();
                             value["kind"] = json!("commandExecution");
                             value["title"] = json!("执行命令");
@@ -389,7 +422,7 @@ impl Source {
                         if let Some(timestamp) = message.timestamp {
                             value["timestamp"] = json!(timestamp);
                         }
-                        Row::new(&scope, value, None)
+                        Row::new(&scope, value, None).with_edit(message.edit)
                     })
                     .collect();
                 let meta = match remote {
@@ -407,7 +440,12 @@ impl Source {
         }
     }
 
-    pub async fn decorate(&self, service: &Gateway, epoch: &str, meta: &mut Value) {
+    pub async fn decorate(
+        &self,
+        service: &Gateway,
+        epoch: &str,
+        meta: &mut Value,
+    ) -> Result<(), Response> {
         match self {
             Self::Codex {
                 id,
@@ -473,18 +511,35 @@ impl Source {
                 }
             }
         }
+        // Only decorate the public projection. Labels have no part in a
+        // native history cursor, attachment scope or control authorization.
+        let environment = match self {
+            Self::Codex { .. } => return Ok(()),
+            Self::Deepseek { identity, .. } => pins::scope(pins::Provider::Deepseek, identity),
+            Self::Antigravity { identity, .. } => {
+                pins::scope(pins::Provider::Antigravity, identity)
+            }
+            Self::Zcode { identity, .. } => pins::scope(pins::Provider::Zcode, identity),
+            Self::Claude {
+                remote: Some(host), ..
+            } => host.display_scope(),
+            Self::Claude { remote: None, .. } => pins::claude_scope(service),
+        };
+        pins::decorate(service, environment, std::slice::from_mut(meta)).await
     }
 
     pub fn version(&self, epoch: &str, meta: &Value) -> String {
         // The amount read depends on the requested range, not on the source revision.
         let mut control = meta.clone();
         control.as_object_mut().unwrap().remove("historyComplete");
+        control.as_object_mut().unwrap().remove("latestUserTurnId");
         digest((self.binding(""), epoch, control))
     }
 
     pub async fn watch(&self, service: &Gateway) -> Result<String, Response> {
         let mut batch = self.load(service, None, 1).await?;
-        self.decorate(service, &batch.epoch, &mut batch.meta).await;
+        self.decorate(service, &batch.epoch, &mut batch.meta)
+            .await?;
         Ok(self.version(&batch.epoch, &batch.meta))
     }
 
@@ -521,6 +576,23 @@ impl Source {
         page["meta"] = meta;
     }
 
+    pub async fn file_patch(
+        &self,
+        service: &Gateway,
+        request: bridge_domain::HistoryFileRequest,
+    ) -> Result<bridge_domain::HistoryFilePatch, Response> {
+        let Self::Codex { id, remote, .. } = self else {
+            return Err(invalid());
+        };
+        tokio::time::timeout(
+            Duration::from_secs(35),
+            library(service, remote).history_file_patch(*id, request),
+        )
+        .await
+        .map_err(|_| unavailable())?
+        .map_err(|_| changed())
+    }
+
     pub async fn body(
         &self,
         service: &Gateway,
@@ -528,6 +600,7 @@ impl Source {
         offset: usize,
         file: Option<usize>,
         condition: Option<&str>,
+        blocks: Option<usize>,
     ) -> Result<Value, Response> {
         let mut result = json!({"key":row.key(),"version":row.version(),"files":[]});
         if let Some(index) = file {
@@ -550,62 +623,106 @@ impl Source {
                 result[name] = value.clone();
             }
         }
-        let (text, next) =
-            if let (Self::Codex { id, remote, .. }, Some(native)) = (self, &row.native) {
-                let cap = if remote.is_some() {
-                    6000
-                } else {
-                    Codex::SYNC_BODY_CHARS
-                };
-                let detail = tokio::time::timeout(Duration::from_secs(35), async {
-                    let cursor = native.cursor.clone();
-                    let version = native.version.clone();
-                    match remote {
+        let (text, next) = if let (Self::Codex { id, remote, .. }, Some(native)) =
+            (self, &row.native)
+            && row.data["kind"] != "fileChange"
+        {
+            let cap = if remote.is_some() && blocks.is_none() {
+                6000
+            } else {
+                Codex::SYNC_BODY_CHARS * blocks.unwrap_or(1)
+            };
+            tokio::time::timeout(Duration::from_secs(35), async {
+                let mut text = String::new();
+                let mut position = offset;
+                loop {
+                    let detail = match remote {
                         Some(remote) => {
                             remote
                                 .library
-                                .history_detail(*id, cursor, version, offset)
+                                .history_detail(
+                                    *id,
+                                    native.cursor.clone(),
+                                    native.version.clone(),
+                                    position,
+                                )
                                 .await
                         }
-                        None => service.codex.sync_body(*id, cursor, version, offset).await,
+                        None => match blocks {
+                            Some(blocks) => {
+                                service
+                                    .codex
+                                    .sync_body_window(
+                                        *id,
+                                        native.cursor.clone(),
+                                        native.version.clone(),
+                                        position,
+                                        blocks,
+                                    )
+                                    .await
+                            }
+                            None => {
+                                service
+                                    .codex
+                                    .sync_body(
+                                        *id,
+                                        native.cursor.clone(),
+                                        native.version.clone(),
+                                        position,
+                                    )
+                                    .await
+                            }
+                        },
                     }
-                })
-                .await
-                .map_err(|_| unavailable())?
-                .map_err(|_| changed())?;
-                if detail.key != native.key
-                    || detail.version != native.version
-                    || detail.offset != offset
-                    || detail.text.chars().count() > cap
-                    || detail
-                        .next
-                        .is_some_and(|n| n <= offset || n != offset + detail.text.chars().count())
-                {
-                    return Err(changed());
+                    .map_err(|_| changed())?;
+                    let count = detail.text.chars().count();
+                    if detail.key != native.key
+                        || detail.version != native.version
+                        || detail.offset != position
+                        || count > if remote.is_some() { 6000 } else { cap }
+                        || detail
+                            .next
+                            .is_some_and(|n| n <= position || n != position + count)
+                    {
+                        return Err(changed());
+                    }
+                    if let Some(length) = detail.activity_input_length {
+                        result["activityInputLength"] = json!(length);
+                    }
+                    if let Some(start) = detail.activity_output_offset {
+                        result["activityOutputOffset"] = json!(start);
+                    }
+                    if remote.is_none() {
+                        codex_images::detail(service, *id, &native.cursor, &detail, &mut result);
+                    }
+                    let remaining = cap - (position - offset);
+                    text.extend(detail.text.chars().take(remaining));
+                    if count > remaining {
+                        return Ok((text, Some(offset + cap)));
+                    }
+                    match detail.next {
+                        Some(next) if position + count - offset < cap => position = next,
+                        next => return Ok((text, next)),
+                    }
                 }
-                if let Some(length) = detail.activity_input_length {
-                    result["activityInputLength"] = json!(length);
-                }
-                if let Some(start) = detail.activity_output_offset {
-                    result["activityOutputOffset"] = json!(start);
-                }
-                if remote.is_none() {
-                    codex_images::detail(service, *id, &native.cursor, &detail, &mut result);
-                }
-                (detail.text, detail.next)
-            } else {
-                let text = row.data["text"].as_str().unwrap_or_default();
-                let mut chars = text.chars().skip(offset);
-                let chunk = chars
-                    .by_ref()
-                    .take(Codex::SYNC_BODY_CHARS)
-                    .collect::<String>();
-                if offset > 0 && chunk.is_empty() && text.chars().count() < offset {
-                    return Err(invalid());
-                }
-                let next = chars.next().map(|_| offset + Codex::SYNC_BODY_CHARS);
-                (chunk, next)
-            };
+            })
+            .await
+            .map_err(|_| unavailable())??
+        } else {
+            let text = row.data["text"].as_str().unwrap_or_default();
+            let mut chars = text.chars().skip(offset);
+            let chunk = chars
+                .by_ref()
+                .take(Codex::SYNC_BODY_CHARS * blocks.unwrap_or(1))
+                .collect::<String>();
+            if offset > 0 && chunk.is_empty() && text.chars().count() < offset {
+                return Err(invalid());
+            }
+            let next = chars
+                .next()
+                .map(|_| offset + Codex::SYNC_BODY_CHARS * blocks.unwrap_or(1));
+            (chunk, next)
+        };
         if condition == Some(row.version()) {
             result["notModified"] = json!(true);
             result["reusedBytes"] = json!(text.len());

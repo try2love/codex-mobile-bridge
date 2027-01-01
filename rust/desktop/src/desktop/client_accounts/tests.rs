@@ -57,6 +57,7 @@ async fn local_claude_cli_archive() -> Result<()> {
         .collect();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["cliAvailable"], true);
+    assert_eq!(rows[0]["localCliAvailable"], true);
     if rows[0]["installed"] == false {
         assert_eq!(rows[0]["kind"], "claude-cli");
         assert_eq!(rows[0]["capabilities"]["accounts"], false);

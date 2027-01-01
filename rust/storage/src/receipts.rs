@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 mod antigravity_queue;
 mod cli_release;
+mod codex_launch;
 pub use antigravity_queue::{AntigravityQueue, QueueChange, QueueMode};
+pub use codex_launch::CodexLaunchReservation;
 
 pub struct Journal(PathBuf);
 
@@ -142,6 +144,7 @@ impl Journal {
             "CREATE UNIQUE INDEX IF NOT EXISTS one_continuation_per_turn
              ON receipts(host,thread,continuation_target) WHERE continuation_target IS NOT NULL",
         )?;
+        codex_launch::initialize(&transaction)?;
         transaction.commit()?;
         Ok(Self(path))
     }
@@ -474,29 +477,71 @@ impl Journal {
         intent_fingerprint: [u8; 32],
         runtime_fingerprint: [u8; 32],
     ) -> Result<CreationReservation> {
+        self.reserve_child(request_id, intent_fingerprint, runtime_fingerprint, false)
+    }
+
+    /// An accepted edit removes its original row. Resolve an exact replay by
+    /// the intent (which includes the owner, login, original key and version)
+    /// without requiring a fresh lookup of the now absent source.
+    pub fn prior_edit(
+        &self,
+        request: Uuid,
+        intent: [u8; 32],
+    ) -> Result<Option<CreationReservation>> {
+        let connection = open_connection(&self.0)?;
+        let Some(row) = creation_row(&connection, request)? else {
+            return Ok(None);
+        };
+        ensure!(
+            row.intent_fingerprint.as_slice() == intent,
+            "edit request identity changed"
+        );
+        creation_reservation(&row).map(Some)
+    }
+
+    /// Native fork may have stored a child before failing to attach it. A new
+    /// browser request id cannot supersede an unresolved cut of the same source.
+    pub fn reserve_fork(
+        &self,
+        request_id: Uuid,
+        intent_fingerprint: [u8; 32],
+        source_cut: [u8; 32],
+    ) -> Result<CreationReservation> {
+        self.reserve_child(request_id, intent_fingerprint, source_cut, true)
+    }
+
+    fn reserve_child(
+        &self,
+        request_id: Uuid,
+        intent_fingerprint: [u8; 32],
+        runtime_fingerprint: [u8; 32],
+        fork: bool,
+    ) -> Result<CreationReservation> {
         ensure!(!request_id.is_nil(), "invalid creation request identity");
         let mut connection = open_connection(&self.0)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let inserted = transaction.execute(
+        if let Some(row) = creation_row(&transaction, request_id)? {
+            verify_creation_binding(&row, &intent_fingerprint, &runtime_fingerprint)?;
+            return creation_reservation(&row);
+        }
+        if fork && transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM creation_receipts WHERE runtime_fingerprint=?1 AND state='pending')",
+            [runtime_fingerprint], |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(CreationReservation::Unknown);
+        }
+        transaction.execute(
             "INSERT INTO creation_receipts
              (request,intent_fingerprint,runtime_fingerprint,state,thread_id)
-             VALUES (?1,?2,?3,'pending',NULL) ON CONFLICT(request) DO NOTHING",
+             VALUES (?1,?2,?3,'pending',NULL)",
             params![
                 request_id.to_string(),
                 &intent_fingerprint[..],
                 &runtime_fingerprint[..]
             ],
         )?;
-        if inserted == 1 {
-            transaction.commit()?;
-            return Ok(CreationReservation::Reserved);
-        }
-        let row = creation_row(&transaction, request_id)?
-            .ok_or_else(|| anyhow::anyhow!("creation receipt disappeared"))?;
-        verify_creation_binding(&row, &intent_fingerprint, &runtime_fingerprint)?;
-        let reservation = creation_reservation(&row)?;
         transaction.commit()?;
-        Ok(reservation)
+        Ok(CreationReservation::Reserved)
     }
 
     pub fn record_created(
@@ -604,13 +649,27 @@ impl Journal {
     }
 
     /// A missing local process cannot establish the result of a previous write.
-    #[cfg(windows)]
     pub fn has_pending_codex_writes(&self) -> Result<bool> {
         let connection = open_connection(&self.0)?;
         Ok(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM receipts WHERE host='local' AND outcome NOT IN ('accepted','rejected'))
                  OR EXISTS(SELECT 1 FROM resume_attempts WHERE host='local' AND state!='joined')
-                 OR EXISTS(SELECT 1 FROM creation_receipts WHERE state!='complete')",
+                 OR EXISTS(SELECT 1 FROM creation_receipts WHERE state!='complete')
+                 OR EXISTS(SELECT 1 FROM codex_desktop_launches WHERE state='unknown')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// An unconnected Desktop may own remote work. Its normal quit cannot use
+    /// the narrower local-account scope to overlook an unresolved remote write.
+    pub fn has_pending_codex_desktop_quit(&self) -> Result<bool> {
+        let connection = open_connection(&self.0)?;
+        Ok(connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM receipts WHERE outcome NOT IN ('accepted','rejected'))
+                 OR EXISTS(SELECT 1 FROM resume_attempts WHERE state!='joined')
+                 OR EXISTS(SELECT 1 FROM creation_receipts WHERE state!='complete')
+                 OR EXISTS(SELECT 1 FROM codex_desktop_launches WHERE state='unknown')",
             [],
             |row| row.get(0),
         )?)
@@ -1034,7 +1093,8 @@ mod tests {
                 socket: RuntimeSocketIdentity {
                     path: path("/home/fixture/.codex/app-server-control/app-server-control.sock"),
                     peer_pid: 1234,
-                },
+                }
+                .into(),
             },
             proxy_generation: 1,
         }
@@ -1075,7 +1135,8 @@ mod tests {
                         "{codex_home}/app-server-control/app-server-control.sock"
                     )),
                     peer_pid: 1234,
-                },
+                }
+                .into(),
             },
             proxy_generation: 1,
         }
@@ -1306,6 +1367,29 @@ mod tests {
         changed.proxy_generation += 1;
         assert!(journal.status(&changed, id)?.is_none());
         assert_eq!(journal.status(&owner, id)?, Some(Delivery::Accepted));
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_quit_keeps_unresolved_remote_work_across_reopen() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let directory = crate::Directory::open(root.path().join("profile"))?;
+        let journal = Journal::open(&directory)?;
+        assert!(!journal.has_pending_codex_desktop_quit()?);
+        let connection = open_connection(&journal.0)?;
+        connection.execute("INSERT INTO receipts(host,thread,submission,fingerprint,outcome) VALUES ('remote:fixture','thread','request',?1,'unknown')", [[0u8;32]])?;
+        assert!(!journal.has_pending_codex_writes()?);
+        assert!(journal.has_pending_codex_desktop_quit()?);
+        drop(journal);
+        let journal = Journal::open(&directory)?;
+        assert!(journal.has_pending_codex_desktop_quit()?);
+        connection.execute("UPDATE receipts SET outcome='accepted'", [])?;
+        assert!(!journal.has_pending_codex_desktop_quit()?);
+        connection.execute("INSERT INTO resume_attempts(host,thread,state) VALUES ('remote:fixture','thread','unknown')", [])?;
+        assert!(!journal.has_pending_codex_writes()?);
+        assert!(journal.has_pending_codex_desktop_quit()?);
+        connection.execute("UPDATE resume_attempts SET state='joined'", [])?;
+        assert!(!journal.has_pending_codex_desktop_quit()?);
         Ok(())
     }
 
@@ -1970,6 +2054,34 @@ mod tests {
             journal.reserve_claude_operation(session, operation, "send", [0x43; 32])?,
             ClaudeOperationReceipt::Accepted
         );
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_edit_remains_reserved_across_login_and_request_changes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = crate::Directory::open(temp.path().join("profile"))?;
+        let id = Uuid::new_v4();
+        let (intent, cut) = creation_fingerprints();
+        let journal = Journal::open(&dir)?;
+        assert_eq!(journal.prior_edit(id, intent)?, None);
+        assert_eq!(
+            journal.reserve_fork(id, intent, cut)?,
+            CreationReservation::Reserved
+        );
+        drop(journal);
+        let journal = Journal::open(&dir)?;
+        assert_eq!(
+            journal.prior_edit(id, intent)?,
+            Some(CreationReservation::Unknown)
+        );
+        assert!(journal.prior_edit(id, [0x32; 32]).is_err());
+        assert_eq!(
+            journal.reserve_fork(Uuid::new_v4(), [0x32; 32], cut)?,
+            CreationReservation::Unknown
+        );
+        let failure = DispatchFailure::Unknown(anyhow::anyhow!("revert acknowledged, turn lost"));
+        assert!(journal.release_pending(id, intent, cut, &failure).is_err());
         Ok(())
     }
 

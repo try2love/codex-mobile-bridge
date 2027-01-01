@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use bridge_domain::ModelSource;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
@@ -26,6 +27,9 @@ pub struct CodexIdentitySnapshot {
     pub name: String,
     pub email: Option<String>,
     pub plan_type: Option<String>,
+    /// Used only for local identity comparisons and the opaque read-only row ID.
+    #[serde(skip)]
+    pub workspace_fingerprint: Option<[u8; 32]>,
     pub profile: Option<String>,
     pub provider: String,
     pub model: Option<String>,
@@ -153,33 +157,25 @@ async fn read_identity_state_with(requester: &dyn IdentityRequests) -> Result<Id
         .as_ref()
         .and_then(|response| response.get("account"))
         .filter(|account| account.is_object());
-    let native_chatgpt = account.is_some_and(|account| {
-        auth_response
-            .as_ref()
-            .is_some_and(|response| account_response_is_native_chatgpt(account, response))
-    });
-
-    let email = if native_chatgpt {
-        account.and_then(|value| {
-            optional_text(value.get("email"), 320, "Codex account email")
-                .ok()
-                .flatten()
-        })
-    } else {
-        None
-    };
-    let plan_type = if native_chatgpt {
-        account.and_then(|value| {
-            optional_text(value.get("planType"), 64, "Codex plan type")
-                .ok()
-                .flatten()
-        })
-    } else {
-        None
+    let (email, plan_type, workspace_fingerprint) = match &auth_response {
+        Some(response) if response["account"]["type"] == "chatgpt" => {
+            let account = &response["account"];
+            let email = account
+                .get("email")
+                .context("Missing Codex account email field")?;
+            let plan = optional_text(account.get("planType"), 64, "Codex plan type")?
+                .context("Missing Codex plan type")?;
+            (
+                optional_text(Some(email), 320, "Codex account email")?,
+                Some(plan),
+                Some(chatgpt_workspace_fingerprint(response)?),
+            )
+        }
+        _ => (None, None, None),
     };
     let (kind, name) = if custom {
         (CodexIdentityKind::External, format!("API · {provider}"))
-    } else if native_chatgpt {
+    } else if workspace_fingerprint.is_some() {
         (
             CodexIdentityKind::Chatgpt,
             email.clone().unwrap_or_else(|| "ChatGPT".into()),
@@ -201,6 +197,7 @@ async fn read_identity_state_with(requester: &dyn IdentityRequests) -> Result<Id
             name,
             email,
             plan_type,
+            workspace_fingerprint,
             profile: profile_name,
             provider: provider.clone(),
             model,
@@ -210,6 +207,10 @@ async fn read_identity_state_with(requester: &dyn IdentityRequests) -> Result<Id
     })
 }
 
+pub(crate) fn quota_read_params() -> Value {
+    json!({"excludeResetCreditDetails":true})
+}
+
 pub async fn read_quota_with(requester: &dyn IdentityRequests) -> Result<CodexQuotaSnapshot> {
     let before = read_identity_state_with(requester).await?;
     ensure!(
@@ -217,7 +218,7 @@ pub async fn read_quota_with(requester: &dyn IdentityRequests) -> Result<CodexQu
         "Codex quota requires native ChatGPT authentication"
     );
     let raw = requester
-        .request("account/rateLimits/read", Value::Null)
+        .request("account/rateLimits/read", quota_read_params())
         .await
         .context("read the native Codex quota windows")?;
     let after = read_identity_state_with(requester).await?;
@@ -227,6 +228,13 @@ pub async fn read_quota_with(requester: &dyn IdentityRequests) -> Result<CodexQu
             && before.route == after.route,
         "Codex identity or route changed while reading quota"
     );
+    if !raw["accountId"].is_null() {
+        let account = before.account.as_ref().context("Missing Codex account")?;
+        ensure!(
+            raw["accountId"] == account["workspaceRouting"]["chatgptAccountId"],
+            "Codex quota belongs to a different workspace"
+        );
+    }
     Ok(CodexQuotaSnapshot {
         status: "ready",
         identity: before.identity,
@@ -239,73 +247,58 @@ pub async fn read_quota_with(requester: &dyn IdentityRequests) -> Result<CodexQu
 }
 
 fn normalize_quota_limits(raw: &Value) -> Result<Vec<CodexQuotaBucket>> {
-    let object = raw
-        .as_object()
-        .context("Codex quota response is not an object")?;
-    let buckets = object
+    let buckets = raw
         .get("rateLimitsByLimitId")
         .and_then(Value::as_object)
-        .map(|value| {
-            value
-                .iter()
-                .map(|(key, value)| (key.clone(), value))
-                .collect::<Vec<_>>()
-        })
-        .or_else(|| {
-            object.get("rateLimits").map(|value| {
-                vec![(
-                    value
-                        .get("limitId")
-                        .and_then(Value::as_str)
-                        .unwrap_or("codex")
-                        .to_owned(),
-                    value,
-                )]
-            })
-        })
-        .unwrap_or_default();
-    let mut limits = Vec::new();
-    for (key, bucket) in buckets {
-        let Some(bucket) = bucket.as_object() else {
-            continue;
-        };
-        let id = if valid_text(&key, 120) {
-            key.to_owned()
-        } else {
-            continue;
-        };
-        let name = bucket
-            .get("limitName")
-            .and_then(Value::as_str)
-            .filter(|value| valid_text(value, 200))
-            .unwrap_or(&id)
-            .to_owned();
-        let windows = [
+        .context("Codex quota requires rateLimitsByLimitId")?;
+    let mut limits = Vec::with_capacity(buckets.len());
+    for (id, bucket) in buckets {
+        ensure!(
+            valid_text(id, 120)
+                && id.trim() == id
+                && bucket.is_object()
+                && (bucket["limitId"].is_null() || bucket["limitId"] == id.as_str()),
+            "Invalid Codex quota bucket"
+        );
+        let name = optional_text(bucket.get("limitName"), 200, "Codex quota name")?
+            .unwrap_or_else(|| id.clone());
+        let mut windows = Vec::new();
+        for (field, kind) in [
             ("primary", CodexQuotaWindowKind::Primary),
             ("secondary", CodexQuotaWindowKind::Secondary),
-        ]
-        .into_iter()
-        .filter_map(|(field, kind)| {
-            let value = bucket.get(field)?.as_object()?;
-            Some(CodexQuotaWindow {
+        ] {
+            let value = &bucket[field];
+            if value.is_null() {
+                continue;
+            }
+            let used = value["usedPercent"]
+                .as_i64()
+                .and_then(|number| i32::try_from(number).ok())
+                .context("Invalid Codex quota usedPercent")?;
+            windows.push(CodexQuotaWindow {
                 kind,
-                remaining_percent: value
-                    .get("usedPercent")
-                    .and_then(finite_number)
-                    .map(|used| (100.0 - used).clamp(0.0, 100.0)),
-                window_duration_mins: value.get("windowDurationMins").and_then(finite_number),
-                resets_at: value.get("resetsAt").and_then(finite_number),
-            })
-        })
-        .collect::<Vec<_>>();
-        limits.push(CodexQuotaBucket { id, name, windows });
+                remaining_percent: Some((100.0 - f64::from(used)).clamp(0.0, 100.0)),
+                window_duration_mins: quota_integer(&value["windowDurationMins"])?,
+                resets_at: quota_integer(&value["resetsAt"])?,
+            });
+        }
+        limits.push(CodexQuotaBucket {
+            id: id.clone(),
+            name,
+            windows,
+        });
     }
     Ok(limits)
 }
 
-fn finite_number(value: &Value) -> Option<f64> {
-    let number = value.as_f64()?;
-    number.is_finite().then_some(number)
+fn quota_integer(value: &Value) -> Result<Option<f64>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let number = value
+        .as_i64()
+        .context("Invalid Codex quota window timestamp or duration")?;
+    Ok(Some(number as f64))
 }
 
 pub async fn read_profile_with(requester: &dyn IdentityRequests) -> Result<CodexProfileSnapshot> {
@@ -425,14 +418,24 @@ fn valid_text(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
 }
 
-fn account_response_is_native_chatgpt(account: &Value, response: &Value) -> bool {
-    account.get("type").and_then(Value::as_str) == Some("chatgpt")
-        && response.get("requiresOpenaiAuth").and_then(Value::as_bool) == Some(true)
-        && response
-            .get("workspaceRouting")
-            .and_then(|routing| routing.get("backendOrigin"))
-            .and_then(Value::as_str)
-            == Some("https://chatgpt.com")
+fn chatgpt_workspace_fingerprint(response: &Value) -> Result<[u8; 32]> {
+    let routing = &response["workspaceRouting"];
+    let workspace = routing["chatgptAccountId"]
+        .as_str()
+        .filter(|id| valid_text(id, 320) && id.trim() == *id)
+        .context("Missing Codex workspace identity")?;
+    let policy = routing["accountRoutingOverride"].as_str();
+    ensure!(
+        response["requiresOpenaiAuth"] == true
+            && routing["backendOrigin"] == "https://chatgpt.com"
+            && matches!(policy, Some("NO_CONSTRAINT" | "us" | "us_cr")),
+        "Invalid Codex workspace routing"
+    );
+    let user = optional_text(response.get("userId"), 320, "Codex user ID")?;
+    let mut hash = Sha256::new();
+    hash.update(b"codex-mobile-bridge:workspace:v1\0");
+    hash.update(serde_json::to_vec(&(workspace, user, policy))?);
+    Ok(hash.finalize().into())
 }
 
 #[cfg(test)]
@@ -476,7 +479,10 @@ mod tests {
     fn native_auth() -> Value {
         json!({"account":{"type":"chatgpt","email":"fixture@example.invalid","planType":"plus",
             "id":"private-account-id"},"requiresOpenaiAuth":true,
-            "workspaceRouting":{"backendOrigin":"https://chatgpt.com"},"accessToken":"native-token-secret"})
+            "userId":"private-user-id",
+            "workspaceRouting":{"backendOrigin":"https://chatgpt.com",
+                "chatgptAccountId":"private-workspace-id","accountRoutingOverride":"NO_CONSTRAINT"},
+            "accessToken":"native-token-secret"})
     }
 
     #[tokio::test]
@@ -504,6 +510,9 @@ mod tests {
         for secret in [
             "native-token-secret",
             "private-account-id",
+            "private-workspace-id",
+            "private-user-id",
+            "workspaceFingerprint",
             "route-secret",
             "accessToken",
         ] {
@@ -515,8 +524,11 @@ mod tests {
     #[tokio::test]
     async fn native_chatgpt_quota_is_typed_and_does_not_project_upstream_fields() -> Result<()> {
         let raw = json!({
+            "accountId":"private-workspace-id",
+            "rateLimits":{"primary":{"usedPercent":99}},
             "rateLimitsByLimitId": {
                 "codex": {
+                    "limitId": "codex",
                     "limitName": "Codex",
                     "primary": {"usedPercent":25,"windowDurationMins":300,"resetsAt":1900000000},
                     "secondary": {"usedPercent":50,"windowDurationMins":10080,"resetsAt":1901000000},
@@ -545,10 +557,122 @@ mod tests {
         let serialized = serde_json::to_string(&quota)?;
         assert!(!serialized.contains("secret-token"));
         assert!(!serialized.contains("secret-credit"));
+        assert!(!serialized.contains("private-workspace-id"));
         let calls = fake.calls.lock().unwrap().clone();
         assert!(calls.iter().any(|(method, params)| {
-            method == "account/rateLimits/read" && params == &Value::Null
+            method == "account/rateLimits/read"
+                && params == &json!({"excludeResetCreditDetails":true})
         }));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn quota_requires_current_workspace_routing_before_the_usage_request() {
+        for field in [
+            "chatgptAccountId",
+            "accountRoutingOverride",
+            "backendOrigin",
+        ] {
+            let mut auth = native_auth();
+            auth["workspaceRouting"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+            let fake = FakeRequests::new(vec![native_config(), auth, native_config()]);
+            assert!(read_quota_with(&fake).await.is_err());
+            assert!(
+                !fake
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(method, _)| method == "account/rateLimits/read")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_rejects_legacy_malformed_or_unrelated_buckets_without_retry() {
+        let legacy = json!({"primary":{"usedPercent":10}});
+        for response in [
+            json!({"rateLimits":legacy}),
+            json!({"rateLimits":legacy,"rateLimitsByLimitId":null}),
+            json!({"rateLimits":legacy,"rateLimitsByLimitId":[]}),
+            json!({"rateLimitsByLimitId":{"codex":null}}),
+            json!({"rateLimitsByLimitId":{"codex":{"limitId":"other"}}}),
+            json!({"rateLimitsByLimitId":{"codex":legacy,"other":{"primary":{}}}}),
+            json!({"rateLimitsByLimitId":{"codex":{"secondary":{"usedPercent":1.5}}}}),
+            json!({"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":1,"resetsAt":"today"}}}}),
+            json!({"accountId":"other-workspace","rateLimitsByLimitId":{"codex":legacy}}),
+        ] {
+            let fake = FakeRequests::new(vec![
+                native_config(),
+                native_auth(),
+                native_config(),
+                response.clone(),
+                native_config(),
+                native_auth(),
+                native_config(),
+            ]);
+            assert!(read_quota_with(&fake).await.is_err(), "accepted {response}");
+            let calls = fake.calls.lock().unwrap();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|(method, _)| method == "account/rateLimits/read")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_cache_does_not_cross_workspaces_or_users_with_the_same_email() -> Result<()> {
+        use crate::accounts::{AccountUsageCache, readonly_accounts_snapshot};
+
+        let read = |auth: Value| async move {
+            let fake = FakeRequests::new(vec![native_config(), auth, native_config()]);
+            readonly_accounts_snapshot(&read_with(&fake).await?)
+        };
+        let first = read(native_auth()).await?;
+        let id = first["activeId"].as_str().unwrap();
+        let cache = AccountUsageCache::default();
+        let home = std::path::Path::new("same-home");
+        let fake = FakeRequests::new(vec![
+            native_config(),
+            native_auth(),
+            native_config(),
+            json!({"accountId":null,"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":10}}}}),
+            native_config(),
+            native_auth(),
+            native_config(),
+        ]);
+        let quota = read_quota_with(&fake).await?;
+        cache
+            .details(home, "desktop", first.clone(), id, false, async {
+                Ok(quota.clone())
+            })
+            .await?;
+        for field in ["/workspaceRouting/chatgptAccountId", "/userId"] {
+            let mut auth = native_auth();
+            *auth.pointer_mut(field).unwrap() = json!("another-private-id");
+            let next = read(auth).await?;
+            assert_ne!(first["activeId"], next["activeId"]);
+            assert_ne!(
+                first["loginAccount"]["accountKey"],
+                next["loginAccount"]["accountKey"]
+            );
+            assert!(!next.to_string().contains("another-private-id"));
+            let next_id = next["activeId"].as_str().unwrap();
+            assert!(
+                cache
+                    .details(home, "desktop", next.clone(), next_id, false, async {
+                        Ok(quota.clone())
+                    })
+                    .await
+                    .is_err()
+            );
+        }
         Ok(())
     }
 
@@ -570,14 +694,13 @@ mod tests {
 
     #[tokio::test]
     async fn quota_fails_closed_when_native_identity_changes_during_read() {
-        let changed_auth = json!({"account":{"type":"chatgpt","email":"changed@example.invalid",
-            "planType":"plus"},"requiresOpenaiAuth":true,
-            "workspaceRouting":{"backendOrigin":"https://chatgpt.com"}});
+        let mut changed_auth = native_auth();
+        changed_auth["account"]["email"] = json!("changed@example.invalid");
         let fake = FakeRequests::new(vec![
             native_config(),
             native_auth(),
             native_config(),
-            json!({"rateLimits":{}}),
+            json!({"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":10}}}}),
             native_config(),
             changed_auth,
             native_config(),
@@ -594,7 +717,7 @@ mod tests {
             before.clone(),
             native_auth(),
             before,
-            json!({"rateLimits":{}}),
+            json!({"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":10}}}}),
             after.clone(),
             native_auth(),
             after,

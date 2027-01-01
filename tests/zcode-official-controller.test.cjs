@@ -115,7 +115,7 @@ function loginBrowser(c,data){
  const {EventEmitter}=require('node:events');
  const windows=[],partitions=[],browserSession={setPermissionRequestHandler(){},setPermissionCheckHandler(){}};
  class Window extends EventEmitter{
-  constructor(options){super();this.options=options;this.loaded=[];this.shown=0;this.destroyed=false;windows.push(this);this.webContents=new EventEmitter();this.webContents.getURL=()=>link;this.webContents.setWindowOpenHandler=handler=>{this.openHandler=handler;};this.webContents.executeJavaScript=async source=>typeof data==='function'?data(source):data;}
+  constructor(options){super();this.options=options;this.loaded=[];this.shown=0;this.destroyed=false;windows.push(this);this.webContents=new EventEmitter();this.webContents.getURL=()=>this.loaded.at(-1);this.webContents.setWindowOpenHandler=handler=>{this.openHandler=handler;};this.webContents.executeJavaScript=async source=>typeof data==='function'?data(source):data;}
   isDestroyed(){return this.destroyed;}show(){this.shown++;}focus(){}async loadURL(url){this.loaded.push(url);}destroy(){if(!this.destroyed){this.destroyed=true;this.emit('closed');}}
  }
  c.electron.BrowserWindow=Window;c.electron.session={fromPartition:name=>{partitions.push(name);return browserSession;}};
@@ -195,8 +195,9 @@ test('system browser placeholders stay hidden only until a recognized official p
 test('official browser session capture executes the injected script for all providers and restores zai_cn',async t=>{
  for(const provider of ['zai','zai_cn','bigmodel']){
   const c=platformFixture(t,'linux');t.after(()=>c.dispose());
-  const session={provider,revision:'fixture-revision',zcodeJwtToken:'fixture-token-'+provider,userInfo:{id:'fixture-user',displayName:'Fixture '+provider}};
+  const session={version:1,provider,revision:'fixture-revision',zcodeJwtToken:'fixture-token-'+provider,userInfo:{id:'fixture-user',username:'fixture',displayName:'Fixture '+provider}};
   const reads=loginStorage(c,{'oauth:browser_session':JSON.stringify(session)});await c.login(link);const win=c.loginWindow;
+  assert.deepEqual(win.loaded,['https://zcode.z.ai/remote/v4?app_version=4.2.0&sid=native-session&mid=this-machine']);
   win.webContents.emit('did-finish-load');await tick();await tick();
   assert.equal(c.status().configured,true);assert.equal(c.auth.provider,provider);assert.equal(c.auth.jwt,session.zcodeJwtToken);assert.equal(c.auth.name,session.userInfo.displayName);assert.equal(win.isDestroyed(),true);
   assert.deepEqual(reads,['oauth:browser_session']);const encrypted=fs.readFileSync(c.authFile);assert.ok(encrypted.toString().startsWith('v11sealed:'));
@@ -205,17 +206,27 @@ test('official browser session capture executes the injected script for all prov
  }
 });
 
-test('legacy browser login remains compatible only when the primary session is absent',async t=>{
+test('only the clean official return URL can submit a browser session',async t=>{
  const c=platformFixture(t,'linux');t.after(()=>c.dispose());
- const reads=loginStorage(c,{'oauth:active_provider':'bigmodel',zcodejwttoken:'legacy-fixture-token','oauth:bigmodel:user_info':JSON.stringify({name:'Legacy Fixture'})});
- await c.login(link);c.loginWindow.webContents.emit('did-finish-load');await tick();await tick();
- assert.equal(c.auth.provider,'bigmodel');assert.equal(c.auth.jwt,'legacy-fixture-token');assert.equal(c.auth.name,'Legacy Fixture');assert.ok(fs.existsSync(c.authFile));
- assert.deepEqual(reads,['oauth:browser_session','oauth:active_provider','zcodejwttoken','oauth:bigmodel:user_info']);
+ const reads=loginStorage(c,{});
+ await c.login(link+'&name=Demo%20PC&app_version=1.0.0');
+ const win=c.loginWindow;
+ const [target]=win.loaded;
+ assert.equal(target,'https://zcode.z.ai/remote/v4?app_version=4.2.0&sid=native-session&mid=this-machine&name=Demo+PC');
+ for(const href of [target+'&state=fixture&code=fixture',target.replace('this-machine','other-machine'),target.replace('native-session','other-session')]){
+  await win.loadURL(href);win.webContents.emit('did-finish-load');await tick();
+ }
+ assert.deepEqual(reads,[]);
+ await win.loadURL(target);win.webContents.emit('did-finish-load');await tick();
+ assert.deepEqual(reads,['oauth:browser_session']);
 });
 
-test('malformed incomplete or invalid primary sessions never resurrect the legacy account',async t=>{
- const complete={provider:'zai_cn',revision:'fixture-revision',zcodeJwtToken:'current-fixture-token',userInfo:{id:'fixture-user'}};
- const records=['{broken','null',JSON.stringify({...complete,revision:''}),JSON.stringify({...complete,userInfo:null}),JSON.stringify({...complete,userInfo:{id:'unknown'}}),JSON.stringify({...complete,zcodeJwtToken:''}),JSON.stringify({...complete,provider:'untrusted'})];
+test('only a current browser session can complete login even when old keys are present',async t=>{
+ const complete={version:1,provider:'zai_cn',revision:'fixture-revision',zcodeJwtToken:'current-fixture-token',userInfo:{id:'fixture-user',username:'fixture',displayName:'Fixture'}};
+ const records=[null,'{broken','null',...[
+   {version:undefined},{version:0},{version:'1'},{version:2},{revision:''},{userInfo:null},
+   {userInfo:{...complete.userInfo,id:'unknown'}},{userInfo:{id:'fixture-user'}},{zcodeJwtToken:''},{provider:'untrusted'}
+ ].map(change=>JSON.stringify({...complete,...change}))];
  for(const primary of records){
   const c=platformFixture(t,'linux');t.after(()=>c.dispose());let encrypted=0;const encrypt=c.electron.safeStorage.encryptStringAsync;c.electron.safeStorage.encryptStringAsync=async value=>{encrypted++;return encrypt(value);};
   const reads=loginStorage(c,{'oauth:browser_session':primary,'oauth:active_provider':'zai',zcodejwttoken:'stale-legacy-token','oauth:zai:user_info':JSON.stringify({name:'Old Account'})});

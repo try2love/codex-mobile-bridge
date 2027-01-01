@@ -90,13 +90,20 @@ impl Owner {
         let mut input = json!({"application":app,"pid":self.main.pid,"created":self.main.created,
             "helper":helper,"onboarding":onboarding,"continued":false,"skipped":false,"confirmed":false});
         loop {
-            let result = powershell(include_str!("workbench.ps1"), &input)?;
+            let result = powershell(
+                concat!(
+                    include_str!("onboarding.ps1"),
+                    "\n",
+                    include_str!("workbench.ps1")
+                ),
+                &input,
+            )?;
             let windows = result.as_array().context("Invalid workbench observation")?;
             if quit_menu_ready(windows) {
                 return Ok(());
             }
             match result[0]["advanced"].as_str() {
-                Some("Continue") => input["continued"] = json!(true),
+                Some("Skip role") => input["continued"] = json!(true),
                 Some("Skip") => input["skipped"] = json!(true),
                 Some("Go to ChatGPT") => input["confirmed"] = json!(true),
                 _ => {}

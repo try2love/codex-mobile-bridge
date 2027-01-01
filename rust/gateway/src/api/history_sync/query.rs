@@ -1,6 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, PartialEq, Eq)]
+pub(super) struct Prefix {
+    pub count: usize,
+    pub hash: String,
+    pub chars: usize,
+    pub body_hash: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Mode {
     Recent {
         turns: Option<usize>,
@@ -41,6 +49,10 @@ pub(super) struct Query {
     pub held: BTreeSet<String>,
     pub index_only: bool,
     pub scan: Option<String>,
+    pub blocks: Option<usize>,
+    pub file_context: bool,
+    pub reuse: BTreeMap<usize, (usize, String)>,
+    pub prefixes: BTreeMap<String, Prefix>,
 }
 
 fn lower_hex(value: &str, len: usize) -> bool {
@@ -78,12 +90,26 @@ impl Query {
         let mut known = BTreeMap::new();
         let mut omitted = Vec::new();
         let mut held = Vec::new();
+        let mut reuse = BTreeMap::new();
+        let mut offered = Vec::new();
         for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
             let value = value.into_owned();
             if value.is_empty() && name != "entry" || value.chars().any(char::is_control) {
                 return Err(());
             }
             match name.as_ref() {
+                "prefix" if offered.len() < 4 => offered.push(value),
+                "reuse" => {
+                    let mut parts = value.split(':');
+                    let block = number(parts.next().map(str::to_owned), 0, 15)?.ok_or(())?;
+                    let count = number(parts.next().map(str::to_owned), 1, 16_000)?.ok_or(())?;
+                    let hash = parts.next().filter(|s| lower_hex(s, 24)).ok_or(())?;
+                    if parts.next().is_some()
+                        || reuse.insert(block, (count, hash.to_owned())).is_some()
+                    {
+                        return Err(());
+                    }
+                }
                 "known" => {
                     let (id, version) = value.split_once(':').ok_or(())?;
                     if known.len() >= 100
@@ -148,6 +174,59 @@ impl Query {
             _ => return Err(()),
         };
         let page = !matches!(mode, Mode::Body { .. } | Mode::Watch { .. });
+        let mut prefixes = BTreeMap::new();
+        for value in offered {
+            let mut parts = value.split(':');
+            let key = parts
+                .next()
+                .filter(|key| known.contains_key(*key))
+                .ok_or(())?;
+            let count = number(parts.next().map(str::to_owned), 1, 16_000)?.ok_or(())?;
+            let hash = parts.next().filter(|s| lower_hex(s, 24)).ok_or(())?;
+            let chars = number(parts.next().map(str::to_owned), count, 999_999_999)?.ok_or(())?;
+            let body_hash = parts.next().filter(|s| lower_hex(s, 24)).ok_or(())?;
+            if !page
+                || parts.next().is_some_and(|s| s != "1")
+                || parts.next().is_some()
+                || prefixes
+                    .insert(
+                        key.to_owned(),
+                        Prefix {
+                            count,
+                            hash: hash.to_owned(),
+                            chars,
+                            body_hash: body_hash.to_owned(),
+                        },
+                    )
+                    .is_some()
+            {
+                return Err(());
+            }
+        }
+        let file_context = fields.remove("fileContext");
+        if let Some(flag) = &file_context
+            && (flag != "1"
+                || !matches!(
+                    mode,
+                    Mode::Body {
+                        version: Some(_),
+                        file: Some(_),
+                        ..
+                    }
+                ))
+        {
+            return Err(());
+        }
+        let blocks = number(fields.remove("blocks"), 1, 16)?;
+        if blocks.is_some()
+            && (!matches!(&mode, Mode::Body { version: Some(_), offset, file: None, .. } if offset % 16_000 == 0)
+                || fields.contains_key("ifVersion"))
+            || reuse
+                .keys()
+                .any(|block| blocks.is_none_or(|count| *block >= count))
+        {
+            return Err(());
+        }
         if !page && !known.is_empty()
             || !matches!(mode, Mode::Recent { .. }) && !held.is_empty()
             || (!page || matches!(mode, Mode::Process { .. })) && !omitted.is_empty()
@@ -179,10 +258,14 @@ impl Query {
             limit,
             condition: fields.remove("ifVersion"),
             known,
+            file_context: file_context.is_some(),
             index_only,
             scan,
             omitted: omitted.into_iter().collect(),
             held: held.into_iter().collect(),
+            blocks,
+            reuse,
+            prefixes,
         };
         fields.is_empty().then_some(query).ok_or(())
     }

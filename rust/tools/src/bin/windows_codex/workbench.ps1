@@ -26,33 +26,7 @@ $menus = @($visible | Where-Object { $_.Current.AutomationId -eq 'application-me
 })
 $row = @{visible=$true; selected=$true; menus=$menus}
 if (!$menus.Count -and $params.onboarding) {
-    $buttons = @($visible | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled })
-    $names = @($buttons | ForEach-Object { $_.Current.Name })
-    $texts = @($visible | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text } | ForEach-Object { $_.Current.Name })
-    $button = $null
-    if (!$params.continued -and $names -contains 'About personalized suggestions') {
-        $roles = @($visible | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::RadioButton -and $_.Current.IsEnabled })
-        $choice = $null
-        if ($roles.Count -and $roles[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$choice) -and !$choice.Current.IsSelected) {
-            Assert-Owner
-            $choice.Select()
-        }
-        $button = 'Continue'
-    } elseif (!$params.skipped -and $names -contains 'Leave a note on my Desktop' -and $names -contains 'Turn this spreadsheet into a chart') {
-        $button = 'Skip'
-    } elseif ($params.skipped -and !$params.confirmed -and $texts -contains 'Skip setup?' -and
-        $texts -contains ("You"+[char]0x2019+"ll go straight to ChatGPT") -and $names -contains 'Keep setting up') {
-        $button = 'Go to ChatGPT'
-    }
-    if ($button) {
-        $next = @($buttons | Where-Object { $_.Current.Name -ceq $button })
-        $invoke = $null
-        if ($next.Count -eq 1 -and $next[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) {
-            Assert-Owner
-            $invoke.Invoke()
-            $row.advanced = $button
-        }
-    }
+    $row.advanced = Invoke-CodexWelcomeStep $visible $params
 }
 Assert-Owner
 ConvertTo-Json -InputObject @($row) -Depth 6 -Compress

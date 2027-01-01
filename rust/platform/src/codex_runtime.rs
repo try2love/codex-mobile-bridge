@@ -1,7 +1,8 @@
 use std::io;
 use std::path::Path;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LocalDirectoryIdentity {
     pub canonical_path: String,
     pub object_id: String,

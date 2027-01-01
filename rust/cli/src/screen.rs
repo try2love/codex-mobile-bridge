@@ -81,6 +81,7 @@ impl Setup {
 }
 
 pub enum View {
+    Cloud(Box<crate::cloud::Panel>),
     Harness(Box<crate::harness::Panel>),
     Hook {
         instance: uuid::Uuid,
@@ -180,7 +181,7 @@ fn migration_prompt_action(code: KeyCode) -> Action {
     }
 }
 
-fn field<'a>(name: &'a str, value: &'a str, selected: bool, secret: bool) -> Line<'a> {
+pub(crate) fn field<'a>(name: &'a str, value: &'a str, selected: bool, secret: bool) -> Line<'a> {
     let style = if selected {
         Style::default()
             .fg(Color::Cyan)
@@ -217,6 +218,7 @@ pub fn render(frame: &mut Frame, view: &View) {
         .block(Block::default().borders(Borders::ALL).title(" Bridge "));
     frame.render_widget(title, areas[0]);
     let (lines, message, help) = match view {
+        View::Cloud(panel) => panel.render(),
         View::Harness(panel) => panel.render(),
         View::Hook { enable, .. } => (
             vec![
@@ -329,7 +331,7 @@ pub fn render(frame: &mut Frame, view: &View) {
                         Line::from("打开上面的地址，使用 admin 账户和设置的密码登录。"),
                     ],
                     message.as_str(),
-                    "D 设备与配对  H SSH  A Antigravity Hook  W Harness  S 停止  R 重连  Q / Ctrl+C 仅离开控制台",
+                    "D 设备  C 云账号  H SSH  A Hook  W Harness  S 停止  R 重连  Q / Ctrl+C 仅离开控制台",
                 )
             } else {
                 (
@@ -393,6 +395,7 @@ mod tests {
         let output = text(&terminal);
         assert!(output.contains("网关运行中"));
         assert!(output.contains("http://127.0.0.1:8787"));
+        assert!(output.contains("C 云账号"));
         assert!(output.contains("Ctrl+C 仅离开控制台"));
         Ok(())
     }

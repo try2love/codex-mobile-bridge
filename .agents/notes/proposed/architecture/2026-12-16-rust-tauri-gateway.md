@@ -8,6 +8,16 @@ Status: proposed
 
 ## Proposal
 
+[云账号网页访问](../../implemented/architecture/2026-12-31-rust-linux-cloud-web.md)由 Linux CLI 管理授权。每个账号对应独立控制连接，网页经 VNT 接入禁用本机管理的 Rust 路由。Windows 桌面继续通过原版界面直接调用本机命令。
+
+[Rust 运行链切换](../../implemented/process/2026-12-30-rust-runtime-cutover.md)已经移除解释器入口、旧测试和构建链。下列验收约束继续用于核对现有运行路径。
+
+Windows 原版默认程序选择由 [Rust 本机路径命令](../../implemented/feature/2026-12-23-rust-windows-default-applications.md)处理。默认客户端和独立档案保留各自页签，Codex 设置页复用路径命令的写锁与变更核验。Harness 插件页显示只读安装状态，Linux 网关的[原生会话订阅](../../implemented/architecture/2026-11-30-gateway-update-subscriptions.md)按绑定与会话共享监听，事件只唤醒已有授权读取。
+
+Linux 网关的[长正文窗口与缓存](../../implemented/bug-fix/2026-12-09-chat-cache-first-screen-and-complete-replies.md)使用当前页面的 Unicode 分片和摘要提示。源码测试、真实 HTTP 浏览器和服务发布包分别验证，不能将回环夹具当作原生客户端或手机实机证据。
+
+Codex 的[已保存文件审阅](../../implemented/feature/2026-12-29-rust-codex-recorded-file-review.md)通过原版轮次页脚打开。Rust 从原活动的签名游标读取选定文件补丁，明确完成的轮次才产生 recorded 摘要。统计不授权工作区读取，受管助手只接受当前修订 16。跨平台交付和原有业务能力仍按本篇核验。
+
 Windows x64 的[本机 Claude Desktop](../../implemented/feature/2026-12-29-windows-claude-desktop-control.md)复用原版客户端页和连接器。初始化前核验开发者设置和原生信任，历史读取、显式继续与创建分别授权。会话命令按来源区分 Desktop、CLI 与受管目标。Windows 夹具和独立安装验收之外，仍需核对真实 Claude 应用以及其他平台的原生接入。
 
 原版工作台的 [Codex 子智能体面板](../../implemented/feature/2026-12-28-rust-codex-subagent-history.md)依赖保存的派生关系。Rust 在父会话所属的本机或受管助手内验证任务树和每次详情请求。客户端只提交主机、父线程和可选子线程标识。子线程不加入普通会话索引，不能借详情读取获得工作区、图片、恢复或写入权限。验收覆盖错根、循环、归档、远端同号、历史上限、原版面板和过期助手。
@@ -16,7 +26,7 @@ Harness 复用[技能菜单](../../implemented/simplification/2026-12-24-command
 
 Linux CLI 在[显式继续的 Harness 会话](../../implemented/feature/2026-10-28-dsh-generic-plugin-binding.md)上复用[原生上下文与后台任务](../../implemented/feature/2026-11-01-native-context-and-background-controls.md)和[改名菜单](../../implemented/feature/2026-11-04-native-session-renames.md)。仅按需读取任务列表。停止任务须在原插件重新找到属于该会话的运行项。改名要从同一账号和目录核对新标题。压缩需空闲和当前插件的专用能力，禁止向模型发送代替命令的文本。
 
-各工具的原生接入遵循[当前 AI 协议](../../implemented/simplification/2026-12-28-current-ai-protocols.md)。Windows 桌面的[受管 Claude 控制](../../implemented/feature/2026-12-28-tauri-claude-remote-control.md)通过 v13 助手在目标机核验标题、模型、思考强度、[Skill 选择](../../implemented/feature/2026-12-29-rust-claude-skills.md)和原生压缩。Linux 网关的 SSH 历史读取权限独立。
+各工具的原生接入遵循[当前 AI 协议](../../implemented/simplification/2026-12-28-current-ai-protocols.md)。Windows 桌面的[受管 Claude 控制](../../implemented/feature/2026-12-28-tauri-claude-remote-control.md)通过修订 16 的助手在目标机核验标题、模型、思考强度、[Skill 选择](../../implemented/feature/2026-12-29-rust-claude-skills.md)和原生压缩。Linux 网关的 SSH 历史读取权限独立。
 
 Claude Code 的[上下文操作](../../implemented/feature/2026-11-01-native-context-and-background-controls.md)沿用原版工作台入口。本机、WSL、SSH 和 Linux CLI 管理页共用原执行者的内置命令检查。提交后立即释放写入门禁，等同一会话的手动压缩边界与成功结果确认完成。持久回执只记录提交结果，缺失确认时禁止自动重发。历史用量只取主线最近一次模型输入和缓存，跨过压缩边界后等待下一次测量。
 
@@ -32,13 +42,13 @@ Linux 回环管理页沿用[原版 Claude 会话控制](../../implemented/featur
 
 Codex CLI 的手动输入建议沿用[原版单次授权](../../implemented/feature/2026-12-27-composer-suggestion-consent.md)。只有在回环管理页显式继续了本机 CLI 的登录才能请求采样。按同一连接、登录、账号配置、模型和最后完成回合签发短期标识，调用前后复查来源。原生 `thread/sample` 携带预期回合并关闭 MCP。普通发送会追加会话历史，远端历史和桌面浏览也缺少此授权。验收覆盖 Windows 原生进程、Linux CLI、原版空草稿采用、并发及回合和账号漂移。
 
-[Preview 5 的资源与适配器](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)承接 Preview 4。Rust 服务按各客户端的[原生证据](../../implemented/feature/2026-11-19-native-turn-completion-time.md)传递回合完成信息。Linux 本机管理页支持 Claude Code 已产生的候选和 Harness 修订 13 的[独立输入建议](../../implemented/feature/2026-12-28-composer-suggestion-settings.md)。其余接入的采样能力仍待迁移，只读入口继续拒绝采样。
+[Preview 5 的资源与适配器](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)承接 Preview 4。Rust 服务按各客户端的[原生证据](../../implemented/feature/2026-11-19-native-turn-completion-time.md)传递回合完成信息。Linux 本机管理页支持 Claude Code 已产生的候选和 Harness 修订 15 的[独立输入建议](../../implemented/feature/2026-12-28-composer-suggestion-settings.md)。其余接入的采样能力仍待迁移，只读入口继续拒绝采样。
 
 [Preview 4 合并](../../implemented/process/2026-12-28-upstream-preview4-rust-tauri.md)以发布提交 `bdb512f9` 为基线。局域网配对、设备证明与旧 Rust 登录审批由 Linux CLI 网关处理。原版桌面维护页的登录启动操作经 Tauri 本机命令执行，带资料目录的请求必须匹配当前目录。
 
 Windows 的受管 CLI 服务支持首次选择 Bridge 接入及跨地址、模型和登录方式切换。原版确认框声明连接会断开，只有核验原进程正常退出后才提交文件事务。见[共享服务正常退出](../../implemented/feature/2026-12-28-windows-codex-account-drain.md)。
 
-Windows 原版账号列表用[停止态接入切换](../../implemented/feature/2026-12-28-windows-codex-native-selection.md)应用 Rust 私有 API 或恢复同目录的原生配置。默认入口还可[选择旧 API 和官方登录](../../implemented/feature/2026-12-28-windows-codex-saved-selection.md)。已选择 Bridge 接入的共享服务支持[同路由 API 切换](../../implemented/feature/2026-12-28-windows-codex-live-api.md)。运行中的桌面应用和真实在线授权仍须单独验收。
+Windows 原版账号列表用[停止态接入切换](../../implemented/feature/2026-12-28-windows-codex-native-selection.md)应用 Rust 私有 API 或恢复同目录的原生配置。默认入口还可[选择旧 API 和官方登录](../../implemented/feature/2026-12-28-windows-codex-saved-selection.md)。运行中的受管 CLI 服务统一要求[当前协议的正常退出确认](../../implemented/architecture/2026-12-30-current-codex-account-runtime.md)，同路由 API 也在退出后提交。运行中的桌面应用和真实在线授权仍须单独验收。
 
 原版 Windows 客户端页提供 [Harness 官方 Web](../../implemented/feature/2026-12-28-tauri-harness-web.md) 的本机启停和独立窗口。Linux CLI 的[手机端官方 Web 代理](../../implemented/feature/2026-12-28-rust-cli-harness-web.md)由控制台授权，插件权限独立。
 
@@ -85,13 +95,15 @@ Linux CLI Gateway 的 [Codex 历史续页](../../implemented/architecture/2026-1
 
 本机和远端均不依赖 Python。SSH 与 WSL 助手首次部署及升级须经用户确认，核验发布来源、目标身份和摘要，按用户和版本缓存，通过标准流通信。被动读取不安装程序、不启动发行版、不恢复线程。未通过验证的能力明确不可用。新旧版本使用隔离资料，切换前须备份、排除并发写入并验证恢复。
 
+本机 Codex 的[编辑与分支](../../implemented/architecture/2026-12-16-rust-codex-explicit-resume-and-text-send.md#编辑原始输入)复用 Linux CLI 回环管理页的原版操作。显式接入后按原生分页历史和持久回执执行。编辑换文件后按[头文件代次](../../implemented/architecture/2026-12-17-rust-codex-rollout-history-pages.md#编辑后的历史文件)重建当前时间线。
+
 ## 当场审计
 
 - Linux 服务操作者可在启动时显式允许[本机 Claude 控制](../../implemented/feature/2026-12-28-rust-linux-claude-session-control.md)。原版工作台根据当前登录的详情或同步页授权继续、发送、回应和停止。凭据核验、原生协议及 SQLite 回执由桌面和服务共用，两个宿主各自持有子进程。SSH、WSL 和其他登录的历史权限独立。
 
 - [Claude CLI 本机审批与提问](../../implemented/feature/2026-12-20-rust-tauri-claude-cli-session-control.md)按已核验进程接收原生待办，用一次性标识回应。桌面提交前先登记持久回执。会话历史、远端助手和 CLI 网关不从这些命令取得审批权限。
 
-- Windows [ZCode 官方远控](2026-12-21-rust-tauri-zcode-official-remote.md)连接期间由单一任务处理协议心跳及只读命令。终端被替换时，原版面板按公开连接代次清空旧消息。真实账号验收继续单独记录。
+- Windows、Linux 与 Mac 桌面的 [ZCode 官方远控](2026-12-21-rust-tauri-zcode-official-remote.md)由单一任务处理心跳及只读命令。原版面板在终端被替换时按代次清空旧消息。桌面登录和 CLI 读取本机存档分别授权。
 
 - Windows 的 SSH 与 WSL [状态观察和精确停止](../../implemented/feature/2026-12-22-rust-tauri-wsl-codex-observe-stop.md)须接通同一套已加载线程核验。未加载的助手响应省略 owner，WSL 旧判断却要求显式 false。SSH 已有写入口但观察缺少可停止的精确回合。按实际状态投影，发送及中断由目标复核 owner、回合和持久回执。只在隔离运行时和本地模拟上游验证。
 
@@ -103,7 +115,7 @@ Linux CLI Gateway 的 [Codex 历史续页](../../implemented/architecture/2026-1
 
 - 原版客户端页沿用[本机 API 档案](../../implemented/feature/2026-12-24-rust-tauri-codex-api-archive.md)和[通用插件绑定](../../implemented/feature/2026-10-28-dsh-generic-plugin-binding.md)。Claude Code CLI 目录可独立于 Claude Desktop 存在。客户端清单按目录提供管理入口，原生应用安装、启停权限和运行时身份各自核验。手动绑定的 Harness 只向经核验的实例读取账号及模型，解绑前禁止写入默认原生接入。
 
-- 启动、打包及烟测入口按[运行链审计](../../implemented/process/2026-12-19-python-runtime-residual-audit.md)选取同一宿主。[Windows 验证](../../implemented/process/2026-12-23-rust-windows-formal-validation-job.md)须确认原版页面实际渲染，再向当前主窗发出关闭请求。Linux 桌面与[控制台配对](../../implemented/feature/2026-12-25-rust-cli-device-access.md)分别使用隔离显示和隔离网络。旧发行链保留显式调用，正式切换受[产品身份与资料迁移](2026-12-22-rust-tauri-product-identity-profile-transition.md)约束。
+- 启动、打包及烟测入口按[运行链审计](../../implemented/process/2026-12-19-python-runtime-residual-audit.md)选取同一宿主。[Windows 验证](../../implemented/process/2026-12-23-rust-windows-formal-validation-job.md)须确认原版页面实际渲染，再向当前主窗发出关闭请求。Linux 桌面与[控制台配对](../../implemented/feature/2026-12-25-rust-cli-device-access.md)分别使用隔离显示和隔离网络。旧发行链只作为历史迁移夹具和归档资料，当前运行、构建和发布入口不再调用 Python，正式切换受[产品身份与资料迁移](2026-12-22-rust-tauri-product-identity-profile-transition.md)约束。
 
 - Linux CLI 的[登录设备与手机配对](../../implemented/feature/2026-12-25-rust-cli-device-access.md)通过实例核验的控制台管理，原版网页在隔离私网完成链接兑换和撤销。配对限流与密码封禁独立，授权消费和会话建立在同一事务中提交。手机实体设备和云绑定另行验收。
 
@@ -124,14 +136,33 @@ Linux CLI Gateway 的 [Codex 历史续页](../../implemented/architecture/2026-1
 - [SSH 与 CLI](../../implemented/feature/2026-10-14-codex-cli-access.md)、[WSL](../../implemented/architecture/2026-10-24-codex-wsl-unified.md)保留来源、路径、账号与显式操作边界。确认后缓存仅替换源码注入，不授权替换用户 CLI。
 - 旧中继、插件、平台退出、图标、账号与移动界面的独立决策不在此变更中。已拒绝的手动云配对退役与此不同；未发现应归档或否决的同目标提案。
 
+## Rust 系统通知运行链
+
+Hosted Desktop 的同一原生 stdio writer 替换由[Rust Hosted stdio](2026-12-30-rust-codex-hosted-stdio.md)承接。该路径仍需私有端点、原生身份、真实 App 和打包验收；路由核心或独立 daemon 的通过不能替代全链证据。
+
+Linux CLI 的[入口与自动封禁通知](../../implemented/architecture/2026-12-24-rust-gateway-live-notification-runtime.md)以当前实例绑定的 TLS 入口和已提交认证状态为来源。通道关闭、解除封禁、旧实例和目标变化在投递前核验，复用 Rust 幂等账本；Windows Tauri 保持仅本机通知设置与显式测试。该运行切片不缩减本篇对 Hosted Desktop、旧发行退役、升级与真实授权的整体要求。
+
+Windows 的[Hosted 同 stdio writer 候选](2026-12-30-rust-codex-hosted-stdio.md)已增加独立的运行时证明，分别绑定原 App、适配器和原生子进程。Tauri 按索引来源显式接入已加载的 Desktop 线程，被动状态读取复用同一选择规则；CLI/IDE 继续走原生 socket。原版默认账号、模型详情、额度与资料诊断使用 Hosted，会话模型和 Skill 目录遵从索引来源；Linux CLI 账号读取保持原生服务路径。Hosted 连接独立断开，不进入 CLI 挂起。普通启动准备、登记与条件恢复已有 Rust 入口，原版账号页已接状态及确认解除，解除后原 App 与任务继续运行；原版初始化的冷启动、现成连接复用和默认客户端开关已接入 Rust，并有当前原生 CLI 与隔离 App 专项。Windows 候选包已包含同版本组件、摘要清单和精确安装回滚树。尚无 Hosted 证明的运行中 App 正常退出接线、正式普通启动、官方 App 界面、真实登录与审批、签名及实际安装升级仍在整体迁移剩余项中，不能以命令专项取代。
+
 ## Alternatives considered
+
 
 只替换 Electron 可快速复用 Python，但保留了源代码注入和跨层业务。让桌面继续托管同进程 HTTP Gateway 可保留桌面手机与 Web 服务，但仍让 Tauri 承担服务生命周期、端口和网络暴露；用户选择移除桌面 Gateway。独立桌面后台进程还会引入本机 IPC、实例接管和升级协调，与桌面进程退出即整体退出的规则相反。Linux CLI 仍需脱离交互控制台运行服务，保留这一单独入口但拒绝 Bridge 自有 socket IPC，改用文件锁、状态记录和 pidfd。每次连接传临时助手能减少远端残留，但会重复传输和验证。要求手动安装又会把每个目标的升级交给用户。
 
+## 当前验证范围
+
+当前 Windows workspace 回归按 103 个顶层目标汇总，1,505 项通过、41 项忽略；Debian x64 同样 103 个顶层目标，1,463 项通过、26 项忽略。两端严格 Clippy 通过，Linux CLI 与桌面包、Windows ZIP/NSIS、原版窗口退出和隔离 ZCode login/Secret Service 结果分别记录在运行链切换笔记。Harness 夹具使用 Linux Node 24，缺少该可执行文件会在启动夹具时失败。
+
+Debian x64 发行包经根脚本进入 CLI，在隔离网络中验证控制台分离、再次接入和确认停止。Chromium 与 WebKit 的 1280 和 390 视口覆盖登录、历史、文件策略、WebSocket 与 SSE、终端重连及 CSRF 拒绝。官方 Harness Web 和插件另验鉴权、注销和权限。SSH 使用本地传输夹具，Antigravity 使用隔离 Hook 服务。详见 `.tmp/hosted-approval/` 的 `workspace-create.log`、`debian-expanded.log`、`workbench.log` 和 `linux-harness.log`。
+
 ## Acceptance criteria
 
-Windows x64、macOS 与 Linux 的 x64/ARM64 均验证 Tauri 本机命令、Codex 接入及其平台边界；Windows 另验 WSL 的本机集成。桌面不运行 Bridge Gateway、不绑定 HTTP、不使用 Bridge 自有命名管道或 Unix socket，关闭窗口结束整个进程。手机、Web、HTTP/SSE/WebSocket 兼容性只在 Linux `bridge-cli` 服务入口验收；CLI 离开交互控制台后继续运行，只有交互中显式确认才停止服务。其余客户端、云、文件、终端、更新和安装达到原能力后才删除旧链。对比桌面与 CLI 冷启动、空闲资源、历史首屏及消息延迟，区分模拟、编译、原生与打包证据。
+Windows x64、macOS 与 Linux 的 x64/ARM64 均验证 Tauri 本机命令、Codex 接入及其平台边界；Windows 另验 WSL 的本机集成。桌面不运行 Bridge Gateway、不绑定 HTTP、不使用 Bridge 自有命名管道或 Unix socket，关闭窗口结束整个进程。手机、Web、HTTP/SSE/WebSocket 兼容性只在 Linux `bridge-cli` 服务入口验收；CLI 离开交互控制台后继续运行，只有交互中显式确认才停止服务。其余客户端、云、文件、终端、更新和安装仍分别核对原能力。对比桌面与 CLI 冷启动、空闲资源、历史首屏及消息延迟，区分模拟、编译、原生与打包证据。
 
 ## Risks
 
 旧工作区的 SSH 恢复修复不在此基线，需另用契约用例覆盖。不能把构建通过当作已连接用户的原生执行者；在原生平台证据、资料恢复和跨版本验收齐备前不得接管现有安装。
+
+Linux CLI 的 [SSH 交互终端](../../implemented/feature/2026-12-29-rust-ssh-workbench-terminal.md)以当前修订 16 的独立助手模式承接原版页面。终端登录授权与只读历史分离；浏览器传输重接复用已授权句柄，远端连接失败不重建 shell 或重放输入。Windows transport、Linux PTY、真实 SSH 回环和原版宽窄页面的验证分别留证。
+
+同一助手的 [SSH 单条命令](../../implemented/feature/2026-12-29-rust-ssh-command-terminal.md)接入原版命令面板，与本机共用 Rust 执行器。命令摘要、目录、终端模式及输出游标独立绑定，未知结果不自动重放；旧版 Hosted Desktop、账号与平台操作和发行链仍按整体迁移要求逐项验收。

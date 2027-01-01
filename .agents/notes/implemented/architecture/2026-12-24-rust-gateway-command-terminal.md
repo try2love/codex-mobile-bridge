@@ -10,6 +10,8 @@ Status: implemented
 
 Linux bridge-cli 是持续运行 Rust Gateway 的唯一服务入口。Gateway 在本机 CLI/IDE 项目会话中接入有界命令终端，复用原版终端页面。Linux 本机的 mode=pty 交给[交互终端](../feature/2026-12-28-rust-linux-workbench-pty.md)。mode=command 保留 CommandTerminalPanel 的单条命令语义。其他平台的网关契约测试仍覆盖命令面板回退。
 
+共享执行器位于 `rust/providers/src/terminals/command.rs`，本机 Gateway 和 [SSH 单条命令](../feature/2026-12-29-rust-ssh-command-terminal.md)共用输出、超时、回执及进程组清理。Gateway 包装器只保留登录、入口和终端类型的组装，远端助手没有 HTTP 或桌面依赖。
+
 原版页面已有的 PTY sessionStorage 记录在收到 mode:command 时会被清理，再进入命令面板，避免把旧 PTY 编号当作命令回执继续读取。
 
 命令执行记录绑定登录 owner、thread UUID、命令 UUID 和 SHA-256 内容摘要。同一 UUID 与同一命令只返回已有回执，同一 UUID 绑定不同命令直接拒绝。Gateway 只允许通过既有本机入口、认证会话和项目 cwd 核验的目录执行命令，directory=home 只解析当前 Gateway 用户主目录并核验绝对路径、目录存在和可进入。输出保留最近 256 KiB，命令最多运行 30 分钟，进程停止或网关关闭时终止受管子进程。stdout 和 stderr 均被读取，UTF-8 分片在读块之间保留，游标按已解码字符推进，避免跨块字符替换和输出游标错位。
@@ -36,13 +38,13 @@ Linux bridge-cli 是持续运行 Rust Gateway 的唯一服务入口。Gateway �
 
 Linux CLI Gateway 现在可以承载不需要交互式 PTY 的本机命令和构建输出，重复提交和未知执行结果不会被自动重放，输出及并发占用保持有界。原版工作台无需换成新页面，项目终端的登录、CSRF、owner 和 cwd 边界继续集中在 Gateway。
 
-持续 Shell、全屏应用与终端控制序列由 Linux 本机交互终端承载。旧 Python 终端模块仍服务旧版客户端和远端路径，等各消费者迁移后按残留审计处理。
+持续 Shell、全屏应用与终端控制序列由本机和 SSH 交互终端承载。旧 Python 终端模块仍服务旧版客户端，等各消费者迁移后按残留审计处理。
 
 ## Verification
 
 - cargo check --locked --offline --workspace --all-targets 通过，cargo test --locked --offline --workspace 为 1094 passed、6 ignored。
-- cargo test --locked --offline -p bridge-gateway --lib terminals::tests 通过，覆盖幂等回执、有界输出、进程退出后读取、stdout/stderr 和跨块 UTF-8；rust_command_terminal_uses_project_boundary_and_idempotent_receipts 通过，覆盖项目边界、mode=pty 回退、重复命令和服务权限关闭。
+- `cargo test --locked -p bridge-providers terminals::command` 通过，覆盖幂等回执、有界输出、进程退出后读取、stdout/stderr 和跨块 UTF-8；`rust_command_terminal_uses_project_boundary_and_idempotent_receipts` 通过，覆盖项目边界、mode=pty 回退、重复命令和服务权限关闭。
 - cargo clippy --locked --offline -p bridge-gateway --lib -- -D warnings 在放行基础工作树已有 lint 后通过，rustfmt --edition 2024 --check rust/gateway/src/terminals.rs、cargo fmt --all -- --check、node scripts/check-rust-boundaries.cjs 和 npm run verify-notes 通过。
 - Windows x64 cargo test --locked --offline -p bridge-desktop --all-targets 为 126 passed、2 ignored，release build、Rust Windows ZIP 打包以及隔离安装/崩溃恢复/幂等/回滚脚本通过。GitHub disposable runner 专用的两轮真实窗口 smoke 未在已有用户资料的开发机执行，真实 Codex owner 联调仍未执行。
-- WSL Debian ext4 的 scripts/cargo-linux.sh check --locked -p bridge-gateway --all-targets 与 terminals::tests 通过，Linux process group 终止和 CLI Gateway 编译路径得到验证。
+- WSL Debian ext4 的 `scripts/cargo-linux.sh check --locked -p bridge-gateway --all-targets` 与共享执行器回归通过，Linux process group 终止和 CLI Gateway 编译路径得到验证。
 - npm run test:desktop 为 2479 passed、11 skipped。Desktop crate 的依赖和资源边界仍无 Gateway、Python、Electron 或 bridge-cli sidecar，Linux CLI Gateway 独立入口未被桌面构建改变。

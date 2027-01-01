@@ -165,6 +165,15 @@ struct State {
 pub(super) struct Panel(Arc<Mutex<State>>);
 
 impl Panel {
+    pub(super) fn in_use(&self) -> bool {
+        let state = self.0.lock().unwrap();
+        state.enabled
+            || state
+                .worker
+                .as_ref()
+                .is_some_and(|worker| !worker.task.is_finished())
+    }
+
     pub(super) fn connected(&self) -> bool {
         self.snapshot().1
     }

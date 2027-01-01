@@ -88,6 +88,7 @@ pub struct ClaudeCliRuntime {
     rename_supported: bool,
     compact_supported: bool,
     last_compaction: watch::Receiver<Option<crate::control::Compaction>>,
+    approval_notices: watch::Receiver<Vec<Uuid>>,
 }
 
 pub struct ClaudeLaunchModel {
@@ -548,6 +549,7 @@ impl ClaudeCliRuntime {
         let state = Arc::new(Mutex::new(ClaudeRuntimeStatus::Idle));
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (compactions, last_compaction) = watch::channel(None);
+        let (notice_updates, approval_notices) = watch::channel(Vec::new());
         let (selection, release_key) = watch::channel(Uuid::new_v4());
         let (skill_updates, skill_revision) =
             watch::channel(skills.as_ref().map(|_| Uuid::new_v4()));
@@ -564,6 +566,7 @@ impl ClaudeCliRuntime {
                 skills,
                 skill_updates,
                 compactions,
+                notice_updates,
                 events: event_sender,
                 state: task_state,
                 identity,
@@ -590,6 +593,7 @@ impl ClaudeCliRuntime {
             rename_supported,
             compact_supported,
             last_compaction,
+            approval_notices,
         })
     }
 
@@ -622,6 +626,17 @@ impl ClaudeCliRuntime {
 
     pub fn status(&self) -> ClaudeRuntimeStatus {
         *lock_status(&self.state)
+    }
+
+    /// Metadata only. The sender publishes withdrawals before status events;
+    /// a closed or non-awaiting runtime cannot revive an old request.
+    pub fn notification_request_ids(&self) -> Vec<Uuid> {
+        if self.status() != ClaudeRuntimeStatus::ApprovalRequired
+            || self.approval_notices.has_changed().is_err()
+        {
+            return Vec::new();
+        }
+        self.approval_notices.borrow().clone()
     }
 
     pub fn profile_identity(&self) -> &str {
@@ -1310,11 +1325,7 @@ fn initialize_permission(
         "Claude CLI could not confirm an empty request queue"
     );
     let state = &response["response"];
-    let version = semver::Version::parse(handshake_string(state, "claude_code_version")?)?;
-    ensure!(
-        version.pre.is_empty() && version >= semver::Version::new(2, 1, 358),
-        "Claude Code 控制协议版本过旧"
-    );
+    semver::Version::parse(handshake_string(state, "claude_code_version")?)?;
     sanitize_model_catalog(state)?;
     ensure!(
         state["pid"].as_u64() == Some(u64::from(pid)),
@@ -1479,6 +1490,7 @@ struct RuntimeLoopContext {
     skill_updates: watch::Sender<Option<Uuid>>,
     selection: watch::Sender<Uuid>,
     compactions: watch::Sender<Option<crate::control::Compaction>>,
+    notice_updates: watch::Sender<Vec<Uuid>>,
     events: broadcast::Sender<ClaudeRuntimeEvent>,
     state: Arc<Mutex<ClaudeRuntimeStatus>>,
     identity: SessionIdentity,
@@ -1495,6 +1507,7 @@ async fn runtime_loop(context: RuntimeLoopContext) {
         skill_updates,
         selection,
         compactions,
+        notice_updates,
         events,
         state,
         identity,
@@ -1508,7 +1521,7 @@ async fn runtime_loop(context: RuntimeLoopContext) {
     let mut compacting: Option<compact::Pending> = None;
     let mut suggestion = SuggestionState::Empty;
     let planning = identity.permission == "plan";
-    let mut approvals = Approvals::default();
+    let mut approvals = Approvals::with_notices(notice_updates);
     let mut pending_interrupt: Option<PendingInterrupt> = None;
     let mut pending_control: Option<PendingControl> = None;
     loop {
@@ -2490,7 +2503,6 @@ mod tests {
             ("/response/pending_permission_requests", json!([{}])),
             ("/response/pending_user_dialog_requests", json!([{}])),
             ("/response/pending_user_dialog_requests", Value::Null),
-            ("/response/response/claude_code_version", json!("2.1.357")),
             ("/response/response/models", json!([{"value":"default"}])),
             ("/response/response/pid", json!(8)),
             (
@@ -2508,6 +2520,11 @@ mod tests {
             let mut changed = frame.clone();
             *changed.pointer_mut(path).unwrap() = value;
             assert!(verify(&changed).is_err(), "{path}");
+        }
+        for version in ["2.1.357", "2.0.0", "3.0.0-beta.1"] {
+            let mut changed = frame.clone();
+            changed["response"]["response"]["claude_code_version"] = json!(version);
+            assert_eq!(verify(&changed).unwrap(), "plan", "{version}");
         }
     }
 
@@ -2948,6 +2965,10 @@ mod tests {
             }
             let pending = runtime.approvals(generation).await?;
             assert_eq!(pending.len(), 2);
+            assert_eq!(
+                runtime.notification_request_ids(),
+                pending.iter().map(|row| row.id).collect::<Vec<_>>()
+            );
             assert!(runtime.approvals(Uuid::new_v4()).await.is_err());
             let decide = |index: usize, decision: &str| {
                 serde_json::from_value(json!({"requestId":pending[index].id,"decision":decision}))
@@ -2969,6 +2990,7 @@ mod tests {
                         .await?
                 );
                 assert!(runtime.respond(generation, op, decide(0, "accept")).await?);
+                assert_eq!(runtime.notification_request_ids(), vec![pending[1].id]);
                 assert_eq!(runtime.status(), ClaudeRuntimeStatus::ApprovalRequired);
                 assert!(!runtime.respond(generation, op, decide(1, "accept")).await?);
                 assert!(
@@ -2984,7 +3006,9 @@ mod tests {
                 wait_for_status(&mut events, ClaudeRuntimeStatus::Idle).await;
             }
             assert!(runtime.approvals(generation).await?.is_empty());
+            assert!(runtime.notification_request_ids().is_empty());
             runtime.close().await?;
+            assert!(runtime.notification_request_ids().is_empty());
         }
         Ok(())
     }

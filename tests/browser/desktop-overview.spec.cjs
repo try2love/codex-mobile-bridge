@@ -14,7 +14,7 @@ test('Antigravity account panel shows source quotas without granting account cha
     const read = bridgeDesktop.desktopSessions;
     bridgeDesktop.desktopServiceMode = 'cli-only';
     overviewFixture.clients.push({
-      id: 'antigravity', kind: 'desktop-profile', name: 'Antigravity', installed: true,
+      id: 'antigravity', kind: 'desktop', name: 'Antigravity', installed: true,
       readOnly: true, enabled: false, selectable: false, configured: true,
       capabilities: {management: true, accounts: true, localModelSettings: true},
     });
@@ -40,10 +40,10 @@ test('Antigravity account panel shows source quotas without granting account cha
   const row = page.locator('#client-overview [data-client-id="antigravity"]');
   await expect(row.locator('input')).toBeDisabled();
   expect(await page.evaluate(() => overviewFixture.antigravity)).toEqual([]);
-  await row.getByRole('button', {name: '管理', exact: true}).click();
+  await row.getByRole('button', {name: '管理 Antigravity', exact: true}).click();
   const panel = page.locator('[data-client-config="antigravity"]');
   await expect(panel.locator('.accounts-client-card')).toContainText('Antigravity 2.0 · Fixture');
-  await expect(panel.locator('[data-antigravity-management]')).toBeVisible();
+  await expect(panel.locator('[data-antigravity-management]')).toBeHidden();
   await expect(panel.getByRole('button', {name: /添加 API|删除|切换到此接入/})).toHaveCount(0);
   await panel.getByRole('button', {name: '查看可用模型'}).click();
   await expect(panel.locator('.accounts-models')).toContainText('原生账号暂不可用');
@@ -52,7 +52,9 @@ test('Antigravity account panel shows source quotas without granting account cha
   await panel.getByRole('button', {name: '刷新模型'}).click();
   await expect(panel.locator('.accounts-models')).toContainText('账号已切换');
   await expect(panel.locator('.accounts-model-row')).toHaveCount(0);
-  const scope = {provider: 'antigravity', entry: 'antigravity'};
+  await page.getByRole('button', {name: '会话设置', exact: true}).click();
+  await expect(panel.locator('[data-antigravity-management]')).toBeVisible();
+  const scope = {provider: 'antigravity'};
   expect(await page.evaluate(() => overviewFixture.antigravity)).toEqual([
     {...scope, action: 'accounts', operation: 'list'},
     {...scope, action: 'account', refresh: false},

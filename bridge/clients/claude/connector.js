@@ -6,7 +6,7 @@
  */
 (async () => {
   const config = __BRIDGE_CONFIG__;
-  if (config.connectorRevision !== 20) throw new Error('Claude 连接器修订不匹配，请重新初始化');
+  if (config.connectorRevision !== 21) throw new Error('Claude 连接器修订不匹配，请重新初始化');
   const api = window['claude.web'];
   if (!api?.LocalSessions?.getAll || (config.transport !== 'cdp' && (!api.LocalSessions.readFileAtCwd || !api.LocalSessions.writeSessionFile))) {
     throw new Error('当前 Claude Desktop 不提供所需的本地文件接口');
@@ -204,11 +204,13 @@
       'lifecycleState', 'error', 'pendingToolPermissions', 'permissionMode', 'effort', 'effortLevel', 'userSelectedFolders'].filter(k => k in row).map(k => [k, row[k]]));
   }
   function publicCommands(rows) {
-    return (Array.isArray(rows)?rows:[]).filter(row=>typeof row?.name==='string').map(row=>({
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.name !== 'string')) return [];
+    return rows.map(row=>({
       name:row.name,description:typeof row.description==='string'?row.description:'',
       ...(typeof row.builtin==='boolean'?{builtin:row.builtin}:{}),
       ...(typeof row.argumentHint==='string'?{argumentHint:row.argumentHint}:{}),
-      userInvocable:!('user_invocable' in row)&&(!('userInvocable' in row)||row.userInvocable===true)&&
+      userInvocable:row.userInvocable===true&&!('user_invocable' in row)&&
+        (!('builtin' in row)||typeof row.builtin==='boolean')&&
         !row.hidden&&!row.disabled&&!row.hostLineRunsOwn&&row.enabled!==false&&row.selectable!==false,
     }));
   }
@@ -219,7 +221,7 @@
         !row.isVirtual&&!row.isSynthetic&&!row.isMeta&&!row.isSidechain&&row.parent_tool_use_id==null&&!row.isCompactSummary&&!row.isSyntheticResult));
   }
   function sanitize(method, result) {
-    if(method==='getSupportedCommands'&&Array.isArray(result))return publicCommands(result);
+    if(method==='getSupportedCommands')return publicCommands(result);
     if (method === 'getContextUsageSummary') {
       if(!result||typeof result!=='object')return null;
       // Desktop's summary uses totalTokens/rawMaxTokens, not billing totals.

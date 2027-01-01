@@ -66,8 +66,7 @@ fn capabilities() -> Value {
 }
 
 impl Verified {
-    async fn registered(&self, scope: [u8; 32]) -> Result<Vec<Workspace>> {
-        let list = self.connect().await?.projects().await?;
+    fn registered(&self, scope: [u8; 32], list: Projects) -> Result<Vec<Workspace>> {
         ensure!(list.projects.len() <= 10000, INVALID);
         let mut workspaces = Vec::new();
         let mut ids = HashSet::new();
@@ -115,9 +114,9 @@ impl Verified {
     }
 
     pub async fn creation_projects(&self, scope: [u8; 32]) -> Result<Vec<Value>> {
+        let projects = self.connect().await?.projects().await?;
         Ok(self
-            .registered(scope)
-            .await?
+            .registered(scope, projects)?
             .into_iter()
             .map(|row| {
                 json!({"key":row.key,"name":row.name,"cwd":row.cwd,"environment":"desktop",
@@ -127,13 +126,16 @@ impl Verified {
     }
 
     pub async fn creation(self, scope: [u8; 32], key: &str) -> Result<Creation> {
+        // Both reads share the same verified endpoint and the gateway's read
+        // deadline. Reader rechecks the registration around each request.
+        let reader = self.connect().await?;
+        let projects = reader.projects().await?;
         let project = self
-            .registered(scope)
-            .await?
+            .registered(scope, projects)?
             .into_iter()
             .find(|row| row.key == key)
             .context(CHANGED)?;
-        let (account, models) = self.connect().await?.active_models(None).await?;
+        let (account, models) = reader.active_models(None).await?;
         let revision = hex::encode(digest((
             &project.key,
             &account["modelCatalogIdentity"],

@@ -425,6 +425,30 @@ function processScreen(){
  return {sync,host,viewport,window,document,renders,fire,flush:()=>frames.splice(0).forEach(callback=>callback())};
 }
 
+test('Codex revert replaces the tail and rejects outstanding pages from the prior rollout',async()=>{
+ const {sync,window,renders}=processScreen();
+ const page=(historyGeneration,keys)=>{
+   const rows=keys.map(key=>({key,turnId:key,role:'user',text:key}));
+   return {rows,index:rows,meta:{historyGeneration},sourceVersion:keys.at(-1)};
+ };
+ await sync.mergeRecent(page('first',['prefix','removed']),'manual');
+ sync.accept(page('first',['older']),{history:true});
+ await sync.mergeRecent(page('first',['removed','answer']),'live');
+ assert.deepEqual(Array.from(sync.rows,row=>row.key),['older','prefix','removed','answer']);
+ let release;
+ window.BridgeChatSync.read=()=>new Promise(resolve=>{release=resolve;});
+ const pending=sync.readOlder('prefix',10);
+ sync.deferred=page('first',['removed']);
+ await sync.mergeRecent(page('second',['prefix','replacement']),'live');
+ assert.equal(renders.at(-1).reset,true);
+ release(page('first',['discarded']));
+ await pending;
+ sync.latest();
+ assert.deepEqual(Array.from(sync.rows,row=>row.key),['prefix','replacement']);
+ await sync.mergeRecent(page('third',[]),'live');
+ assert.equal(sync.rows.length,0);
+});
+
 test('only an explicit expansion survives cached hydration with priority and a new live cursor',async()=>{
  const {sync}=processScreen(),started=[];
  const turns=['a','b','c','d'].map(id=>({id,status:'completed',processes:[{key:id,processCursor:'live-'+id,version:2}]}));

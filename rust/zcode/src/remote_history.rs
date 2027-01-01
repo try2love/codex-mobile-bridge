@@ -507,6 +507,7 @@ fn project_history_page(
     let page: RowsRange =
         serde_json::from_value(response).map_err(|_| RemoteHistoryError::InvalidHistoryPage)?;
     if !valid_identifier(&page.at_log_epoch)
+        || page.at_seq > MAX_SAFE_REQUEST_ID
         || page.at_revision > MAX_SAFE_REQUEST_ID
         || (page.has_more && page.rows.is_empty())
         || page.rows.len() > REMOTE_HISTORY_PAGE_LIMIT as usize
@@ -519,7 +520,6 @@ fn project_history_page(
     {
         return Err(RemoteHistoryError::HistoryChanged);
     }
-    let _sequence_watermark = page.at_seq;
     let headers = history_headers(&page.rows);
     let mut previous = None;
     let mut first_row_id = None;
@@ -596,7 +596,7 @@ fn project_history_page(
     })
 }
 
-fn valid_identifier(value: &str) -> bool {
+pub(super) fn valid_identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_IDENTIFIER_BYTES
         && value.trim() == value
@@ -633,6 +633,7 @@ mod tests {
     use super::{
         RemoteHistoryError, RemoteHistoryOptions, RemoteHistoryReader, project_history_page,
     };
+    use crate::rpc_codec::MAX_SAFE_REQUEST_ID;
     use serde_json::{Value, json};
 
     fn workspace() -> &'static str {
@@ -819,6 +820,22 @@ mod tests {
         copy["rowId"] = json!(4);
         data["rows"].as_array_mut().unwrap().push(copy);
         assert!(read(&data)[0].turn_status.is_none());
+    }
+
+    #[test]
+    fn resident_history_requires_an_exact_sequence_watermark() {
+        let options = RemoteHistoryOptions {
+            session_id: "sess-one".into(),
+            ..Default::default()
+        };
+        let mut page = json!({"rows":[],"atRevision":7,"atLogEpoch":"epoch","hasMore":false});
+        for seq in [Value::Null, json!("5"), json!(MAX_SAFE_REQUEST_ID + 1)] {
+            page["atSeq"] = seq;
+            assert_eq!(
+                project_history_page(&options, page.clone()).unwrap_err(),
+                RemoteHistoryError::InvalidHistoryPage
+            );
+        }
     }
 
     #[test]

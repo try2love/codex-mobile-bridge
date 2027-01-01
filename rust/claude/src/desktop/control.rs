@@ -642,19 +642,7 @@ fn receipt_key(surface: &str, native: &str) -> Result<Uuid> {
 }
 
 fn has_compact(commands: &Value) -> bool {
-    let Some(rows) = commands.as_array() else {
-        return false;
-    };
-    let mut found = rows.iter().filter(|row| row["name"] == "compact");
-    let Some(row) = found.next() else {
-        return false;
-    };
-    found.next().is_none()
-        && row["userInvocable"] == true
-        && (row["builtin"] == true
-            || (row.get("builtin").is_none()
-                && row["description"] == "Free up context by summarizing the conversation so far"
-                && row["argumentHint"] == "<optional custom summarization instructions>"))
+    crate::skills::builtin_compact(commands).is_some_and(|row| row["userInvocable"] == true)
 }
 
 fn rejected(value: &Value) -> bool {

@@ -11,13 +11,15 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-const VERSION: u16 = 13;
+const VERSION: u16 = 16;
 const RESPONSE_LIMIT: u32 = 16 * 1024 * 1024;
 const REQUEST_LIMIT: u32 = 64 * 1024;
 const MAX_SEND_TEXT_BYTES: usize = 30 * 1024;
 
 mod claude_control;
 pub use claude_control::{ClaudeChannel, serve_claude_control};
+mod terminal;
+pub use terminal::{TerminalChannel, serve_terminal};
 
 #[derive(Deserialize, Serialize)]
 #[serde(
@@ -63,6 +65,10 @@ pub enum Query {
         version: String,
         offset: usize,
     },
+    HistoryFilePatch {
+        thread: Uuid,
+        request: bridge_domain::HistoryFileRequest,
+    },
     DiscoveryDiagnostics {
         thread: Option<Uuid>,
     },
@@ -106,6 +112,7 @@ pub enum Response {
     ModelCatalog(ModelCatalog),
     HistoryPage(HistoryPage),
     HistoryDetail(HistoryDetail),
+    HistoryFilePatch(bridge_domain::HistoryFilePatch),
     DiscoveryDiagnostics(DiscoveryDiagnostics),
     Observe(SessionObservation),
     ActiveTurn {
@@ -421,6 +428,17 @@ pub async fn serve_with_creator(
                 .await
                 .map(Response::HistoryDetail)
                 .unwrap_or(Response::Unavailable),
+            Query::HistoryFilePatch { thread, request } => {
+                if thread.is_nil() || !request.validate() {
+                    Response::Unavailable
+                } else {
+                    library
+                        .history_file_patch(thread, request)
+                        .await
+                        .map(Response::HistoryFilePatch)
+                        .unwrap_or(Response::Unavailable)
+                }
+            }
             Query::DiscoveryDiagnostics { thread } => {
                 let diagnostics =
                     library

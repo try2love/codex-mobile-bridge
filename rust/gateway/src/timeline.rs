@@ -93,6 +93,10 @@ pub(crate) fn history_row(row: &HistoryRow) -> Value {
     if let Some(phase) = row.phase {
         value["phase"] = json!(phase);
     }
+    if let (Some(chars), Some(hash)) = (row.body_chars, &row.body_hash) {
+        value["bodyChars"] = json!(chars);
+        value["bodyHash"] = json!(hash);
+    }
     if let Some(timestamp) = &row.context.timestamp {
         value["timestamp"] = json!(timestamp);
     }
@@ -210,6 +214,7 @@ mod tests {
         };
         let value = history_page(&HistoryPage {
             session,
+            rollout_id: None,
             context_usage: None,
             rows: vec![HistoryRow {
                 key: "key".into(),
@@ -223,6 +228,8 @@ mod tests {
                 order: 1,
                 cursor: "cursor".into(),
                 truncated: false,
+                body_chars: None,
+                body_hash: None,
                 images: vec![],
                 activity: None,
             }],
@@ -310,6 +317,7 @@ mod tests {
         assert!(!message.to_string().contains("metadata"));
 
         let page = history_page(&HistoryPage {
+            rollout_id: None,
             context_usage: None,
             session: Session {
                 id: Uuid::new_v4(),
@@ -331,6 +339,8 @@ mod tests {
                 order: 1,
                 cursor: "cursor".into(),
                 truncated: false,
+                body_chars: None,
+                body_hash: None,
                 images: vec![],
                 activity: Some(Activity {
                     kind: "fileChange".into(),

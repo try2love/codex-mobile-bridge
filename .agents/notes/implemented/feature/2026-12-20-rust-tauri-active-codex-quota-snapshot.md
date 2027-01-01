@@ -11,39 +11,27 @@ Windows Tauri 概览已经通过本机 Codex app-server 读取活动身份，但
 
 ## Decision
 
-Tauri 新增无参数 `codexQuota(null)` 本机命令。命令只连接受信 `CODEX_HOME` 下已经存在
-的 Codex app-server，并要求 transport 提供可核验 owner；不启动 daemon、Gateway、HTTP
-服务或 Python。Rust 先读取活动配置和 `account/read {refreshToken:false}`，仅接受原生
-ChatGPT 条件（`type=chatgpt`、`requiresOpenaiAuth=true`、ChatGPT backend origin），再
-读取一次 `account/rateLimits/read`，最后重新读取并比较活动身份。配置、身份、provider、
-profile、model 或认证路由发生变化时失败关闭。
+原版桌面概览和账号页通过 `accounts(list/details)` 读取额度。独立的 `codexQuota(null)` 命令共用同一个读取器。默认桌面入口使用原 App 的 [Hosted writer](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md)，Linux CLI 和独立目录使用所选目录中已运行的原生服务。Rust 在同一次连接上核验 owner，在读取额度前后核对配置、账号、模型和认证路由。被动读取不启动服务或激活会话。
 
-响应是固定的 `CodexQuotaSnapshot`：`status`、脱敏 `identity`、额度 bucket 的 `id`、
-`name` 以及 primary/secondary 窗口的剩余比例、窗口分钟数和重置时间。Rust 不持久化或
-缓存额度；概览仅在同一活动身份下短期复用内存快照。credits、reset card、订阅、路由地址、
-原始 RPC、token、API key 和其他未知字段永不进入 DTO。概览只在
-当前身份为 ChatGPT 时调用该命令，并只显示现有 5 小时与每周额度条；API、外部 provider、
-签出状态或身份不匹配时不请求额度。Electron 分支继续使用旧 `accounts` 额度路径；只读
-Tauri 账户页仍不提供账号管理、切换或重置操作。
+`account/read` 固定传 `refreshToken=false`。原生 ChatGPT 身份需要 `requiresOpenaiAuth=true`、官方后端、工作区标识和当前路由策略。`account/rateLimits/read` 只传 `excludeResetCreditDetails=true`，展示不需要重置卡明细，也没有线程选择或备用计费授权。响应带有 `accountId` 时必须与当前工作区相同。
+
+读取器只消费 [当前协议](../simplification/2026-12-28-current-ai-protocols.md)的 `rateLimitsByLimitId`。每个池的 `limitId` 若有值，必须与键一致。窗口可缺省，已给出的窗口须有整数 `usedPercent`，分钟数和重置时间只能是整数或空值。一个池损坏即拒绝整份读数，避免丢池后把剩余的单池错当成默认额度。
+
+账号详情在 Rust 内传递类型化快照，保留[工作区指纹](2026-12-19-rust-codex-readonly-account-row.md)直至身份比对结束。序列化会移除该指纹，因此不能先转成 JSON 再还原身份。五分钟内存缓存绑定目录、Tauri 入口或网关登录、当前身份和模型。原生响应、重置卡、用户与工作区原始标识、令牌和路由地址均不进入页面。Linux [聊天工具栏](2026-12-19-rust-codex-readonly-accounts-route.md)只取展示字段。
 
 ## Alternatives considered
 
-复用旧 `accounts({action:'details',section:'usage'})` 可以少写 UI，但会携带保存账号、
-额度重置和 Python 管理合同，违反 Tauri 单进程边界，因此不采用。把额度挂到公开 HTTP
-或 Gateway 路由会让远程页面获得本机账号元数据，也不采用。仅展示 `identity` 而不读取
-额度最安全，但不能补齐当前 Windows 概览的高频只读能力，因此保留受 owner/身份校验的
-窄命令。
+完整复用旧账号服务可以保留原版交互，却把凭据、重置和登录操作带进只读链路。原版页面只需要详情响应和额度窗口。直接返回原生 `rateLimits` 单池能覆盖更早的服务端，却无法证明多池归属，且会掩盖当前响应缺失字段的问题。
 
 ## Consequences
 
-Windows/Linux 已有 owner proof 的官方 ChatGPT 用户可以在概览看到实时窗口额度，且
-仍不会激活会话、刷新认证或写入配置。API、CC Switch/Magpie 外部接入、macOS 缺少
-owner proof 的环境以及旧保存账号继续明确显示不可用；额度缓存和重置卡消费仍未迁移。
-Rust 单元夹具覆盖 native 归一、外部 provider 拒绝、身份变化失败关闭和敏感字段不投影；
-前端夹具覆盖 Tauri 命令调用、身份不匹配丢弃和不触碰 legacy Python API。合成测试不能
-替代真实 Windows Codex owner、账号和安装包验收。
+同一邮箱切换工作区或同一工作区切换用户时，旧行和详情缓存同时失效。重验身份增加原生只读请求。仅返回兼容视图、无法核验 owner 或身份不匹配时，展示层无法取得新读数。API、外部接入与签出状态不会触发官方额度请求。重置卡消费另行处理。
 
 ## Verification
+
+Codex CLI 0.180.0 导出的 `GetAccountResponse`、`NullableGetAccountRateLimitsParams` 和 `GetAccountRateLimitsResponse` 对照[官方协议定义](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/account.rs)。`cargo test --locked -p bridge-codex --lib -- quota usage_cache only_the_app_initializes` 覆盖同邮箱切换、错误工作区、旧单池、无效窗口、跨登录缓存、Hosted 参数和单次派发。真实官方账号的额度仍需独立验收。
+
+### 初次桌面预览验收
 
 - `cargo test --locked --workspace`：405 项通过、3 项忽略；额度 identity fixture 覆盖
   原生 ChatGPT、外部 provider、完整认证响应变化和有效 route 变化的失败关闭。

@@ -222,6 +222,20 @@ fn parse_hello(value: RpcValue) -> Result<AgentV4Hello, AgentHandshakeError> {
     let RpcValue::Object(fields) = value else {
         return Err(AgentHandshakeError::InvalidHello);
     };
+    let Some(RpcValue::Object(auth)) = field(&fields, "auth") else {
+        return Err(AgentHandshakeError::InvalidHello);
+    };
+    if fields.len() != 8
+        || field(&fields, "kind").and_then(string) != Some("hello")
+        || !matches!(
+            field(&fields, "serverTime"),
+            Some(RpcValue::Int(_) | RpcValue::Number(_))
+        )
+        || !matches!(field(auth, "userId"), None | Some(RpcValue::String(_)))
+        || !supports_resident_history(field(&fields, "capabilities"))
+    {
+        return Err(AgentHandshakeError::InvalidHello);
+    }
     let protocol_version = field(&fields, "protocolVersion")
         .and_then(integer)
         .filter(|value| *value == i64::from(PROTOCOL_VERSION))
@@ -243,6 +257,22 @@ fn parse_hello(value: RpcValue) -> Result<AgentV4Hello, AgentHandshakeError> {
         protocol_version: protocol_version as i32,
         connection_id: connection_id.to_owned(),
     })
+}
+
+// The only history RPC we send is resident-only. A host that ignores
+// residency could wake a cold session during a passive read.
+fn supports_resident_history(value: Option<&RpcValue>) -> bool {
+    let Some(RpcValue::Object(capabilities)) = value else {
+        return false;
+    };
+    ["nativeDialogs", "localTerminal", "binaryFrames"]
+        .iter()
+        .all(|name| matches!(field(capabilities, name), Some(RpcValue::Bool(_))))
+        && matches!(
+            field(capabilities, "compression").and_then(string),
+            Some("none" | "permessage-deflate")
+        )
+        && field(capabilities, "residentRowsRange") == Some(&RpcValue::Bool(true))
 }
 
 fn initialize_args(client_id: &str) -> RpcValue {
@@ -341,6 +371,7 @@ mod tests {
         IdleKick,
         BadProtocol,
         BadMode,
+        MissingResidentRows,
         InitializeRejected,
     }
 
@@ -490,30 +521,7 @@ mod tests {
                             continue;
                         }
                         let response = match method.as_str() {
-                            "helloConversationV4" => {
-                                let protocol = if matches!(mode, HandshakeMode::BadProtocol) {
-                                    4
-                                } else {
-                                    3
-                                };
-                                let client_mode = if matches!(mode, HandshakeMode::BadMode) {
-                                    "desktop-continuous"
-                                } else {
-                                    "web-remote-replayable"
-                                };
-                                RpcValue::Object(vec![
-                                    ("protocolVersion".into(), RpcValue::Int(protocol)),
-                                    ("clientMode".into(), RpcValue::String(client_mode.into())),
-                                    (
-                                        "deliveryProfile".into(),
-                                        RpcValue::String("replayable".into()),
-                                    ),
-                                    (
-                                        "connectionId".into(),
-                                        RpcValue::String(CONNECTION_ID.into()),
-                                    ),
-                                ])
-                            }
+                            "helloConversationV4" => hello_rpc(&hello(mode)),
                             "initializeConversationV4" => RpcValue::Object(vec![(
                                 "ok".into(),
                                 RpcValue::Bool(!matches!(mode, HandshakeMode::InitializeRejected)),
@@ -526,7 +534,12 @@ mod tests {
                         {
                             send_payload(&mut socket, &frame).await;
                         }
-                        if matches!(mode, HandshakeMode::BadMode | HandshakeMode::BadProtocol) {
+                        if matches!(
+                            mode,
+                            HandshakeMode::BadMode
+                                | HandshakeMode::BadProtocol
+                                | HandshakeMode::MissingResidentRows
+                        ) {
                             break;
                         }
                         if method == "initializeConversationV4"
@@ -647,30 +660,66 @@ mod tests {
         );
     }
 
-    fn hello(mode: &str) -> RpcValue {
-        RpcValue::Object(vec![
-            ("protocolVersion".into(), RpcValue::Int(3)),
-            ("clientMode".into(), RpcValue::String(mode.into())),
-            (
-                "deliveryProfile".into(),
-                RpcValue::String("replayable".into()),
-            ),
-            (
-                "connectionId".into(),
-                RpcValue::String("connection-1".into()),
-            ),
-        ])
+    fn hello(mode: HandshakeMode) -> Value {
+        let mut message = json!({
+            "kind": "hello", "protocolVersion": 3, "connectionId": CONNECTION_ID,
+            "clientMode": "web-remote-replayable", "deliveryProfile": "replayable",
+            "serverTime": 1_798_660_000_000_i64, "auth": {},
+            "capabilities": {
+                "nativeDialogs": false, "localTerminal": false, "binaryFrames": true,
+                "compression": "none", "residentRowsRange": true
+            }
+        });
+        match mode {
+            HandshakeMode::BadMode => message["clientMode"] = json!("desktop-continuous"),
+            HandshakeMode::BadProtocol => message["protocolVersion"] = json!(4),
+            HandshakeMode::MissingResidentRows => {
+                message["capabilities"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("residentRowsRange");
+            }
+            _ => {}
+        }
+        message
+    }
+
+    fn hello_rpc(message: &Value) -> RpcValue {
+        parse_json(&serde_json::to_vec(message).unwrap(), 0).unwrap()
     }
 
     #[test]
     fn accepts_only_replayable_v4_hello_with_connection_identity() {
-        let parsed = parse_hello(hello("web-remote-replayable")).unwrap();
+        let current = hello(HandshakeMode::Success);
+        let parsed = parse_hello(hello_rpc(&current)).unwrap();
         assert_eq!(parsed.protocol_version(), 3);
-        assert_eq!(parsed.connection_id(), "connection-1");
-        assert_eq!(
-            parse_hello(hello("desktop-continuous")),
-            Err(AgentHandshakeError::InvalidHello)
-        );
+        assert_eq!(parsed.connection_id(), CONNECTION_ID);
+        for key in current.as_object().unwrap().keys() {
+            let mut incomplete = current.clone();
+            incomplete.as_object_mut().unwrap().remove(key);
+            assert_eq!(
+                parse_hello(hello_rpc(&incomplete)),
+                Err(AgentHandshakeError::InvalidHello),
+                "missing {key}"
+            );
+        }
+        for (pointer, value) in [
+            ("/kind", json!("clientHello")),
+            ("/serverTime", json!("123")),
+            ("/auth", json!({"userId": 1})),
+            ("/capabilities/nativeDialogs", json!(0)),
+            ("/capabilities/compression", json!("gzip")),
+            ("/capabilities/residentRowsRange", json!(false)),
+            ("/capabilities/residentRowsRange", json!("true")),
+        ] {
+            let mut malformed = current.clone();
+            *malformed.pointer_mut(pointer).unwrap() = value;
+            assert_eq!(
+                parse_hello(hello_rpc(&malformed)),
+                Err(AgentHandshakeError::InvalidHello),
+                "{pointer}"
+            );
+        }
     }
 
     #[test]
@@ -839,7 +888,11 @@ mod tests {
 
     #[tokio::test]
     async fn incompatible_hello_leaves_pending_attempt_unbound_and_terminal() {
-        for mode in [HandshakeMode::BadMode, HandshakeMode::BadProtocol] {
+        for mode in [
+            HandshakeMode::BadMode,
+            HandshakeMode::BadProtocol,
+            HandshakeMode::MissingResidentRows,
+        ] {
             let server = server(mode).await;
             let (bootstrapped, mut owner_guard) = connected_bootstrap(&server).await;
             let error = take_error(

@@ -2,13 +2,14 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const {webcrypto}=require('node:crypto');
-const config={transport:'cdp',connectorRevision:20,token:'fixture',generation:'fixture'};
+const config={transport:'cdp',connectorRevision:21,token:'fixture',generation:'fixture'};
 let sent;
 const surface=kind=>({
   getAll:async()=>[{sessionId:kind,model:'historical-model'}],
   getSession:async id=>({sessionId:id,title:kind,oauthToken:'DO_NOT_EXPORT'}),
   getTranscript:async()=>[{type:'assistant',message:{role:'assistant',content:'visible',stop_reason:'end_turn',model:'historical-model',oauthToken:'DO_NOT_EXPORT'}}],
-  getSupportedCommands:async()=>[{name:'review',description:'Review this project',content:'DO_NOT_EXPORT'},
+  getSupportedCommands:async()=>[{name:'review',userInvocable:true,description:'Review this project',content:'DO_NOT_EXPORT'},
+    {name:'missing'},{name:'ambiguous',userInvocable:true,builtin:'false'},
     {name:'old',user_invocable:true},{name:'mixed',userInvocable:true,user_invocable:true},
     {name:'internal',userInvocable:false},{name:'built-in',builtin:true},{name:'hidden',hidden:true},{name:'disabled',enabled:false}],
   setModel(){},setEffort(){},setPermissionMode(){},start(){},
@@ -44,6 +45,7 @@ const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replac
   assert.ok(!JSON.stringify(code.result).includes('DO_NOT_EXPORT'));
   const commands=await invoke('code','getSupportedCommands',[{sessionId:'code'}]);
   assert.equal(commands.result.find(row=>row.name==='built-in').builtin,true);
+  assert.equal(commands.result.find(row=>row.name==='missing').userInvocable,false);
   assert.ok(!JSON.stringify(commands.result).includes('DO_NOT_EXPORT'));
   const cowork=await invoke('cowork','mobileCatalog',['cowork']);
   assert.equal(cowork.result.models[0].id,'api/cowork');

@@ -8,6 +8,8 @@ Rust/Tauri Windows 候选包使用正式 Electron 产品身份 `package.json` �
 
 ## Proposal
 
+[Rust 运行链切换](../../implemented/process/2026-12-30-rust-runtime-cutover.md)只改变构建和发布输入。实际安装、升级和资料恢复仍须满足本篇条件。
+
 打包时由可执行文件在初始化 WebView、运行时和资料前输出编译后的 Tauri 产品身份与版本。打包器与根产品元数据逐项比较，防止复用以前构建的程序时只更新外层清单。Linux 桌面与 macOS 使用同一份参数来源，Linux CLI 和助手各用自身版本。原版更新页在明确点击下载时可以复用已验签的渠道候选，下载授权仍与安装授权分开。
 
 以现有 `package.json` 的正式 `build.appId` 作为 Tauri bundle identifier，并以 `package.json.version` 作为产品版本唯一来源；Cargo workspace/crate 的 `0.1.0` 保持 Rust crate 版本，不伪装成桌面产品版本。Rust Linux remote helper 继续以自身协议/二进制版本标识，不因桌面应用产品版本变化而推断协议兼容。
@@ -32,9 +34,13 @@ Rust 安装器在空目录首次安装结束时记录当前用户的产品标识
 
 Setup 在私有临时目录解出内嵌的 Rust 事务程序及待安装内容。只允许在原目录的同一卷上交换，交换前核对进程、路径、文件集合、摘要及卸载身份。先写入当前用户登记中的待办记录，再移动旧目录和新目录，核验新目录后更新显示版本和回执。恢复根据三处目录的实际内容判断已完成的步骤。回滚同样核验备份和当前安装，保留被换下的版本。用户资料独立于安装树。应用内下载仍须区分发布者签署的下载和安装权限。
 
+## 同一提交的发行准备
+
+沿用[候选清单](../../implemented/process/2026-12-23-rust-candidate-update-metadata.md)和[桌面更新授权](../../implemented/architecture/2026-12-25-rust-tauri-signed-downloads.md)。`rust-only` 构建只取同次工作流的五份平台制品。Windows 归档与 Setup 在同一打包目录核对载荷后共同登记，Linux CLI 单独随附。普通构建提供离线组装，签名准备由维护者在现有发布工作流中显式选择。签署前固定版本标签对应的提交，下载授权覆盖桌面归档，安装授权另行绑定同版 Windows ZIP 与 Setup。Rust 客户端要从实际文件重建资产索引，核验全部目标和 Windows 安装授权。发布草稿仍须单独处理同名 Setup 和旧产品升级。
+
 ## Windows 历史包接入
 
-已发布的 Electron 安装缺少 Rust 事务回执。官方 Windows x64 2.2.2 使用单独的 `--bridge-migrate` 入口。签名清单覆盖 ZIP，Setup 和额外的安装器助手分别按固定摘要核对。当前用户登记、完整目录和卸载器都匹配，应用与旧网关均退出后才允许同卷交换。回滚复核旧目录及卸载器并恢复旧登记。[Windows 验证作业](../../implemented/process/2026-12-23-rust-windows-formal-validation-job.md)使用真实发布文件和随机登记，覆盖迁移及第一次改名后的恢复。正式产品登记下的安装、升级与签名发布仍需在干净环境验收。
+已发布的 Electron 安装缺少 Rust 事务回执。官方 Windows x64 稳定版使用单独的 `--bridge-migrate` 入口。签名清单覆盖 ZIP，Setup 和额外的安装器助手分别按固定摘要核对。当前用户登记版本决定预期的完整目录和卸载器摘要。应用与旧网关均退出后才允许同卷交换。回滚复核原登记版本对应的旧目录及卸载器并恢复旧登记。[Windows 验证作业](../../implemented/process/2026-12-23-rust-windows-formal-validation-job.md)使用真实发布文件和随机登记，覆盖迁移及第一次改名后的恢复。正式产品登记下的安装、升级与签名发布仍需在干净环境验收。
 
 ## Alternatives considered
 

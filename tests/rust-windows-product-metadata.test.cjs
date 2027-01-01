@@ -18,7 +18,7 @@ test('Windows Rust package separates product identity from Cargo helper version'
 
   const manifest = packager.match(/\$manifest\s*=\s*\[ordered\]@\{([\s\S]*?)\n\s*\}/);
   assert.ok(manifest, 'the package manifest is explicitly constructed');
-  assert.match(manifest[1], /formatVersion\s*=\s*6/);
+  assert.match(manifest[1], /formatVersion\s*=\s*7/);
   assert.match(manifest[1], /version\s*=\s*\$productVersion/);
   assert.match(manifest[1], /identifier\s*=\s*\$productIdentifier/);
   assert.match(manifest[1], /helperVersion\s*=\s*\$helperVersion/);
@@ -35,12 +35,13 @@ test('Windows Rust build scopes TAURI_CONFIG and restores the caller environment
   assert.match(buildScope[0], /finally\s*\{[\s\S]*if\s*\(\$hadTauriConfig\)[\s\S]*\$env:TAURI_CONFIG\s*=\s*\$previousTauriConfig[\s\S]*Remove-Item Env:TAURI_CONFIG/);
 });
 
-test('preview installer accepts legacy v5 and split-identity v6 manifests', () => {
+test('preview installer accepts v7 Hosted payloads and preserves v5/v6 recovery', () => {
   const reader = installer.match(/function Read-PreviewManifest\([\s\S]*?\n\}\s*\n\nfunction Assert-NoRunningInstallProcesses/);
   assert.ok(reader, 'the preview manifest reader is available');
   assert.match(reader[0], /\$manifest\.formatVersion\s+-eq\s+5/);
   assert.match(reader[0], /\$helperVersion\s*=\s*\[string\]\$manifest\.version/);
-  assert.match(reader[0], /\$manifest\.formatVersion\s+-eq\s+6/);
+  assert.match(reader[0], /\$manifest\.formatVersion\s+-in\s+@\(6, 7\)/);
+  assert.match(reader[0], /Assert-HostedComponentMetadata\s+\$Path\s+\$helperVersion/);
   assert.match(reader[0], /identifier',\s*'helperVersion'/);
   assert.match(reader[0], /\$helperVersion\s*=\s*\[string\]\$manifest\.helperVersion/);
   assert.match(reader[0], /Assert-RemoteHelperMetadata\s+\$Path\s+\$helperVersion/);
@@ -81,7 +82,7 @@ test('isolated Windows tests cover v5/v6, legacy v1 transactions, and recovery c
   assert.match(v6Manifest[1], /version\s*=\s*\$syntheticProductVersion/);
   assert.match(v6Manifest[1], /identifier\s*=\s*\$syntheticIdentifier/);
   assert.match(v6Manifest[1], /helperVersion\s*=\s*\$helperVersion/);
-  assert.match(transactionTests, /synthetic v6 package must keep its product and helper versions distinct/);
+  assert.match(transactionTests, /synthetic v7 package must keep its product and helper versions distinct/);
   assert.match(transactionTests, /\$legacyManifestRecordData\.formatVersion\s+-ne\s+2/);
   assert.match(transactionTests, /\$legacyManifestRecovery\s*=\s*Invoke-InstallRecovery/);
   assert.match(transactionTests, /\$legacyManifestRollback\s*=\s*Invoke-CapturedPowerShell/);

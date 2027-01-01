@@ -188,6 +188,8 @@ pub struct ClaudeSyncRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_completed_at: Option<u64>,
     pub command: Option<String>,
+    #[serde(skip)]
+    pub edit: Option<crate::recorded_edit::EditEvidence>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -224,7 +224,13 @@ class AccountsPanel {
       const prompt=this.resumeRuntime?'优先恢复当前连接，不中断任务。若没有可复用的连接，仅在确认桌面空闲后正常重启 Codex。是否继续？':'确认所有 Codex 桌面任务已结束，并初始化原生连接？正在运行的 App 会正常退出并重新启动；账号和聊天记录保持不变。';
       if(window.confirm(this.text(prompt)))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true});
     });
-    this.forceInitializeRuntime=this.button('强制继续初始化',()=>{if(window.confirm(this.text('部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？')))return this.perform({action:'initializeDesktopRuntime',requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true});});this.forceInitializeRuntime.hidden=true;
+    this.forceInitializeRuntime=this.button('强制继续初始化',()=>{
+      const runtime=this.value?.desktopRuntime,review=runtime?.initializationConfirmation,local=runtime?.localDesktop===true;
+      if(local&&(!review?.token||!review?.requestId))return;
+      const prompt=local?review.reason:'部分任务状态无法核验。继续会正常重启 Codex App，可能中断这些任务或待确认操作；聊天记录保留，可稍后继续。是否继续？';
+      if(local&&!window.confirm(this.text(prompt)))return this.perform({action:'cancelDesktopRuntimeInitialization',requestId:review.requestId,quitConfirmation:review.token});
+      if(local||window.confirm(this.text(prompt)))return this.perform({action:'initializeDesktopRuntime',requestId:local?review.requestId:this.requestId(),confirmed:true,tasksConfirmed:true,acknowledgeUnavailable:true,...(local?{quitConfirmation:review.token}:{})});
+    });this.forceInitializeRuntime.hidden=true;
     this.releaseRuntime=this.button('解除桌面 App 接管',()=>{if(window.confirm(this.text('解除 Codex 桌面 App 接管并停止自动准备？当前桌面任务继续运行；完全退出并重开 Codex 后恢复普通启动。')))return this.perform({action:'releaseDesktopRuntime',confirmed:true});});this.releaseRuntime.hidden=true;
     for(const button of [this.initializeRuntime,this.forceInitializeRuntime])button.classList.add('accounts-runtime-setup');
     this.desktopRuntime.append(this.node('h3','Codex 原生会话连接'),this.runtimeStatus,this.runtimeRegistration,this.initializeRuntime,this.forceInitializeRuntime,this.releaseRuntime);this.root.insertBefore(this.desktopRuntime,this.root.children[0]||null);
@@ -297,16 +303,19 @@ class AccountsPanel {
     const settings=this.node('details');settings.append(this.node('summary','桌面程序与恢复'));
     this.executable=this.field('桌面程序路径');this.executable.input.placeholder=this.text('可选择 .app 应用程序包或桌面可执行文件');
     this.scanDesktop=this.button('扫描桌面程序',()=>this.perform({action:'scanDesktop'}));
-    this.desktopSettings=settings;settings.append(this.executable.wrap,this.scanDesktop,this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value})));
+    this.desktopSettings=settings;
+    const desktopActions=this.node('div',undefined,'account-actions');
+    this.saveDesktop=this.button('保存程序路径',()=>this.perform({action:'configure',desktopExecutable:this.executable.input.value}));
+    desktopActions.append(this.scanDesktop,this.saveDesktop);
     this.recover=this.button('恢复原接入',()=>{
       if(this.canRecoverNative()){
-        const prompt=this.value.nativeLiveApi?'确认所有任务已结束，核对共享 CLI 服务中的 API 登录结果？':'确认所有任务已结束，核对已写入的接入并恢复未完成的更改？';
+        const prompt=this.value.nativeLiveApi?'确认所有任务已结束？共享服务仍在运行时，只核对未派发的操作；已派发的操作需先正常退出服务。':'确认所有任务已结束，核对已写入的接入并恢复未完成的更改？';
         if(window.confirm(this.text(prompt)))return this.perform({action:'recover',confirmed:true,tasksConfirmed:true});
         return;
       }
       if(window.confirm(this.text('确认恢复原接入并重启 Codex 桌面应用？')))return this.perform({action:'recover',confirmed:true});
     });
-    settings.append(this.recover);this.management.append(settings);
+    desktopActions.append(this.recover);settings.append(this.executable.wrap,desktopActions);this.management.append(settings);
   }
   resetForm(){this.editId=null;this.importId=null;this.form.reset();if(this.hasApiArchive())this.kind.value='api';this.key.input.value='';this.kind.disabled=this.hasApiArchive();this.url.input.disabled=false;this.key.input.disabled=false;if(this.kind.onchange)this.kind.onchange();else this.clearModels();}
   hasApiArchive(snapshot=this.value){return this.desktop&&typeof snapshot?.apiArchiveRevision==='string'&&snapshot.apiArchiveRevision.length===64;}
@@ -320,9 +329,8 @@ class AccountsPanel {
   }
   canSelectNative(row){
     if(this.value?.nativeLiveApi){
-      const inPlace=row?.nativeLiveTarget===true&&row.kind==='api';
       const drain=row?.nativeDrainTarget===true&&this.value.scope!=='profile';
-      if(row?.nativeSelected||inPlace===drain)return false;
+      if(row?.nativeSelected||!drain)return false;
     }
     return this.hasNativeTicket()&&!this.value.switch&&!!row&&row.id!==this.value.activeId&&
       (this.isEditableArchiveRow(row)||row.nativeAccount===true||
@@ -371,6 +379,21 @@ class AccountsPanel {
     return typeof fields?.globalReset==='boolean'&&fields.globalReset===fields.globalResetSignal&&
       Object.keys(fields).length===2&&Object.keys(payload).length===2;
   }
+  canManageRuntime(payload){
+    const runtime=this.value?.desktopRuntime;
+    if(!this.desktop||this.value?.scope==='profile'||runtime?.supported!==true||runtime.localDesktop!==true||runtime.canManage!==true)return false;
+    if(payload?.action==='cancelDesktopRuntimeInitialization')return Object.keys(payload).length===3&&typeof payload.quitConfirmation==='string'&&
+      payload.quitConfirmation===runtime.initializationConfirmation?.token&&payload.requestId===runtime.initializationConfirmation?.requestId;
+    if(payload?.action==='releaseDesktopRuntime')return runtime.releaseSupported===true&&runtime.configured===true&&runtime.disabled!==true&&
+      payload.confirmed===true&&Object.keys(payload).length===2;
+    return payload?.action==='initializeDesktopRuntime'&&runtime.initializationSupported===true&&
+      payload.confirmed===true&&payload.tasksConfirmed===true&&typeof payload.requestId==='string'&&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(payload.requestId)&&
+      payload.requestId!=='00000000-0000-0000-0000-000000000000'&&(Object.keys(payload).length===4||
+        Object.keys(payload).length===6&&payload.acknowledgeUnavailable===true&&
+        typeof payload.quitConfirmation==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(payload.quitConfirmation)&&
+        payload.quitConfirmation===runtime.initializationConfirmation?.token&&payload.requestId===runtime.initializationConfirmation?.requestId);
+  }
   async perform(payload){
     const archiveMutation=this.hasApiArchive()&&(payload?.action==='addApi'&&(!payload.id||!!this.archiveRow(payload.id))||(payload?.action==='rename'||payload?.action==='delete')&&!!this.archiveRow(payload.id));
     const archiveDetails=this.hasApiArchive()&&payload?.action==='details'&&payload.section==='models'&&!!this.archiveRow(payload.id);
@@ -379,7 +402,7 @@ class AccountsPanel {
     if(selection||payload?.action==='recover'&&this.canRecoverNative()){
       payload={...payload,requestId:this.value.nativeRequestId,expectedRevision:this.value.apiArchiveRevision};
     }else if(archiveMutation||archiveDetails||archiveScan)payload={...payload,expectedRevision:this.value.apiArchiveRevision};
-    else if(this.value?.readOnlySnapshot===true&&!this.canToggleResetReminder(payload)&&(payload?.action!=='details'||!this.supportsDetails(payload.section,payload.id)))return false;
+    else if(this.value?.readOnlySnapshot===true&&!this.canToggleResetReminder(payload)&&!this.canManageRuntime(payload)&&(payload?.action!=='details'||!this.supportsDetails(payload.section,payload.id)))return false;
     if(this.busy)return false;const focused=[...this.modelBoxes.values()].find(box=>box.refresh===document.activeElement);clearTimeout(this.timer);this.generation++;this.loading=false;this.busy=true;this.operationError=false;this.error.textContent='';this.render();const generation=this.generation;
     try{const value=await this.request(payload);if(generation===this.generation){if(!this.desktop&&this.value?.canManageDesktop===false)value.canManageDesktop=false;this.accept(value);return true;}return false;}
     catch(error){if(generation===this.generation){this.operationError=true;this.error.textContent=this.text(String(error.message).replace(/^Error invoking remote method '[^']+': (?:Error: )?/,''));}return false;}
@@ -603,7 +626,6 @@ class AccountsPanel {
       const drain=this.value.nativeLiveApi&&row.nativeDrainTarget===true;
       let caution='切换完成前请保持 Codex 关闭。';
       if(drain)caution='将正常退出空闲的共享 CLI 服务，连接会断开。请等切换完成后再打开 Codex。';
-      else if(this.value.nativeLiveApi)caution='将更新空闲共享 CLI 服务的 API 登录。完成前请勿打开桌面应用或发起任务。';
       if(!window.confirm(this.text(prompt)+'\n'+this.text(caution)+'\n'+row.name))return;
       const request={action:'switch',id:row.id,confirmed:true,tasksConfirmed:true,syncLocalCli:true,sharedDaemonConfirmed:true};
       if(drain)request.drainConfirmed=true;
@@ -627,7 +649,8 @@ class AccountsPanel {
     const labels={globalReset:'重置动态提醒',lowQuota:'额度不足 10% 时提醒',quotaReset:'确认额度恢复后提醒',resetExpiry:'重置卡到期前 24 小时提醒',subscriptionExpiry:'订阅周期截止前 7／3／1 天提醒',desktopUpdate:'Codex Desktop 新版本提醒'};
     for(const [key,label] of Object.entries(labels)){if(value.scope==='profile'&&key==='desktopUpdate')continue;
       const wrap=this.node('label',undefined,'account-reminder'),input=document.createElement('input');input.type='checkbox';input.checked=!!value.reminders?.[key];input.disabled=this.busy||value.readOnlySnapshot===true;
-      input.onchange=()=>this.perform({action:'reminders',preferences:{[key]:input.checked}});wrap.append(input,this.node('span',label));this.reminders.append(wrap);
+      input.onchange=()=>this.perform({action:'reminders',preferences:{[key]:input.checked}});wrap.append(input,this.node('span',label));
+      (key==='desktopUpdate'&&this.desktopUpdateReminder||this.reminders).append(wrap);
     }
     if(value.reminderError)this.reminders.append(this.node('p',value.reminderError,'error'));
     const update=value.desktopUpdate||{state:'idle'},labelsUpdate={idle:'尚未检查',checking:'正在检查官方更新渠道…',available:'官方渠道有新版本',checked:'本次未发现更高的公开版本',unsupported:'需要在电脑端检查',error:'更新检查失败',requesting:'正在打开原生更新器…',needsDesktop:'等待电脑端确认'};
@@ -764,8 +787,7 @@ class AccountsPanel {
     this.switchHint.hidden=external;
     this.switchHint.textContent=this.text(value.scope==='profile'?'此配置的账号与默认 Codex 独立；切换仅作用于此配置。':'此电脑的 Codex Desktop 与 CLI 共用接入；桌面运行时切换会重启桌面应用。');
     if(value.nativeCodexFiles){
-      let hint=value.nativeLiveApi?'共享 CLI 服务运行中，仅可切换地址和模型相同的 API 接入。':'切换完成前请保持 Codex 关闭。';
-      if(value.nativeLiveApi&&value.accounts?.some(row=>row.nativeDrainTarget))hint='部分接入需先正常退出空闲的共享 CLI 服务，切换前会提示确认。';
+      const hint=value.nativeLiveApi?'切换前需确认正常退出空闲的共享 CLI 服务，连接会断开。':'切换完成前请保持 Codex 关闭。';
       this.switchHint.textContent=this.text(value.nativeSwitchBlocker||hint);
     }
     this.toolsTitle.textContent=this.text(value.scope==='profile'?'账号提醒':'提醒与 Codex Desktop 更新');
@@ -780,7 +802,7 @@ class AccountsPanel {
     const runtime=value.desktopRuntime||{};this.desktopRuntime.hidden=runtime.supported!==true||value.scope==='profile';
     const preparation=runtime.preparation||{};
     this.resumeRuntime=runtime.disabled===true&&runtime.liveRestore===true;
-    this.runtimeStatus.textContent=this.text(runtime.error||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
+    this.runtimeStatus.textContent=this.text(runtime.error||runtime.statusText||(runtime.disabled?'桌面 App 接管已解除，不会自动重新准备连接。完全退出并重开 Codex 后生效。':({ready:'原生侧聊连接已准备好',checking:'正在自动检查原生侧聊连接',preparing:'正在自动准备原生侧聊连接',waiting:'等待桌面空闲后自动准备；现有聊天可继续使用',failed:'自动准备未完成，请重新准备连接'}[preparation.state])||(runtime.configured?'已保存原生连接设置；由网关启动 App 时生效。':'网关启动时会自动准备原生侧聊连接。')))+(preparation.reason?' · '+this.text(preparation.reason):'');
     const missingLauncher=preparation.launcherMissing===true&&!runtime.disabled&&!runtime.error;
     if(missingLauncher)this.runtimeStatus.textContent=this.text('本次 Codex 未加载接入组件，请核对桌面任务后初始化连接。')+
       (preparation.reason?' '+this.text(preparation.reason):'');
@@ -796,12 +818,13 @@ class AccountsPanel {
       const loaded=({loaded:'本次 Codex 已加载接入组件。','not-loaded':'接入组件尚未加载；下次启动 Codex 时生效。',starting:'正在加载 Codex 接入组件。',unavailable:'本次 Codex 接入尚未核验，请检查连接状态。'})[runtime.currentLaunch.state];
       if(loaded){this.runtimeRegistration.hidden=false;this.runtimeRegistration.textContent+=' '+this.text(loaded);}
     }
-    const blocked=this.busy||switching||readOnlySnapshot||(!this.desktop&&value.canManageDesktop===false);
+    const blocked=this.busy||switching||(runtime.localDesktop===true?!this.desktop||runtime.canManage!==true:readOnlySnapshot||(!this.desktop&&value.canManageDesktop===false));
     const repair=registrationError||registration?.state==='failed'||runtime.currentLaunch?.state==='not-loaded';
     this.initializeRuntime.textContent=this.text(runtime.disabled?'重新启用原生连接':repair&&preparation.state==='ready'?'修复自动接入':'重新准备连接');
-    this.initializeRuntime.hidden=!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
+    this.initializeRuntime.hidden=runtime.initializationSupported===false||!runtime.disabled&&!runtime.error&&preparation.state==='ready'&&!repair;
     this.initializeRuntime.disabled=blocked||this.initializeRuntime.hidden||(!runtime.disabled&&['preparing','checking','waiting'].includes(preparation.state));
-    this.forceInitializeRuntime.hidden=runtime.disabled===true||preparation.state==='ready'||!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true);
+    this.forceInitializeRuntime.hidden=runtime.initializationSupported===false||(runtime.localDesktop===true?!runtime.initializationConfirmation?.token:runtime.disabled===true||preparation.state==='ready'||!(value.switch?.operation==='desktopRuntime'&&phase==='failed'&&value.switch?.taskStateUnavailable===true||preparation.state==='waiting'&&preparation.taskStateUnavailable===true));
+    this.forceInitializeRuntime.textContent=this.text(runtime.localDesktop===true?'确认正常退出并初始化':'强制继续初始化');
     this.forceInitializeRuntime.disabled=blocked||this.forceInitializeRuntime.hidden;
     this.releaseRuntime.hidden=runtime.releaseSupported!==true||runtime.disabled===true||runtime.configured!==true;
     this.releaseRuntime.disabled=blocked;
@@ -878,7 +901,9 @@ class AccountsPanel {
       for(const option of this.kind.options||[])if(option.value==='chatgpt')option.disabled=readOnlySnapshot&&apiArchiveEditable;
       if(readOnlySnapshot&&apiArchiveEditable&&this.kind.value!=='api'){this.kind.value='api';this.kind.onchange?.();}
       const scanDisabled=this.busy||switching||(readOnlySnapshot&&!this.hasArchiveScan());
-      this.scanDesktop.disabled=this.busy||switching||readOnlySnapshot;this.renameSave.disabled=this.busy||switching||renameReadOnly;this.scanButton.disabled=scanDisabled;this.modelsButton.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading;this.submit.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading;
+      if(this.desktopProgram)this.desktopProgram.update();
+      else this.scanDesktop.disabled=this.saveDesktop.disabled=this.executable.input.disabled=this.busy||switching||readOnlySnapshot;
+      this.renameSave.disabled=this.busy||switching||renameReadOnly;this.scanButton.disabled=scanDisabled;this.modelsButton.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading;this.submit.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading;
       this.scanSource.input.disabled=scanDisabled;this.scanChoice.disabled=scanDisabled;this.renameName.input.disabled=renameReadOnly;
       this.name.input.disabled=formReadOnly;this.kind.disabled=formReadOnly||(readOnlySnapshot&&apiArchiveEditable)||!!this.importId||this.editId!==null;this.url.input.disabled=formReadOnly||!!this.importId;this.key.input.disabled=formReadOnly||!!this.importId;this.model.input.disabled=formReadOnly;
       const candidates=this.scanCandidates();this.scanChoice.replaceChildren();this.scanChoice.hidden=candidates.length<2;
@@ -895,12 +920,10 @@ class AccountsPanel {
           const button=this.button(row.imported?'已导入':row.kind==='api'?'选择并导入':'导入账号',()=>this.importCandidate(row));button.disabled=scanDisabled||row.imported||!row.canImport||(readOnlySnapshot&&row.kind!=='api');
           card.append(button);this.scanRows.append(card);}
       }
-      if(document.activeElement!==this.executable.input&&!this.executable.input.value)this.executable.input.value=value.desktopExecutable||'';
+      if(!this.desktopProgram&&document.activeElement!==this.executable.input&&!this.executable.input.value)this.executable.input.value=value.desktopExecutable||'';
       const nativeRecovery=this.canRecoverNative();
       this.recover.disabled=this.busy||external||(readOnlySnapshot&&!nativeRecovery)||phase!=='interrupted';
       this.recover.textContent=this.text(nativeRecovery?'核对上次切换':'恢复原接入');
-      if(nativeRecovery)this.blocked.append(this.recover);
-      else if(this.recover.parentNode!==this.desktopSettings)this.desktopSettings.append(this.recover);
       this.submit.disabled=this.busy||switching||formReadOnly||!!this.apiEditor?.draftLoading||['starting','waiting'].includes(value.enrollment?.phase);
       this.loginBox.replaceChildren();const login=value.enrollment;
       if(login){

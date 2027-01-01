@@ -3,7 +3,7 @@ import {mkdir,readFile,writeFile,rename,lstat,realpath} from 'node:fs/promises';
 import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {apply as attach,inject as services,runtimeVersion,bridgeRevision} from './host.mjs';
+import {apply as attach,inject as services,bridgeRevision} from './host.mjs';
 const packageDirectory=dirname(fileURLToPath(import.meta.url));
 const manifest=JSON.parse(await readFile(join(packageDirectory,'package.json'),'utf8'));
 const plugin={name:manifest.name,version:manifest.version,...manifest.dshBridge};
@@ -24,7 +24,8 @@ export async function apply(ctx){
     throw Error('Bridge 插件清单与运行时不匹配，请重新加载完整插件包');
   const profile=ctx.profileContext;
   if(!profile?.name||!profile?.dir||!profile?.home)throw Error('此 Harness 核心缺少 profileContext，无法绑定');
-  if(profile.runtimeVersion!==runtimeVersion||manifest.engines.dsh!==runtimeVersion)throw Error('请使用 DeepSeek Harness '+runtimeVersion);
+  if(typeof ctx.sessionController?.list!=='function'||typeof ctx.modelController?.catalog!=='function')
+    throw Error('此 Harness 档案缺少当前会话或模型接口');
   const profileDirectory=await realpath(profile.dir),home=await realpath(profile.home);
   const directory=join(profileDirectory,'codex-mobile-bridge');
   try{await mkdir(directory,{mode:0o700});}catch(error){if(error.code!=='EEXIST')throw error;}

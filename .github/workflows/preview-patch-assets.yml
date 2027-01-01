@@ -145,7 +145,7 @@ jobs:
           fi
           node - <<'JS'
           const fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process'),assert=require('node:assert/strict'),{createHash}=require('node:crypto');
-          const plan=require(process.cwd()+'/.tmp/preview4-release/plan.json'),{verifyRelease,releaseAssetNames}=require('./scripts/release-assets.cjs');
+          const plan=require(process.cwd()+'/.tmp/preview4-release/plan.json'),{verifyRelease,releaseAssetNames}=require('./scripts/preview-release-assets.cjs');
           const repo=process.env.GITHUB_REPOSITORY,root='.tmp/preview4-release',stage=path.join(root,'assets');
           const gh=args=>cp.execFileSync('gh',args,{encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:8*1024*1024});
           const api=route=>JSON.parse(gh(['api','repos/'+repo+route]));

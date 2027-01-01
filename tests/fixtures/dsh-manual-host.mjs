@@ -8,8 +8,8 @@ const home = join(await realpath(process.cwd()), 'home');
 const dir = join(home, 'profiles', 'selected');
 await mkdir(dir, { recursive: true });
 let cleanup;
-const sessions = {};
 const workspaceRegistry = { archivedSessionIds: ['archived'] };
+const archiveEvents = {};
 const created = new Map();
 const modelController = {
   async catalog() {
@@ -24,6 +24,9 @@ const modelController = {
 // implements the authenticated /mobile endpoint and native cursor format.
 const fixture = process.argv[2] === 'history'
   ? JSON.parse(await readFile('dsh-history.json', 'utf8')) : null;
+const sessions = {
+  list: async () => ({ items: fixture?.items ?? [] }),
+};
 const agents = new Map();
 const permissionPresets = {
   catalog: () => ({options:[
@@ -74,7 +77,6 @@ const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQ
 if (fixture) {
   const { records, items } = fixture;
   Object.assign(sessions, {
-    list: async () => ({ items }),
     projections: async ({sessionId}) => ({ kind:'sequenced', asOfSeq: created.has(sessionId) ? 0 : records.length - 1 }),
     async events({ address, throughSeq, beforeSeq, maxMessages }) {
       if (created.has(address.sessionId)) return {cursor:0,records:[],hasMore:false};
@@ -106,12 +108,45 @@ if (fixture) {
     const record = action => appendFile('operations.jsonl', JSON.stringify(action) + '\n');
     const cwd = await realpath(row.cwd);
     const workspace = {id:'native-workspace',title:'Fixture workspace',defaultEnvironmentId:'main',
-      sessionIds:[],attachSession(){},detachSession(){}};
+      sessionIds:[],
+      async attachSession(id){
+        if (id!==sessionId||this.sessionIds.includes(id)) throw Error('unexpected attachment');
+        await record({attach:id});
+        this.sessionIds.push(id);
+        if (values.title==='Lost membership receipt') throw Error('lost after native change');
+      },
+      async detachSession(id){
+        if (id!==sessionId||!this.sessionIds.includes(id)) throw Error('unexpected removal');
+        await record({detach:id});
+        this.sessionIds=this.sessionIds.filter(item=>item!==id);
+      }};
     Object.assign(workspaceRegistry, {
       get: id => id === workspace.id ? workspace : undefined,
       list: () => [workspace],
       environments: {mainDirectory: id => id === 'main' ? cwd : undefined},
+      async archiveSession(id, options) {
+        if (id !== sessionId || agents.has(id) || row.running || Object.keys(options).length) throw Error('unsafe archive');
+        await record({archive:id});
+        this.archivedSessionIds.push(id);
+        if (values.title === 'Lost archive receipt') throw Error('lost after native write');
+      },
+      async unarchiveSession(id) {
+        if (id !== sessionId || agents.has(id) || !this.archivedSessionIds.includes(id)) throw Error('unsafe restore');
+        await record({restore:id});
+        this.archivedSessionIds = this.archivedSessionIds.filter(item => item !== id);
+      },
     });
+    archiveEvents.parallel = async (name, body) => {
+      if (name !== 'workspace/session-stop' || body.sessionIds?.length !== 1 ||
+          body.sessionIds[0] !== sessionId || !agents.has(sessionId)) throw Error('wrong archive target');
+      await record({stopBeforeArchive:sessionId});
+      if (row.running) await sessions.cancel({sessionId});
+      agents.delete(sessionId);
+    };
+    archiveEvents.waterfall = async (name, body, next) => {
+      if (name !== 'workspace/session-activity' || body.sessionId !== sessionId) throw Error('wrong activity target');
+      return next();
+    };
     sessions.create = async request => {
       if (request.workspaceId !== workspace.id || Object.keys(request).length !== 1) throw Error('unexpected creation target');
       const id = 'minted-' + created.size;
@@ -127,6 +162,21 @@ if (fixture) {
       if (title === 'Lost confirmation') throw Error('reply lost after creation');
       created.get(sessionId).projections.values.title = title;
       return {title};
+    };
+    sessions.fork = async ({sessionId:source,atSeq,allowMigration}) => {
+      const end = records.find(record=>record.event.seq===atSeq)?.event;
+      if (source!==sessionId || allowMigration!==false || !agents.has(source) || row.running ||
+          end?.type!=='turn/end' || end.data.reason.kind!=='completed') throw Error('wrong fork point');
+      const id = 'branch-'+created.size;
+      const child = {sessionId:id,cwd,running:false,updatedAt:row.updatedAt+1,
+        projections:{values:{title:'Harness branch',modelSelection:structuredClone(values.modelSelection),
+          permissions:structuredClone(values.permissions)}}};
+      if (workspace.sessionIds.includes(source)) workspace.sessionIds.push(id);
+      created.set(id,child);
+      items.push(child);
+      await record({fork:source,atSeq});
+      if (values.title==='Lost fork receipt') throw Error('lost after stored child');
+      return {sessionId:id};
     };
     const checkAgent = agent => {
       if (agent !== agents.get(sessionId) || agent?.id !== sessionId) throw Error('wrong live agent');
@@ -245,7 +295,15 @@ if (fixture) {
     };
     const push = (type, data) => {
       const time = ++row.updatedAt;
+      if (type === 'turn/start') agents.get(sessionId).status = 'running';
+      if (type === 'turn/end') agents.get(sessionId).status = 'idle';
       records.push({ event: { type, seq: records.length, time, data: { turn: 90, ...data } } });
+      events.get('session/event')({id:sessionId}, records.at(-1).event);
+    };
+    agents.turnBoundaryOf = session => {
+      if (session !== agents.get(sessionId)?.session) throw Error('wrong turn owner');
+      const last = records.findLast(({event}) => event.type === 'turn/start' || event.type === 'turn/end');
+      return {openTurnStartSeq:last?.event.type === 'turn/start' ? last.event.seq : null};
     };
     sessions.resolveAgent = async id => {
       if (id !== sessionId || agents.has(id)) throw Error('wrong resume');
@@ -265,6 +323,11 @@ if (fixture) {
       row.running = true;
       push('turn/start', {});
       push('user/message', { content: text });
+      if (text === 'archive while running') {
+        // Push the live turn's start outside the four-message control page.
+        for (let i = 0; i < 6; i++) push('assistant/message', {message:{content:'progress ' + i}});
+        return {accepted:true};
+      }
       if (text === 'complete immediately') {
         row.running = false;
         push('assistant/message', {message:{content:'private reply'}});
@@ -283,11 +346,13 @@ if (fixture) {
       await record('stop');
       row.running = false;
       push('turn/end', { reason: { kind: 'cancelled' } });
+      return {accepted:true};
     };
   }
 }
 await apply({
-  profileContext: { home, dir, name: 'selected', runtimeVersion:'0.4.0-rc.1' },
+  ...archiveEvents,
+  profileContext: { home, dir, name: 'selected', runtimeVersion:'0.4.0-rc.2' },
   sessionController: sessions,
   modelController,
   sessionSkillCatalog: fixture?.control ? sessionSkillCatalog : undefined,
@@ -311,6 +376,11 @@ await apply({
   effect(dispose) { cleanup = dispose(); },
 });
 await writeFile('ready', 'ready');
+// Signal a native event with no list, projection or timestamp change. This
+// distinguishes an actual event subscription from periodic history reads.
+if (fixture) process.stdin.on('data', () => {
+  events.get('session/event')({id:fixture.items[0].sessionId}, {type:'tool/result', data:{output:'private'}});
+});
 process.stdin.resume();
 await new Promise(resolve => process.stdin.once('end', resolve));
 await cleanup();

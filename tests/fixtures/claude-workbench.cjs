@@ -150,6 +150,8 @@ async function exercisePage(page, origin, password, other, state, session, title
   await resume.waitFor();
   assert.equal(state.calls, 1, 'history lookup must stay passive');
   const history = base + 'detail?sessionId=' + encodeURIComponent(session);
+  const policy = base + 'notifications?sessionId=' + encodeURIComponent(session);
+  await other(policy, {requests:'off', completion:'off'});
   const before = await other(history);
   assert.equal(before.session.contextUsage.measurement, 'lastPrompt');
   assert.equal(before.session.contextUsage.usedTokens, 12);
@@ -263,11 +265,57 @@ async function exercisePage(page, origin, password, other, state, session, title
   assert.equal(sent.expectedState, expectedState, 'only the owning login can send at this revision');
   const question = page.locator('.ds-requests .approval-question:visible');
   await question.locator('select').selectOption({value:'Blue'});
-  const waiting = await (await page.request.get(new URL('/api/' + history, origin).href)).json();
-  assert.equal(waiting.capabilities.compact, false);
-  assert.equal(waiting.session.contextUsage.compacted, true);
+  // The live question can arrive before the CLI flushes the assistant usage to its transcript.
+  let usage;
+  for (let count = 0; count < 50; count++) {
+    const response = await page.request.get(new URL('/api/' + history, origin).href);
+    assert.equal(response.status(), 200);
+    const waiting = await response.json();
+    assert.equal(waiting.capabilities.compact, false);
+    usage = waiting.session.contextUsage;
+    if (usage != null) break;
+    await delay(100);
+  }
+  assert.ok(usage, 'missing native prompt usage after compaction');
+  assert.equal(usage.measurement, 'lastPrompt');
+  assert.equal(usage.compacted, true);
+  assert.equal(usage.usedTokens, 12);
+  const requests = async () => (await other('mobile/events')).events
+    .filter(event => event.host === 'desktop:claude' && event.threadId === session && event.kind === 'request');
+  assert.deepEqual(await requests(), [], 'a disabled chat must not publish its pending input');
+  assert.equal(state.notices.length, 0);
+  await other(policy, {requests:'on', completion:'off'});
+  let notice;
+  for (let count = 0; count < 100; count++) {
+    [notice] = await requests();
+    if (notice && state.notices.length) break;
+    await delay(100);
+  }
+  assert.ok(notice, 'the joined native request did not reach the mobile inbox');
+  assert.match(notice.id, /^[0-9a-f]{64}$/);
+  assert.equal(notice.source, undefined, 'internal source proofs must stay out of the mobile projection');
+  assert.equal(notice.sourceEvent, undefined);
+  const records = Object.values(JSON.parse(fs.readFileSync(state.ledger, 'utf8')))
+    .filter(record => record.host === 'desktop:claude' && record.thread === session && record.kind === 'request');
+  assert.equal(records.length, 1);
+  assert.match(records[0].source, /^[0-9a-f]{64}$/);
+  assert.equal(state.notices.length, 1, 'expected one native approval notification');
+  assert.ok(state.notices[0].includes('Claude 需要你的确认'));
+  for (const secret of ['Pick one','Blue','AskUserQuestion','toolu_pick','fixture-notification-token']) {
+    assert.ok(!JSON.stringify(notice).includes(secret));
+    assert.ok(!state.notices[0].includes(secret));
+    assert.ok(!fs.readFileSync(state.ledger,'utf8').includes(secret));
+  }
+  await delay(2200);
+  assert.equal((await requests()).filter(event => event.id === notice.id).length, 1);
+  assert.equal(state.notices.length, 1, 'repeated native observations must not deliver twice');
+  await other(policy, {requests:'off', completion:'off'});
+  assert.deepEqual(await requests(), []);
+  await other(policy, {requests:'on', completion:'off'});
   await operation(page, 'respond', () => page.locator('.ds-requests button[type=submit]:visible').click());
   await page.locator('.ds-messages:visible').getByText('Local reply 3',{exact:true}).first().waitFor();
+  assert.deepEqual(await requests(), [], 'a resolved native request cannot remain visible');
+  assert.equal(state.notices.length, 1);
   await send('Wait for interruption');
   for (let count = 0; count < 200 && state.calls < 4; count++) await delay(50);
   assert.equal(state.calls,4);
@@ -298,6 +346,7 @@ async function exercisePage(page, origin, password, other, state, session, title
   assert.equal(current.session.permissionMode, 'plan');
   assert.ok(current.capabilities.send);
   assert.equal(state.calls,4,'a new login must not replay a message');
+  assert.deepEqual(await requests(), [], 'another login must not inherit the old source');
   assert.deepEqual(errors, []);
 }
 
@@ -480,6 +529,14 @@ exports.suggestions = (folder, home) => {
 exports.start = async (folder, home, state = {}) => {
   const profile = path.join(home, 'claude');
   const server = http.createServer((request, response) => {
+    if (request.url === '/fixture-notice/') {
+      assert.equal(request.headers.authorization, 'Bearer fixture-notification-token');
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', value => { body += value; });
+      request.on('end', () => { state.notices.push(body); response.writeHead(200); response.end(); });
+      return;
+    }
     messages(request, response, state).catch(error => { state.error ||= error; response.destroy(); });
   });
   server.listen(0, '127.0.0.1');
@@ -496,6 +553,10 @@ exports.start = async (folder, home, state = {}) => {
     async exercise(origin, password, localManagement, engines) {
       installSkills(home);
       const other = await localManagement(origin);
+      state.ledger = path.join(folder, 'bridge-cli-preview', 'notification-delivery.json');
+      await other('notifications/defaults', {requests:false, completion:false});
+      await other('notifications/channels/ntfy', {enabled:true,
+        server:'http://127.0.0.1:' + server.address().port + '/fixture-notice', topic:'fixture-notice', token:'fixture-notification-token'});
       for (const engine of engines) {
         const browser = await engine.launch();
         try {
@@ -506,12 +567,13 @@ exports.start = async (folder, home, state = {}) => {
             state.summaries = 0;
             state.compacting = false;
             state.interrupted = false;
+            state.notices = [];
             await promisify(execFile)('claude', ['-p',title,'--session-id',id,'--model',model,'--permission-mode','plan'],
               {env,cwd:project,timeout:30000});
             const page = await browser.newPage({viewport:{width,height:840}});
             await exercisePage(page, origin, password, other, state, 'claude:local:' + id, title);
             await page.close();
-            console.log(title + ': passive read, resume, native rename, usage, compact boundary, model and effort, login isolation, send, answer, replay, stop and login handoff passed');
+            console.log(title + ': passive read, resume, native rename, usage, compact boundary, model and effort, login isolation, send, native request inbox and ntfy delivery, deduplication, answer, replay, stop and login handoff passed');
             const creation = await browser.newPage({viewport:{width,height:840}});
             await exerciseCreation(creation, origin, password, other, state, project);
             await creation.close();

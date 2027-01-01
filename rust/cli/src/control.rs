@@ -21,6 +21,7 @@ use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
 pub(crate) mod access;
+pub(crate) mod cloud;
 
 pub const WORKER: &str = "_CMB_CLI_WORKER";
 const LOCK_FILE: &str = "cli-service.lock";
@@ -62,7 +63,7 @@ fn lock_file(directory: &Directory) -> Result<File> {
     private_lock(&directory.root().join(LOCK_FILE))
 }
 
-fn private_lock(path: &Path) -> Result<File> {
+pub(crate) fn private_lock(path: &Path) -> Result<File> {
     if let Ok(metadata) = fs::symlink_metadata(path) {
         ensure!(metadata.file_type().is_file(), "拒绝非普通服务锁文件");
     }
@@ -323,6 +324,7 @@ pub async fn run(directory: Directory) -> Result<()> {
     let mut gateway =
         RunningGateway::start_with_remote_library_factory(&directory, remote_library_factory)
             .await?;
+    let mut accounts = cloud::Accounts::open(&directory, &gateway).ok();
     let status: Status = serde_json::from_value(gateway.status())?;
     let process = process_identity(status.pid)?;
     let record = ServiceRecord { status, process };
@@ -336,11 +338,14 @@ pub async fn run(directory: Directory) -> Result<()> {
             result = gateway.wait() => return result,
             _ = terminate.recv() => break,
             Some(()) = access_requested.recv() => {
-                if access::process(&guard.directory, &gateway).await.is_err() {
+                if access::process(&guard.directory, &gateway, accounts.as_mut()).await.is_err() {
                     eprintln!("控制台请求未完成，请刷新状态");
                 }
             }
         }
+    }
+    if let Some(accounts) = accounts {
+        accounts.close().await;
     }
     gateway.stop().await
 }

@@ -6,6 +6,16 @@ pub mod antigravity;
 #[cfg(windows)]
 mod claude_quit;
 mod client_install;
+#[cfg(windows)]
+mod codex_hosted_files;
+#[cfg(windows)]
+mod codex_hosted_pipe;
+#[cfg(windows)]
+mod codex_launch_environment;
+#[cfg(any(windows, test))]
+mod codex_normal_quit;
+#[cfg(windows)]
+mod codex_private;
 mod codex_quit;
 mod codex_runtime;
 mod harness;
@@ -30,9 +40,16 @@ pub use client_install::{
 #[cfg(windows)]
 pub use client_install::{
     DefaultApplication, WindowsClientInstallRoots, identify_default_application,
-    registered_codex_runtime, scan_windows_client_install_snapshot,
+    local_application_path, registered_codex_runtime, scan_windows_client_install_snapshot,
 };
-pub use codex_quit::{CodexQuitOutcome, request_codex_normal_quit, wait_for_exact_process_exit};
+#[cfg(windows)]
+pub use codex_normal_quit::{
+    CODEX_DESKTOP_QUIT_PENDING, CodexDesktopLifecycle, check_codex_desktop_quit,
+};
+pub use codex_quit::{
+    CodexQuitOutcome, request_codex_normal_quit, request_codex_normal_quit_checked,
+    wait_for_exact_process_exit,
+};
 #[cfg(target_os = "linux")]
 pub use codex_runtime::inspect_linux_codex_socket_owner;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -46,6 +63,20 @@ pub use harness::detect_harness_executable;
 pub use harness::linux::{HarnessProgram, HarnessWebProcess};
 #[cfg(windows)]
 mod windows_local;
+#[cfg(windows)]
+pub use codex_hosted_files::{HostedFiles, HostedRecord, pin_hosted_image};
+#[cfg(windows)]
+pub use codex_hosted_pipe::{
+    HostedProcess, HostedProcessChain, create_hosted_pipe, current_hosted_process,
+    hosted_pipe_name, inspect_hosted_client, inspect_hosted_process, open_hosted_pipe,
+    verify_hosted_client,
+};
+#[cfg(windows)]
+pub use codex_launch_environment::{CodexLaunchEnvironment, CodexLaunchValue};
+#[cfg(windows)]
+mod codex_application;
+#[cfg(windows)]
+pub use codex_application::{CodexDesktopApplication, CodexDesktopQuitTarget};
 #[cfg(windows)]
 pub use harness::web::{HarnessProgram, HarnessWebProcess};
 #[cfg(windows)]

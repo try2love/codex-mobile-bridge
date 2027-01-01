@@ -34,21 +34,7 @@ fn overrides() {
 fn original_jobs() {
     let source = "a".repeat(40);
     let run = json!({"id":123,"path":DESKTOP,"status":"completed","head_sha":source,"conclusion":"cancelled"});
-    let changed = [
-        "tests/test_bridge.py",
-        "tests/test_desktop_idle.py",
-        "tests/test_hosted_desktop.py",
-        "tests/test_antigravity_reading.py",
-        "tests/test_retained_index_history.py",
-        "tests/test_history_control_separation.py",
-        "tests/test_progressive_loading.py",
-        "tests/test_cloud_accounts.py",
-        "tests/test_desktop_reuse.py",
-        "scripts/prepare-upgrade-acceptance.py",
-        "scripts/smoke-windows.cjs",
-        "tests/desktop.test.cjs",
-    ]
-    .map(str::to_string);
+    let changed = ["scripts/smoke-windows.cjs", "tests/desktop.test.cjs"].map(str::to_string);
     for (i, (name, label, _)) in PLATFORMS.iter().enumerate() {
         let asset = json!({"name":name,"expired":false,"size_in_bytes":1,"workflow_run":{"id":123,"head_sha":source},"digest":format!("sha256:{}","a".repeat(64))});
         let job = json!({"id":1,"name":label,"head_sha":source,"status":"completed","conclusion":"success"});
@@ -62,7 +48,7 @@ fn original_jobs() {
             &run,
             &jobs,
             &assets,
-            &["bridge/app/service.py".into()]
+            &["rust/cli/src/main.rs".into()]
         ));
         if i == 1 {
             let mut old = job.clone();
@@ -110,19 +96,13 @@ fn original_jobs() {
     }
 }
 #[test]
-fn workflow() {
-    let workflow = include_str!("../../../../../.github/workflows/desktop.yml");
-    for value in [
-        "options: [all, intel, mac-windows-reuse, windows-reuse, mac-arm-reuse, linux-reuse, local-mac-reuse]",
-        "default: all",
-        "Verify exact selected rebuild source",
-        "inputs.reuse_mac_arm_source_ref",
-        "name: reuse-provenance-${{ matrix.artifact }}",
-        "REUSE_WINDOWS_RUN_ID: ${{ inputs.reuse_windows_run_id }}",
-        "REUSE_WINDOWS_SOURCE_REF: ${{ inputs.reuse_windows_source_ref }}",
-    ] {
-        assert!(workflow.contains(value), "{value}");
-    }
+fn historical_reuse_is_isolated_from_current_builds() {
+    let current = include_str!("../../../../../.github/workflows/desktop.yml");
+    assert!(current.contains("needs: [rust-windows, rust-linux, rust-macos]"));
+    assert!(current.contains("node scripts/assemble-rust-release.cjs"));
+    assert!(!current.contains("reuse-desktop-artifacts"));
+    let preview = include_str!("../../../../../.github/workflows/preview4-desktop-assembly.yml");
+    assert!(preview.contains("--bin reuse-desktop-artifacts"));
     assert!(include_str!("../reuse-desktop-artifacts.rs").contains("jobs?filter=all"));
 }
 #[test]

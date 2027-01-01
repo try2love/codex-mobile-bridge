@@ -3,6 +3,85 @@ use super::*;
 const BASE: &str = "/api/desktop-sessions/claude";
 
 #[tokio::test]
+async fn claude_notifications_cannot_create_a_runtime_or_use_an_unjoined_source() {
+    let mut fixture = api_fixture(None);
+    let gateway = Arc::get_mut(&mut fixture.service).unwrap();
+    gateway.claude_controls.enable_for_test();
+    gateway.local_management = true;
+    bridge_providers::notifications::save_settings(
+        &fixture.service.profile_root,
+        &json!({"mobileEnabled":true,"enabled":true,"server":"http://127.0.0.1:9","topic":"fixture"}),
+    ).unwrap();
+    let native = Uuid::new_v4();
+    let id = fixture.service.claude.session_id(native).unwrap();
+    assert_eq!(fixture.service.claude.session_uuid(&id), Some(native));
+    assert!(fixture.service.claude.session_id(Uuid::nil()).is_none());
+    assert!(
+        claude_control::notices::sources(&fixture.service)
+            .await
+            .is_empty()
+    );
+    crate::notifications::on_claude_requests(&fixture.service, native, Uuid::new_v4()).await;
+    assert!(
+        !fixture
+            .service
+            .profile_root
+            .join("notification-delivery.json")
+            .exists()
+    );
+    assert_eq!(
+        fixture.service.mobile_events.checkpoint().unwrap()["cursor"],
+        0
+    );
+    assert!(
+        !claude_control::notices::active(&fixture.service, &id, &"a".repeat(64), &"b".repeat(64))
+            .await
+    );
+    assert!(
+        !claude_control::notices::active(&fixture.service, "claude:other:invalid", "", "").await
+    );
+    assert!(!fixture.service.claude.profile_dir().exists());
+}
+
+#[tokio::test]
+async fn claude_request_delivery_cancels_a_source_without_its_live_login_and_request() {
+    use bridge_providers::notifications::{channels, read_json, save_settings, write_json};
+    let fixture = api_fixture(None);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = save_settings(
+        &fixture.service.profile_root,
+        &json!({"enabled":true,"server":format!("http://{}", listener.local_addr().unwrap()),"topic":"fixture"}),
+    ).unwrap();
+    let target = channels(&config).unwrap().remove("ntfy").unwrap();
+    let session = fixture.service.claude.session_id(Uuid::new_v4()).unwrap();
+    let ledger = fixture
+        .service
+        .profile_root
+        .join("notification-delivery.json");
+    // A saved transcript or a persisted notice does not create an executor.
+    let native = fixture.service.claude.session_uuid(&session).unwrap();
+    let project = fixture.service.claude.profile_dir().join("projects/test");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{native}.jsonl")), b"{}\n").unwrap();
+    write_json(
+        &ledger,
+        &json!({"stale":{"delivered":false,"attempts":0,"next":0,
+        "host":"desktop:claude","thread":session,"kind":"request",
+        "event":"b".repeat(64),"source":"a".repeat(64),"channel":"ntfy","target":target}}),
+    )
+    .unwrap();
+    assert!(!crate::notifications::deliver_one(&fixture.service).await);
+    let saved = read_json(&ledger, json!({})).unwrap();
+    assert_eq!(saved["stale"]["cancelled"], true);
+    assert!(!crate::notifications::deliver_one(&fixture.service).await);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn claude_control_is_opt_in_local_authenticated_and_csrf_protected() {
     let mut fixture = api_fixture(None);
     let session = format!("claude:fixture:{}", Uuid::new_v4());

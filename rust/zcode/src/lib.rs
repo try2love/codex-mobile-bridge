@@ -24,8 +24,8 @@ pub use history::{
 pub use http::{HttpError, OfficialHttp, OfficialJwt, TerminalTicket};
 pub use link::{LinkError, RemoteLink, parse_link};
 pub use login::{
-    AuthorizationReceipt, AuthorizationRequest, LocalStorageReceipt, LoginChallenge, LoginError,
-    LoginFlowGuard,
+    AuthorizationReceipt, AuthorizationRequest, BrowserSession, LocalStorageReceipt,
+    LoginChallenge, LoginError, LoginFlowGuard,
 };
 pub use owner::{
     PairStatus, RelayAttempt, RelayEpoch, RelayHandshakeEvidence, RelayOwnerError, RelayOwnerGuard,

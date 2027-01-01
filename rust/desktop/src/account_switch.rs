@@ -291,7 +291,8 @@ mod tests {
                 )
                 .unwrap(),
                 peer_pid: 4242,
-            },
+            }
+            .into(),
         }
     }
 
@@ -393,7 +394,14 @@ mod tests {
 
         let mut changed = evidence();
         changed.owner_after.as_mut().unwrap().daemon.pid += 1;
-        changed.owner_after.as_mut().unwrap().socket.peer_pid += 1;
+        changed
+            .owner_after
+            .as_mut()
+            .unwrap()
+            .socket
+            .native_mut()
+            .unwrap()
+            .peer_pid += 1;
         assert_eq!(evaluate(&changed), Err(Rejection::OwnerChanged));
 
         let mut invalid = evidence();

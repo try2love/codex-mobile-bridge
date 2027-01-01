@@ -210,7 +210,8 @@ impl LiveCodexThread {
         if current.mode == Some(CollaborationMode::Default) {
             return Ok(());
         }
-        self.client
+        let reply = self
+            .client
             .request(
                 self.owner.proxy_generation,
                 "thread/settings/update",
@@ -219,6 +220,7 @@ impl LiveCodexThread {
                 None,
             )
             .await?;
+        crate::app_server::verify_empty_reply(&reply)?;
         tokio::time::timeout(
             SETTINGS_CONFIRMATION_TIMEOUT,
             updates.wait_for(|state| {

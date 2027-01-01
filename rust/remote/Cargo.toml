@@ -19,6 +19,8 @@ rusqlite.workspace = true
 libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+bridge-platform.workspace = true
+bridge-providers.workspace = true
 bridge-claude.workspace = true
 bridge-model-catalog.workspace = true
 base64.workspace = true

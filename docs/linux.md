@@ -1,6 +1,6 @@
 # Linux Desktop Support (Experimental)
 
-This guide describes the existing Python/Electron Linux release path. The separate Rust/Tauri and Ratatui preview is documented in [linux-rust.md](linux-rust.md); neither preview replaces this release path yet. The legacy job is invoked by `npm run build:linux:legacy`; the local default `npm run build:linux` now targets Rust/Tauri.
+The current [Linux build and runtime guide](linux-rust.md) covers Rust/Tauri and the standalone CLI. The platform notes below describe earlier releases.
 
 v1.3.0 adds experimental Linux integration and native x64/ARM64 packages.
 Native CI validates package installation, GUI startup and isolated gateway behavior.
@@ -57,55 +57,14 @@ Account/profile management and saved history do not imply a CLI session connecti
 
 Claude Desktop Console auto-connection remains available on macOS and Windows only; Claude Code CLI is a separate Linux integration. See the [CLI guide](codex-cli.md) for usage and [verification](../VERIFICATION.md) for development records.
 
-## Build on the Target Architecture
-
-Use Ubuntu 22.04 or a compatible build environment, Node.js 24, Python 3.9+
-(CI uses 3.13), npm, and the project's pinned desktop requirements. Build the
-Python runtime and Electron app on the same OS and architecture. An ARM64
-Electron shell cannot run an x64 Python runtime.
+## Build on the target architecture
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -r requirements-desktop.txt
-npm ci
-python scripts/build-desktop.py
+bash scripts/cargo-linux.sh package-linux cli
+bash scripts/cargo-linux.sh package-linux desktop
 ```
 
-On an x64 host:
-
-```sh
-npm run build:linux -- --x64
-```
-
-On an ARM64 host:
-
-```sh
-npm run build:linux -- --arm64
-```
-
-The build hook rejects missing or mismatched gateway metadata. Outputs go to
-`dist/desktop/Codex-Mobile-Bridge-<version>-Linux-<arch>.deb` and `.AppImage`.
-For x64, electron-builder uses `amd64` in .deb filenames and `x86_64` in
-AppImage filenames. Both ARM64 package formats use `arm64`.
-The existing release workflow collects both architectures and includes these
-files in `SHA256SUMS.txt`. Linux is deliberately excluded from the macOS/Windows
-signed in-app update manifest until a Linux update/recovery strategy is tested.
-
-The source launcher `./start-linux.sh` uses the [Rust packages](linux-rust.md). To test the legacy Electron build with a separate data directory on x64, run the unpacked executable directly.
-
-```sh
-CMB_DATA_DIR="$PWD/.local/linux-preview" ./dist/desktop/linux-unpacked/codex-mobile-bridge
-```
-
-On ARM64, use `linux-arm64-unpacked`. The example isolates preferences and login credentials in `.local/linux-preview`.
-The directory persists across restarts. Set `CMB_DATA_DIR` to choose another
-location. Start/stop the HTTP gateway using the desktop controls. Its default
-port is 8787; change it in Network settings if another gateway uses that port.
-The original Codex/ChatGPT data remains at its existing location.
-
-The terminal tests use zsh when installed and otherwise exercise Bash with an
-isolated startup file. A minimal Ubuntu desktop does not need zsh for testing.
+Build on a native Linux filesystem and use the matching architecture. See [Linux packaging](linux-rust.md) for the build cache, package location, remote helper and smoke tests.
 
 ## Install and Launch
 
@@ -136,29 +95,9 @@ In-app updates are disabled for Linux. Stop the gateway and exit the controller
 before installing a newer .deb or replacing the AppImage. Keep the user data
 directory. Do not use the macOS/Windows directory-swap updater for Linux.
 
-## Source Mode and Desktop IPC
+## Current source launchers
 
-Source mode needs Python 3.9+ but not npm or Electron:
-
-```sh
-python3 run.py --lan --codex-bin /usr/lib/chatgpt/resources/codex
-```
-
-Run this in the logged-in desktop session. A headless SSH session may lack the
-display/session bus needed by `xdg-open`. The former direct Unix socket path
-`${CODEX_HOME:-$HOME/.codex}/ipc/ipc.sock` is no longer a supported local
-Desktop connection. The current local integration requires a verified hosted
-endpoint and has no `--ipc-path` override. Verify the hosted setup instead of
-switching to the retired socket:
-
-```sh
-ls -l "${CODEX_HOME:-$HOME/.codex}/ipc/"
-xdg-mime query default x-scheme-handler/codex
-/usr/lib/chatgpt/resources/codex --version
-```
-
-Do not expose the desktop Unix socket over TCP. The HTTP gateway provides its
-own authentication; LAN and tunnel options do not disable login protection.
+After verifying and extracting the matching archive under `dist/rust-linux/`, run `./start-linux.sh` for the desktop or `./start-linux.sh --cli` for the gateway. The foreground console detaches with Ctrl+C. Reopen the console and press S then Y to stop the service.
 
 ## VMware and Phone Access
 
@@ -202,4 +141,4 @@ Before promoting Linux support, validate actual IPC connection, read-only
 session listing, desktop links, and an explicitly approved test conversation
 on the Ubuntu VM and on ARM64. Also check native Wayland/XWayland, restart,
 package upgrades, and phone access using the chosen VMware networking mode.
-This legacy guide is invoked by `npm run build:linux:legacy`; the local default `npm run build:linux` now targets Rust/Tauri. Use [linux-rust.md](linux-rust.md) for the Rust desktop and Ratatui CLI packages.
+For current builds use `npm run build:linux` and the [Linux Rust validation steps](linux-rust.md).

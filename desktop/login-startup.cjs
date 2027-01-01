@@ -8,9 +8,8 @@ function restoreDevelopmentEnvironment(app,argv=process.argv,env=process.env,pla
   if(platform!=='win32'||app.isPackaged||!argv.includes(argument))return;
   if(fs.existsSync(developmentConfig(root))){
     const saved=JSON.parse(fs.readFileSync(developmentConfig(root),'utf8'));
-    for(const key of ['CMB_DATA_DIR','CMB_PYTHON'])if(typeof saved[key]==='string'&&saved[key])env[key]=saved[key];
+    for(const key of ['CMB_DATA_DIR'])if(typeof saved[key]==='string'&&saved[key])env[key]=saved[key];
   }
-  env.PYTHONUTF8='1';
 }
 function createLoginStartup(app,{platform=process.platform,executable=process.execPath,root=path.resolve(__dirname,'..'),env=process.env,home=os.homedir(),cwd=process.cwd()}={}){
   const supported=platform==='win32'||(['darwin','linux'].includes(platform)&&app.isPackaged);
@@ -57,11 +56,11 @@ function createLoginStartup(app,{platform=process.platform,executable=process.ex
   function set(enabled){
     validate(enabled);
     if(enabled&&!app.isPackaged){
-      // Keep Python and data paths out of Windows Run's 260-character command limit.
+      // Keep data paths out of Windows Run's 260-character command limit.
       const paths=platform==='win32'?path.win32:path;
-      const saved={};for(const key of ['CMB_DATA_DIR','CMB_PYTHON'])if(env[key]){
+      const saved={};for(const key of ['CMB_DATA_DIR'])if(env[key]){
         // A bare interpreter name still resolves through PATH; relative paths must not depend on login cwd.
-        saved[key]=key==='CMB_PYTHON'&&!/[\\/]/.test(env[key])?env[key]:paths.isAbsolute(env[key])?env[key]:paths.resolve(cwd,env[key]);
+        saved[key]=paths.isAbsolute(env[key])?env[key]:paths.resolve(cwd,env[key]);
       }
       fs.mkdirSync(path.dirname(developmentConfig(root)),{recursive:true});
       fs.writeFileSync(developmentConfig(root),JSON.stringify(saved),{mode:0o600});

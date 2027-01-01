@@ -8,6 +8,8 @@ Rust 会话模型目录只读取 Codex app-server 的原生 `model/list`，而�
 
 ## Decision
 
+共享模型目录读取器对已核验的 `localhost`、`127.0.0.1` 与 `[::1]` 地址禁用代理。系统代理的例外列表可能只含主机名，导致本机认证头发往代理，或令本机目录随代理失效。直连复用原有回环判定，外部 HTTPS 仍使用客户端的代理策略，地址、重定向和响应限制对两者同时生效。
+
 `bridge-codex` 在已核验的 Codex 会话模型目录请求中，先通过现存 app-server 的 `config/read` 解析活动 profile、cwd 和 provider。活动 Magpie 或显式配置 `model_catalog_json` 的 profile 继续只读原生 `model/list`；只有其它自定义 provider，或 OpenAI provider 的账号明确为 `apiKey` 时，才读取当前 profile 的 OpenAI-compatible `/models`。`model_catalog_json` 不可用、原生 Magpie 目录失败或活动 provider 与索引不一致时不会切换目录来源。
 
 API endpoint、认证头、静态 bearer token 和 query 参数只来自当前生效 Codex provider 配置；OpenAI API-key 认证只从所选 `CODEX_HOME/auth.json` 读取 `OPENAI_API_KEY`。客户端不能提交 URL、密钥或任意请求头。`env_key` 与 `env_http_headers` 需要读取 Codex 守护进程启动环境；Windows x64 只在 app-server owner 前后核验成功时读取指定名称，否则明确返回脱敏的目录错误。非 Windows x64 不把 Tauri/Gateway 环境代替 Codex 进程环境。
@@ -39,6 +41,8 @@ Rust Gateway 现在能为活动 API-key profile 提供只读模型候选，同�
 
 原 Python 模型目录烟测由 `catalog::catalog_smoke::isolated_api_catalog` 接替。测试子进程只继承工具路径与系统启动变量，临时 home 中仅有合成 API 身份和本机地址。它调用指定的 Codex app-server，读取真实生效配置，沿生产目录路径核对两种上游格式的可见模型、GET 路径、认证头、快速模式和脱敏输出。只用配置替身会漏掉原生 config/read 的默认字段与空值。Windows 和 Debian x64 均使用 Codex 0.180.0 执行通过。
 
-Windows 的 `isolated_windows_provider_catalogs_through_account_commands` 使用本机目录文件的独立副本，通过原版账号动作验证 CC Switch 和 Magpie 两个来源。测试进程需要较短的临时目录，路径过长时守护进程返回系统错误 10022。验收核对原生 owner、模型 ID 集合和凭据隔离。两种来源都使用测试专属 daemon，实际客户端切换仍待验证。
+Windows 的 `isolated_windows_provider_catalogs_through_account_commands` 使用本机目录文件的独立副本，通过原版账号动作验证 CC Switch 和 Magpie 两个来源。测试进程需要较短的临时目录，路径过长时守护进程返回系统错误 10022。原生模型集合、凭据隔离和[桌面与 CLI 归属](2026-12-20-rust-tauri-codex-session-create.md)分别核对。
+
+Debian 扩大回归中，4 项 Codex 回环目录测试失败。将进程代理指向不可用的本机端口并仅豁免 localhost 后，目录读取器超时，另一个夹具仍在等待请求。回归用例在子进程隔离该代理设置，要求原服务收到认证头和查询参数并拒绝跳转。Codex 夹具限制等待连接的时间，避免请求未送达时无限等待。
 
 `bridge-codex` 定向测试覆盖 OpenAI 与 CC Switch payload、Unicode 路由 ID、reasoning efforts、secret redaction、`auth.json` symlink 拒绝、上游认证头、query 编码、重定向拒绝、响应体大小、超时、profile 变化后丢弃结果，以及 Magpie/CC Switch 保持原生目录。测试仅在 loopback 使用合成 HTTP fixture，不连接真实 provider、Codex daemon 或用户会话；通过 Rust 编译和合成测试不等于 Windows Tauri/provider 实机验收。

@@ -2,6 +2,7 @@ use super::{CHANGED, INVALID, LiveCodexThread, Settings, Target};
 use crate::{
     api_catalog::read_auth_document,
     catalog::{self, CatalogScope, valid_model_id},
+    live::AppServerRequests,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -19,7 +20,11 @@ const CONFIG_PATH: &str = "/backend-api/wham/predictions/config";
 const LIMIT: usize = 1024 * 1024;
 
 enum Login {
-    ChatGpt { id: String, token: String },
+    ChatGpt {
+        id: String,
+        user: String,
+        token: String,
+    },
     ApiKey(String),
     Provider,
 }
@@ -55,8 +60,27 @@ fn chatgpt(auth: &Value) -> Result<Login> {
         claims["https://api.openai.com/auth"]["chatgpt_account_id"] == id,
         CHANGED
     );
+    let id_token = tokens["id_token"].as_str().context(CHANGED)?;
+    ensure!(
+        id_token.len() <= 32768 && id_token.split('.').count() == 3,
+        CHANGED
+    );
+    let payload = URL_SAFE_NO_PAD.decode(id_token.split('.').nth(1).context(CHANGED)?)?;
+    let id_claims: Value = serde_json::from_slice(&payload)?;
+    let identity = &id_claims["https://api.openai.com/auth"];
+    let user = identity["chatgpt_user_id"]
+        .as_str()
+        .or_else(|| identity["user_id"].as_str())
+        .filter(|id| {
+            (1..=256).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .context(CHANGED)?;
     Ok(Login::ChatGpt {
         id: id.to_owned(),
+        user: user.to_owned(),
         token: token.to_owned(),
     })
 }
@@ -151,9 +175,9 @@ impl LiveCodexThread {
             }
         };
         let identity = match &login {
-            Login::ChatGpt { id, .. } => ("chatgpt", id.as_str()),
-            Login::ApiKey(key) => ("apikey", key.as_str()),
-            Login::Provider => ("provider", ""),
+            Login::ChatGpt { id, user, .. } => ("chatgpt", user.as_str(), id.as_str()),
+            Login::ApiKey(key) => ("apikey", "", key.as_str()),
+            Login::Provider => ("provider", "", ""),
         };
         let scope = hex::encode(Sha256::digest(serde_json::to_vec(&(
             "draft-v1", route, identity,
@@ -172,27 +196,41 @@ impl LiveCodexThread {
             current.scope == target.account && current.image == target.login,
             CHANGED
         );
-        let (kind, expected) = match &current.login {
-            Login::ChatGpt { token, .. } => ("chatgpt", token),
-            Login::ApiKey(key) => ("apikey", key),
-            Login::Provider => return Ok(current),
-        };
-        let auth = self
-            .client
-            .request(
-                self.owner.proxy_generation,
-                "getAuthStatus",
-                json!({"includeToken":true,"refreshToken":false}),
-                Duration::from_secs(10),
-                None,
-            )
-            .await?;
-        ensure!(
-            auth["authMethod"] == kind && auth["authToken"].as_str() == Some(expected),
-            CHANGED
-        );
+        verify_login(&self.client, self.owner.proxy_generation, &current.login).await?;
         Ok(current)
     }
+}
+
+async fn verify_login(
+    client: &impl AppServerRequests,
+    generation: u64,
+    login: &Login,
+) -> Result<()> {
+    ensure!(client.generation() == generation, CHANGED);
+    let (id, user) = match login {
+        Login::Provider => return Ok(()),
+        Login::ApiKey(_) => bail!("当前协议无法核验 API 登录的原生建议归属"),
+        Login::ChatGpt { id, user, .. } => (id, user),
+    };
+    let account = client
+        .request(
+            "account/read",
+            json!({"refreshToken":false}),
+            Duration::from_secs(15),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!(CHANGED))?;
+    ensure!(
+        client.generation() == generation
+            && account["requiresOpenaiAuth"] == true
+            && account["account"]["type"] == "chatgpt"
+            && account["userId"].as_str() == Some(user.as_str())
+            && account["workspaceRouting"]["chatgptAccountId"].as_str() == Some(id.as_str())
+            && account["workspaceRouting"]["backendOrigin"] == "https://chatgpt.com"
+            && account["workspaceRouting"]["accountRoutingOverride"] == "NO_CONSTRAINT",
+        CHANGED
+    );
+    Ok(())
 }
 
 struct CachedConfig {
@@ -215,7 +253,7 @@ impl NativeConfig {
         }
         *cache = None;
         let account = live.check_sample(target).await?;
-        let Login::ChatGpt { id, token } = account.login else {
+        let Login::ChatGpt { id, token, .. } = account.login else {
             bail!(UNAVAILABLE)
         };
         let config = fetch(&id, &token)
@@ -298,14 +336,147 @@ fn native_options(data: &Value, parent: &str) -> Result<Settings> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_server::AppServerError;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    struct AccountServer {
+        response: Option<Value>,
+        generation: AtomicU64,
+        requests: AtomicUsize,
+        replace_during_read: bool,
+    }
+
+    impl AccountServer {
+        fn new(response: Option<Value>) -> Self {
+            Self {
+                response,
+                generation: AtomicU64::new(1),
+                requests: AtomicUsize::new(0),
+                replace_during_read: false,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AppServerRequests for AccountServer {
+        fn generation(&self) -> u64 {
+            self.generation.load(Ordering::Relaxed)
+        }
+
+        async fn request(
+            &self,
+            method: &str,
+            params: Value,
+            timeout: Duration,
+        ) -> std::result::Result<Value, AppServerError> {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(method, "account/read");
+            assert_eq!(params, json!({"refreshToken":false}));
+            assert_eq!(timeout, Duration::from_secs(15));
+            if self.replace_during_read {
+                self.generation.fetch_add(1, Ordering::Relaxed);
+            }
+            self.response
+                .clone()
+                .ok_or_else(|| AppServerError::Unsupported("private-test-native-error".into()))
+        }
+    }
+
+    fn login() -> Login {
+        Login::ChatGpt {
+            id: "workspace".into(),
+            user: "member".into(),
+            token: "private-test-token".into(),
+        }
+    }
+
+    fn current_account() -> Value {
+        json!({"account":{"type":"chatgpt","email":null,"planType":"plus"},
+            "requiresOpenaiAuth":true,"userId":"member",
+            "workspaceRouting":{"chatgptAccountId":"workspace","backendOrigin":"https://chatgpt.com","accountRoutingOverride":"NO_CONSTRAINT"}})
+    }
+
+    #[tokio::test]
+    async fn sample_login_uses_current_user_and_workspace_without_token_export() -> Result<()> {
+        let server = AccountServer::new(Some(current_account()));
+        verify_login(&server, 1, &login()).await?;
+        assert_eq!(server.requests.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sample_login_rejects_other_members_workspaces_routes_and_old_shapes() {
+        let mut replies = vec![
+            json!({}),
+            json!({"authMethod":"chatgpt","authToken":"private-test-token"}),
+        ];
+        for (path, value) in [
+            ("/userId", json!("another-member")),
+            ("/userId", Value::Null),
+            (
+                "/workspaceRouting/chatgptAccountId",
+                json!("another-workspace"),
+            ),
+            ("/workspaceRouting/chatgptAccountId", Value::Null),
+            (
+                "/workspaceRouting/backendOrigin",
+                json!("https://other.invalid"),
+            ),
+            ("/workspaceRouting/accountRoutingOverride", json!("us")),
+            ("/account/type", json!("apiKey")),
+            ("/requiresOpenaiAuth", json!(false)),
+        ] {
+            let mut account = current_account();
+            *account.pointer_mut(path).unwrap() = value;
+            replies.push(account);
+        }
+        for response in replies {
+            let server = AccountServer::new(Some(response));
+            assert!(verify_login(&server, 1, &login()).await.is_err());
+            assert_eq!(server.requests.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn api_login_does_not_infer_a_cache_key_or_start_a_fallback() -> Result<()> {
+        let server = AccountServer::new(None);
+        let error = verify_login(&server, 1, &Login::ApiKey("private-test-key".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "当前协议无法核验 API 登录的原生建议归属");
+        assert!(!format!("{error:#}").contains("private-test-key"));
+        verify_login(&server, 1, &Login::Provider).await?;
+        assert_eq!(server.requests.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sample_login_rejects_replaced_connections_and_redacts_read_errors() {
+        let server = AccountServer::new(None);
+        let error = verify_login(&server, 1, &login()).await.unwrap_err();
+        assert_eq!(error.to_string(), CHANGED);
+        assert!(!format!("{error:#}").contains("private-test-native-error"));
+        assert_eq!(server.requests.load(Ordering::Relaxed), 1);
+        let mut server = AccountServer::new(Some(current_account()));
+        assert!(verify_login(&server, 2, &login()).await.is_err());
+        assert_eq!(server.requests.load(Ordering::Relaxed), 0);
+        server.replace_during_read = true;
+        assert!(verify_login(&server, 1, &login()).await.is_err());
+        assert_eq!(server.requests.load(Ordering::Relaxed), 1);
+    }
 
     #[test]
     fn native_settings_require_an_enabled_parent_and_account_claim() -> Result<()> {
         let claims = json!({"https://api.openai.com/auth":{"chatgpt_account_id":"test"}});
         let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
-        let mut auth =
-            json!({"tokens":{"account_id":"test","access_token":format!("test.{payload}.test")}});
+        let mut auth = json!({"tokens":{"account_id":"test","access_token":format!("test.{payload}.test"),
+                "id_token":format!("test.{}.test", URL_SAFE_NO_PAD.encode(json!({"https://api.openai.com/auth":{"chatgpt_user_id":"test-user"}}).to_string()))}});
         assert!(chatgpt(&auth).is_ok());
+        let mut missing_user = auth.clone();
+        missing_user["tokens"]["id_token"] = json!(format!("test.{payload}.test"));
+        assert!(chatgpt(&missing_user).is_err());
+        missing_user["tokens"]["id_token"] = Value::Null;
+        assert!(chatgpt(&missing_user).is_err());
         auth["tokens"]["account_id"] = json!("other");
         assert!(chatgpt(&auth).is_err());
         let mut config = json!({"is_enabled":true,"prompt_version":"1","prompt":"test", "unsupported_models":["excluded"],"prediction_model":"model"});

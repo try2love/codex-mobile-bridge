@@ -143,7 +143,7 @@ stage_identity=$(directory_identity "$stage") || exit 75
 private_directory "$stage" || exit 75
 printf 'UPLOAD\n'
 cat > "$stage/bridge-remote" || exit 76
-chmod 700 -- "$stage/bridge-remote" || exit 76
+chmod 700 "$stage/bridge-remote" || exit 76
 verified_file "$stage/bridge-remote" || exit 76
 stage_identity=$(directory_identity "$stage") || exit 76
 stage_file_identity=$(file_identity "$stage/bridge-remote") || exit 76

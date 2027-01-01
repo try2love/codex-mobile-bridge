@@ -1,35 +1,35 @@
 # Codex CLI 接入边界
 
-## Python Gateway：仅只读历史
+## Linux CLI 网关
 
-迁移期间 Python Gateway 曾直接连接 Codex CLI，并提供恢复、发送、审批、停止、模型/Skill 设置、Goal、会话创建和 SSH/WSL 接入。这些 Direct Codex 会话能力现已退役。Python Gateway 只读展示本地已保存的 CLI 历史；列表、分页、打开聊天和历史刷新不启动 daemon、不建立 app-server 连接、不检查活动 owner，也不修改原会话。旧 Direct Codex 连接及写入 URL 不再提供兼容响应，访问返回通用 `404`；不会回退到 Python runtime 或转发到 Rust。
+Linux 的 `bridge-cli` 提供手机与 Web 工作台。校验并解压对应架构的发行包后，从仓库根目录执行 `./start-linux.sh --cli`。退出交互控制台后，网关继续运行。再次执行同一命令接管控制台，按 S、Y 确认停服。详见 [Linux 启动与接入](linux-rust.md)。
 
-本机、SSH、WSL 和独立 Codex 配置均不通过 Python Gateway 连接或写入 Direct Codex 会话。CLI 历史中的归档、删除、原生组织、模型目录等操作也不开放；来源标记只描述历史记录来源，不表示当前运行时连接状态。Hosted Codex App/IDE、Claude 和应用管理中的 WSL 扫描/账号操作属于不同通路，不由本决定退役。
+查看 Codex 历史、翻页和接收通知只使用已有资料。点击“继续”后，网关按原主机、配置目录、执行者、provider 和工作目录核验可用操作。每次发送、停止和审批都属于指定会话，回执不明时请在原客户端核对。SSH 读取需要确认部署与当前版本匹配的助手。
 
-## Rust/Tauri 预览
+## Tauri 桌面
 
-Rust/Tauri 与旧 Python Gateway 实现相互隔离，不调用 Python 代行，也不迁移旧 Python Direct 连接。Windows、macOS 和 Linux Tauri 桌面只提供本机命令，不链接或运行 Bridge Gateway、不绑定 HTTP，也不创建 Bridge 管理用命名管道或 Unix socket；退出桌面程序即结束整个程序。Tauri 本机命令现支持显式 `codexSessionResume({thread,activate:true})`、纯文本/Skill `codexSessionSend`、精确 turn `codexSessionStop`，以及已恢复会话的安全审批读取/回应；写入前重新核验现有 Codex owner，未知回执不自动重放，未显式恢复的会话不会被隐式唤醒。只有 Linux `bridge-cli` 提供可在交互界面退出后继续运行的 Gateway 服务。Codex 原生 `app-server-control.sock` 是连接既有 Codex owner 的客户端协议端点，不是 Bridge 管理通道。Windows x64 桌面的本机会话读取和 live 控制范围与验收限制见 [Windows Rust 预览说明](windows-rust.md)。该说明按实际代码和验证记录划分能力；Rust 的桌面预览、Linux CLI 和 macOS 构建状态不能互相替代。超出明确支持范围时请求失败关闭，不回退 Python。
+桌面加载原版控制台，关闭主窗即退出。Windows 的 `codexSessionResume({thread, activate: true})` 按索引来源选择连接。Desktop 使用原 App 已加载的 Hosted 线程，CLI 和 IDE 通过原生 `app-server-control.sock` 连接。`codexSessionSend`、`codexSessionStop` 和审批操作分别检查执行者、回合和请求归属。WSL 入口只接受本机登记的目标。见 [Windows 控制台](windows-rust.md) 和 [WSL 会话](wsl-codex.md)。
 
-Rust 连接边界与测试证据见[被动运行时观察](../.agents/notes/implemented/architecture/2026-12-16-rust-codex-passive-observation.md)、[显式恢复和写入](../.agents/notes/implemented/architecture/2026-12-16-rust-codex-explicit-resume-and-text-send.md)及[Python Direct Codex 退役决定](../.agents/notes/implemented/simplification/2026-12-18-python-direct-codex-gateway-retirement.md)。
+运行时只采用当前原生协议。桌面使用本机命令，手机与 Web 的 HTTP、SSE 和 WebSocket 服务由 Linux 网关承接。详见[运行链切换](../.agents/notes/implemented/process/2026-12-30-rust-runtime-cutover.md)、[被动观察](../.agents/notes/implemented/architecture/2026-12-16-rust-codex-passive-observation.md)及[显式恢复和写入](../.agents/notes/implemented/architecture/2026-12-16-rust-codex-explicit-resume-and-text-send.md)。
 
 ## Claude CLI
 
-Claude CLI 的账号配置、历史和受支持的本机/SSH 项目聊天与 Codex Direct 接入分开。Python Gateway 保留其独立 Claude 功能；从已有项目创建 Claude Code CLI 聊天不等于接管任意正在其他终端运行的进程。实际能力以当前 Claude 接入实现和平台验证为准。
+Linux 网关默认只读展示已保存的 Claude Code CLI 历史。需要本机控制时，用 `CMB_CLAUDE_CLI_CONTROL=1 bridge-cli` 启动服务，在已登录的回环管理页明确继续或创建聊天。SSH 历史保留独立的只读范围。详见 [Linux Claude Code 接入](linux-rust.md)。
 
 ## English
 
-### Python Gateway: saved history only
+### Linux CLI gateway
 
-The Python Gateway previously connected directly to Codex CLI and exposed resume, send, approvals, stop, model/Skill settings, Goals, chat creation and SSH/WSL access. These Direct Codex session capabilities are retired. The Python Gateway only displays saved local CLI history; listing, paging, opening a chat and refreshing history do not start a daemon, connect to app-server, probe a live owner or mutate the original session. Legacy Direct Codex connection and write URLs have no compatibility response and return a generic `404`; they do not connect, start, or forward requests to either the old Python runtime or Rust.
+Verify the package for your architecture, extract it and run `./start-linux.sh --cli` from the repository root. Closing the console leaves the Linux gateway running. Run the command again to reattach, then press S and Y to confirm shutdown. [Linux guide](linux-rust.md)
 
-Python Gateway does not connect to or write Direct Codex sessions on local, SSH, WSL or independent Codex configurations. Archive, delete, native organization and model-catalog actions for CLI history are also unavailable. A source badge identifies the saved record; it does not indicate a live runtime connection. Hosted Codex App/IDE, Claude and WSL distribution/account management use separate paths and are outside this retirement.
+Opening saved Codex history, paging and receiving notifications are passive. Choose Continue to verify the original host, profile, owner, provider and working directory before writing. Sending, stopping a turn and responding to a request each require their own target. Check the original client if delivery is uncertain. SSH reads require a confirmed deployment of the current helper.
 
-### Rust/Tauri preview
+### Tauri desktop
 
-The Rust/Tauri client is isolated from the legacy Python Gateway, does not delegate to Python, and does not migrate its old Direct connection. Tauri desktops provide local commands only: they do not link or run the Bridge Gateway, bind HTTP, or create Bridge management named pipes or Unix sockets; exiting the desktop ends the whole program. The local command host now exposes explicit `codexSessionResume({thread,activate:true})`, text/Skill `codexSessionSend`, exact-turn `codexSessionStop`, and safe approval listing/responding for an attached live session; each write revalidates the existing Codex owner, keeps Journal receipts, and never automatically replays an unknown result or implicitly wakes an unresumed thread. Only Linux `bridge-cli` provides a Gateway service that can continue after its interactive console exits. Codex's native `app-server-control.sock` is a client protocol endpoint for an existing Codex owner, not Bridge management IPC. Local session-read and live-control scope plus verification limits for the Windows x64 desktop are documented in the [Windows Rust preview guide](windows-rust.md). Desktop preview, Linux CLI and macOS build status are not interchangeable. Unsupported requests fail closed without falling back to Python.
+Tauri loads the original console and exits when its main window closes. On Windows, `codexSessionResume({thread, activate: true})` uses the source recorded in the Codex index. Desktop sessions attach to the existing Hosted App writer. CLI and IDE sessions use the native control socket. Send, stop and approval commands recheck the live owner, turn and request. WSL actions require an enabled local registration. [Windows guide](windows-rust.md) · [WSL guide](wsl-codex.md)
 
-See the [passive runtime observation](../.agents/notes/implemented/architecture/2026-12-16-rust-codex-passive-observation.md), [explicit resume and writes](../.agents/notes/implemented/architecture/2026-12-16-rust-codex-explicit-resume-and-text-send.md), and [Python Direct Codex retirement decision](../.agents/notes/implemented/simplification/2026-12-18-python-direct-codex-gateway-retirement.md).
+The desktop uses local commands. Linux `bridge-cli` serves the mobile and web clients over HTTP, SSE and WebSocket. AI clients must expose their current native contracts. [Runtime decision](../.agents/notes/implemented/process/2026-12-30-rust-runtime-cutover.md) · [Current protocols](../.agents/notes/implemented/simplification/2026-12-28-current-ai-protocols.md)
 
 ### Claude CLI
 
-Claude CLI account configuration, history and supported local/SSH project chats are separate from Direct Codex access. The Python Gateway retains its independent Claude functionality. Creating a Claude Code CLI chat from an existing project does not claim control of an arbitrary process running in another terminal. Check the current Claude implementation and platform verification for supported actions.
+The Linux gateway opens saved Claude Code CLI history read-only by default. For local control, start the service with `CMB_CLAUDE_CLI_CONTROL=1 bridge-cli` and explicitly continue or create a chat on the authenticated loopback management page. Claude history over SSH stays read-only. [Linux guide](linux-rust.md)

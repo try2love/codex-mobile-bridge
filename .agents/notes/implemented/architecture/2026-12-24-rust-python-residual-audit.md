@@ -30,4 +30,4 @@ Node 已用于仓库检查脚本，复用它会减少一次 Rust 编译。不过
 
 ## Verification
 
-`cargo check --locked -p bridge-tools --bin python-residual` 与 `cargo test --locked -p bridge-tools` 验证独立工具包；普通运行打印残留基线，`--strict` 对同一基线必须返回非零。边界检查验证 workspace 依赖方向和工具包叶节点约束。
+`cargo check --locked -p bridge-tools --bin python-residual` 与 `cargo test --locked -p bridge-tools` 验证独立工具包；普通运行打印残留清单。[Rust 运行链切换](../process/2026-12-30-rust-runtime-cutover.md)后，`--strict` 对干净工作树返回零，发现任一源文件或调用时返回非零。边界检查验证 workspace 依赖方向和工具包叶节点约束。

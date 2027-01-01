@@ -204,6 +204,36 @@ test('native connection shows persistent registration failures and next-launch r
   expect(result).toEqual([true,true,true,true,true,true,true,true,true,true]);
 });
 
+test('Rust local runtime release stays separate from readonly accounts in the original panel',async({page})=>{
+  await ready(page);await page.evaluate(()=>BridgeFeatures.load('accounts'));
+  const initial=await page.evaluate(async()=>{
+    const root=document.createElement('div');root.id='rust-runtime-fixture';root.style.cssText='position:fixed;inset:0;background:white;overflow:auto;z-index:999999';document.body.append(root);
+    const value={accounts:[],readOnlySnapshot:true,canManageDesktop:false,current:{status:'unknown'},
+      desktopRuntime:{supported:true,configured:true,localDesktop:true,canManage:true,releaseSupported:true,initializationSupported:false,
+        statusText:'本次 Codex 已加载原生连接组件。',preparation:{state:'ready'}}};
+    window.__runtimeRequests=[];window.__runtimePanel=new AccountsPanel({root,desktop:true,read:async()=>value,request:async request=>{
+      window.__runtimeRequests.push(request);return {...value,desktopRuntime:{...value.desktopRuntime,disabled:true,preparation:{state:'disabled'}}};
+    }});
+    const panel=window.__runtimePanel;panel.accept(value);
+    await panel.perform({action:'management',mode:'external'});
+    await panel.perform({action:'initializeDesktopRuntime',confirmed:true,tasksConfirmed:true,requestId:'11111111-1111-4111-8111-111111111111'});
+    await panel.perform({action:'releaseDesktopRuntime',confirmed:true,home:'C:/foreign'});
+    return {writes:window.__runtimeRequests.length,initializeHidden:panel.initializeRuntime.hidden,forceHidden:panel.forceInitializeRuntime.hidden};
+  });
+  expect(initial).toEqual({writes:0,initializeHidden:true,forceHidden:true});
+  const panel=page.locator('#rust-runtime-fixture');
+  await expect(panel.getByText('本次 Codex 已加载原生连接组件。',{exact:true})).toBeVisible();
+  page.once('dialog',dialog=>dialog.dismiss());
+  await panel.getByRole('button',{name:'解除桌面 App 接管',exact:true}).click();
+  expect(await page.evaluate(()=>window.__runtimeRequests)).toEqual([]);
+  page.once('dialog',dialog=>dialog.accept());
+  await panel.getByRole('button',{name:'解除桌面 App 接管',exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>window.__runtimeRequests)).toEqual([{action:'releaseDesktopRuntime',confirmed:true}]);
+  await expect(panel.getByRole('button',{name:'解除桌面 App 接管',exact:true})).toBeHidden();
+  expect(await page.evaluate(()=>window.__runtimePanel.value.readOnlySnapshot)).toBe(true);
+  await page.evaluate(()=>{window.__runtimePanel.clear();document.getElementById('rust-runtime-fixture').remove();});
+});
+
 test('Git diff reading controls change rendered text and persist in historical diffs',async({page})=>{
   await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
   await page.evaluate(()=>{
@@ -439,18 +469,56 @@ test('Codex main composer columns and mixed capability states remain distinct', 
   }
 });
 
-test('CLI network panel keeps waiting, explicit force and saved-state recovery visible', async ({page}, testInfo) => {
-  await ready(page);await page.evaluate(()=>BridgeFeatures.load('chat'));
-  await page.evaluate(readFileSync(path.join(__dirname,'cli-network.browser.js'),'utf8'));
-  for(const width of [390,1280]){
-    await page.setViewportSize({width,height:844});
-    for(const language of ['zh','en']){
-      await page.evaluate(language=>BridgeI18n.setLanguage(language),language);
-      const result=await page.evaluate(()=>runCliNetworkPanelChecks());
-      expect(result.forceRequests).toBe(1);expect(result.modelRequests).toBe(0);expect(result.checks).toBeGreaterThan(30);
-      await testInfo.attach(`cli-network-${width}-${language}`,{body:JSON.stringify(result),contentType:'application/json'});
-    }
-  }
+test('Rust CLI joins questions explicitly and releases only the selected connection',async({page})=>{
+  await ready(page);
+  const joined=await page.evaluate(async()=>{
+    await BridgeFeatures.load('chat');
+    BridgeI18n.setLanguage('zh');
+    listIdentity='fixture';currentId=crypto.randomUUID();currentHost='local';
+    const access={gateway:'rust',source:'cli',canReconnect:true,questionJoinRequired:true};
+    state={id:currentId,host:currentHost,title:'Fixture CLI',connected:true,access};
+    const requests=[];
+    api=async(url,body)=>{requests.push({url,body});return {status:'connected'};};
+    chatTimeline={refreshMeta:async()=>{
+      state.access={...access,questionJoinRequired:false};
+      renderConnectionNotice(state,sessionAccess(state.access));
+    }};
+    renderConnectionNotice(state,sessionAccess(access));
+    const prompt=!$('notice').hidden&&!$('reconnect').hidden&&$('reconnect').textContent==='继续会话';
+    const passive=requests.length;
+    await $('reconnect').onclick();
+    const connection={key:crypto.randomUUID(),sessionId:currentId,host:currentHost,provider:'codex'};
+    const other={...connection,sessionId:crypto.randomUUID(),key:crypto.randomUUID()};
+    const snapshot={connections:[other,connection],operations:[]};
+    cliConnectionsPanel.request=async(url,body)=>{
+      if(url!=='/api/cli-connections')throw Error('Unexpected CLI route');
+      if(!body)return snapshot;
+      window.releaseRequests.push(body);
+      const receipt={id:body.id,mode:body.mode,results:[{...connection,status:'released'}]};
+      snapshot.connections=[other];snapshot.operations.push(receipt);
+      return receipt;
+    };
+    window.releaseRequests=[];
+    getSessionMenu().show(sessionMenuContext(state),{element:$('reconnect'),x:20,y:20});
+    return {prompt,passive,requests,hidden:$('notice').hidden,connection};
+  });
+  expect(joined.prompt).toBe(true);
+  expect(joined.passive).toBe(0);
+  expect(joined.requests).toEqual([{url:'/api/sessions/'+joined.connection.sessionId+'/reconnect?host=local',body:{activate:true}}]);
+  expect(joined.hidden).toBe(true);
+  const menu=page.locator('dialog.session-menu');
+  await expect(menu.getByText('检查 CLI 网络',{exact:true})).toHaveCount(0);
+  await menu.getByRole('button',{name:'释放 CLI 连接',exact:true}).click();
+  const panel=page.locator('dialog.cli-connections-panel');
+  await expect(panel.locator('.cli-release-row')).toHaveCount(1);
+  await panel.getByRole('button',{name:'释放连接…',exact:true}).click();
+  await expect(panel.getByText(joined.connection.sessionId,{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>window.releaseRequests)).toEqual([]);
+  await panel.getByRole('button',{name:'确认释放',exact:true}).click();
+  await expect(panel.locator('.cli-release-history')).toBeVisible();
+  expect(await page.evaluate(()=>window.releaseRequests)).toEqual([
+    {id:expect.any(String),mode:'wait',connections:[joined.connection.key]}
+  ]);
 });
 
 test('CLI release panel separates Agent host and home while retaining operation history', async ({page}, testInfo) => {

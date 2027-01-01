@@ -81,6 +81,19 @@ fn management(value: &Value) -> LegacyAccountManagement {
     }
 }
 
+#[cfg(windows)]
+pub fn read_legacy_codex_application(accounts_dir: &Path) -> Result<Option<String>> {
+    let index = index_value(accounts_dir)?;
+    if index["desktopExecutableSource"] == "scan" {
+        return Ok(None);
+    }
+    match &index["desktopExecutable"] {
+        Value::Null => Ok(None),
+        Value::String(path) => Ok(Some(path.clone())),
+        _ => anyhow::bail!("旧账号索引中的桌面程序路径无效"),
+    }
+}
+
 // Management applies to the entire entry, even when there are no saved rows.
 #[cfg(windows)]
 pub fn read_legacy_account_management(accounts_dir: &Path) -> Result<LegacyAccountManagement> {

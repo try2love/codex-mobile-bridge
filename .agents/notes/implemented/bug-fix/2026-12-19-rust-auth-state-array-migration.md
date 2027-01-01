@@ -8,7 +8,7 @@ Windows Rust 预览在启动独立 Gateway 时退出码为 1。安装资料目�
 
 ## Decision
 
-`Auth::open` 继续拒绝未知版本、未知字段、错误 IP 和重复地址，同时允许版本 1 的 `autoBlocks` 使用之前的数组形状。数组元素必须是带 `ip`、`blockedAt` 和 `attempts` 的完整记录，解析后立即转换为按 IP 的映射；重复地址和非法记录保持失败关闭。检测到数组形状时，认证状态通过现有 `AuthStateStore` 原子事务立即规范化写回对象形状，后续启动不再依赖兼容解析。当前映射形状不改变，不能借此导入旧 Python 认证资料或恢复旧 Direct Codex 连接。
+`Auth::open` 继续拒绝未知版本、未知字段、错误 IP 和重复地址，同时允许版本 1 的 `autoBlocks` 使用之前的数组形状。数组元素必须是带 `ip`、`blockedAt` 和 `attempts` 的完整记录，解析后立即转换为按 IP 的映射；重复地址和非法记录保持失败关闭。检测到数组形状时，认证状态通过现有 `AuthStateStore` 原子事务立即规范化写回对象形状，后续启动不再依赖兼容解析。映射中的每个封禁还保存唯一事件 UUID；已有 Rust 记录缺少编号时，同一打开事务补齐并持久化，重复非空编号拒绝启动。该编号供[网关安全通知](../architecture/2026-12-24-rust-gateway-live-notification-runtime.md)绑定当前已提交封禁，不能借此导入旧 Python 认证资料或恢复旧 Direct Codex 连接。
 
 ## Alternatives considered
 

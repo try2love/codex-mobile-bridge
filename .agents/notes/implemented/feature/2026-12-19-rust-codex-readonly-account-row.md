@@ -10,7 +10,9 @@ Rust `GET /api/accounts` 已经能够读取经过 `bridge-codex` 脱敏的活动
 
 Linux `bridge-cli` Gateway 只把当前 `CodexIdentitySnapshot` 映射为至多一个只读 account row。row 只含稳定摘要 ID、显示名称、`kind`、当前 `profile`、`provider`、`model`，原生 ChatGPT 额外含已脱敏 `email` 和 `planType`，并标记 `readOnly:true`。CC Switch/Magpie 保持 `kind:"external"`，不探测或改写其配置。Tauri 桌面不承载该 HTTP route，使用独立的只读本机命令。
 
-ID 使用版本化 SHA-256 摘要，输入是身份类型、profile、provider，以及原生 ChatGPT 的 email（没有 email 时使用已核验显示名）；不包含 model、base URL、请求头、API key、token、账户原始 ID 或额度，因此换模型不会制造新账号行。`signedOut` 只返回当前状态，不伪造 account row 或 `activeId`。envelope 固定 `readOnlySnapshot:true`、`canSwitch:false`、`canManageDesktop:false`，拒绝账号切换、非 desktop 入口与凭据字段。公开预测和铃铛见[重置动态](2026-12-29-rust-account-reset-outlook.md)。
+ID 使用版本化 SHA-256 摘要，输入包括身份类型、profile、provider。原生 ChatGPT 另绑定 email（缺失时用显示名）和当前工作区指纹。指纹来自 `account/read` 的 `workspaceRouting.chatgptAccountId`、路由策略和服务提供的 `userId`。相同邮箱可以属于多个工作区，单用邮箱会把上一个工作区的额度显示给下一个工作区。原生标识和指纹都留在 Rust 进程内。切换模型保留行 ID，刷新详情缓存键。切换工作区、用户或路由策略同时更换两者。
+
+`signedOut` 只返回当前状态，不伪造 account row 或 `activeId`。envelope 固定 `readOnlySnapshot:true`、`canSwitch:false`、`canManageDesktop:false`，拒绝账号切换、非 desktop 入口与凭据字段。公开预测和铃铛见[重置动态](2026-12-29-rust-account-reset-outlook.md)。
 
 ## Existing decisions reviewed
 

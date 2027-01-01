@@ -7,14 +7,14 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     ptr,
     sync::Mutex,
     time::UNIX_EPOCH,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-    FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    FileBasicInfo, GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
 };
 
@@ -24,6 +24,9 @@ const MAX_HEADER: u64 = 16 * MAX_MANIFEST;
 /// Installation metadata is only suitable for display, never for launching a program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefaultApplication {
+    Codex,
+    Claude,
+    Deepseek,
     AntigravityApp,
     AntigravityIde,
     AntigravityCli,
@@ -61,26 +64,78 @@ pub(super) fn discover_antigravity(roots: &[PathBuf], home: Option<&Path>) -> BT
         .collect()
 }
 
-pub fn identify_default_application(path: &Path) -> Option<(DefaultApplication, PathBuf)> {
-    let raw = path.to_str()?;
-    if raw.chars().any(char::is_control)
+/// Reject alternate streams, mapped network drives and device paths before opening a file.
+pub fn local_application_path(path: &Path) -> bool {
+    let Some(raw) = path.to_str() else {
+        return false;
+    };
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let Prefix::Disk(letter) = prefix.kind() else {
+        return false;
+    };
+    if !path.is_absolute()
+        || raw.trim() != raw
+        || raw.encode_utf16().count() > 32767
+        || raw.chars().any(char::is_control)
+        || raw[2..].contains(':')
         || raw
             .split(['/', '\\'])
             .any(|part| matches!(part, "." | ".."))
     {
+        return false;
+    }
+    let drive = [letter as u16, b':' as u16, b'\\' as u16, 0];
+    // DRIVE_REMOVABLE or DRIVE_FIXED.
+    matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3)
+}
+
+fn desktop_package(root: &Path, image: &Path, application: DefaultApplication) -> Option<()> {
+    use super::msix;
+    let _bundle = open_member(root, "resources/app.asar")
+        .or_else(|| open_member(root, "resources/app/package.json"))?;
+    if !has_product_version(image) {
+        return None;
+    }
+    // Packaged desktop clients must be the GUI of a current user registration.
+    for ancestor in root.ancestors() {
+        if !ancestor.join("AppxManifest.xml").try_exists().ok()? {
+            continue;
+        }
+        let (family, names): (_, &[&str]) = match application {
+            DefaultApplication::Codex => (msix::CODEX, msix::CODEX_GUI),
+            DefaultApplication::Claude => (msix::CLAUDE, &["Claude.exe"]),
+            _ => return None,
+        };
+        return msix::roots(family)
+            .ok()?
+            .iter()
+            .any(|package| msix::gui(package, names).ok().flatten().as_deref() == Some(image))
+            .then_some(());
+    }
+    Some(())
+}
+
+pub fn identify_default_application(path: &Path) -> Option<(DefaultApplication, PathBuf)> {
+    // Scans supply canonical paths. Manual choices have to pass the ordinary
+    // drive-letter check on their original spelling as well.
+    let raw = path.to_str()?;
+    let ordinary = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    if !local_application_path(Path::new(ordinary)) {
         return None;
     }
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-    if !matches!(
-        name.as_str(),
-        "antigravity.exe" | "antigravity ide.exe" | "antigravity-ide.exe" | "agy.exe" | "zcode.exe"
-    ) {
-        return None;
-    }
     let root = safe_root(path.parent()?).ok()??;
     let mut file = open_member(&root, path.file_name()?.to_str()?)?;
     let canonical = opened_file_path(&file).ok()?;
     let application = match name.as_str() {
+        "codex.exe" | "chatgpt.exe" => DefaultApplication::Codex,
+        "claude.exe" | "claude desktop.exe" => DefaultApplication::Claude,
+        "dsh desktop.exe"
+        | "deepseek harness.exe"
+        | "deepseekharness.exe"
+        | "deepseek-harness.exe" => DefaultApplication::Deepseek,
         "agy.exe" => {
             verify_cli(&root, &mut file)?;
             DefaultApplication::AntigravityCli
@@ -92,8 +147,15 @@ pub fn identify_default_application(path: &Path) -> Option<(DefaultApplication, 
             }
             DefaultApplication::Zcode
         }
-        _ => identify_gui(&root)?,
+        "antigravity.exe" | "antigravity ide.exe" | "antigravity-ide.exe" => identify_gui(&root)?,
+        _ => return None,
     };
+    if matches!(
+        application,
+        DefaultApplication::Codex | DefaultApplication::Claude | DefaultApplication::Deepseek
+    ) {
+        desktop_package(&root, &canonical, application)?;
+    }
     if opened_file_path(&file).ok()? != canonical || has_reparse_component(path).ok()? {
         return None;
     }

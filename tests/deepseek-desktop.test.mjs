@@ -10,13 +10,16 @@ await writeFile(configPath,JSON.stringify({token:'fixture-secret',endpoint}));
 const handlers=new Map(),calls=[],disposers=[];let pluginReads=0,modelReads=0,promptAccepted=true;
 const defaultSelection={provider:'deepseek',model:'chat',reasoningEffort:'high'};
 const row={sessionId:'session-one',cwd:folder,running:true,updatedAt:1,projections:{asOfSeq:3,values:{title:'Fixture',todos:[{content:'check',status:'in_progress'}],modelSelection:{next:{provider:'deepseek',model:'chat',reasoningEffort:'high'}}}}};
-const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},sessionController:{list:async()=>({items:[row]}),projections:async()=>({kind:'sequenced',asOfSeq:3}),events:async()=>({cursor:3,records:[{event:{seq:1,type:'request/header',data:{token:'PRIVATE'}}},{event:{seq:2,type:'user/message',data:{content:[{type:'text',text:'hello'}]}}}],hasMore:false}),
+const ctx={profileContext:{runtimeVersion:'0.4.0-rc.2'},sessionController:{list:async()=>({items:[row]}),projections:async()=>({kind:'sequenced',asOfSeq:3}),events:async()=>({cursor:3,records:[{event:{seq:1,type:'request/header',data:{token:'PRIVATE'}}},{event:{seq:2,type:'user/message',data:{content:[{type:'text',text:'hello'}]}}}],hasMore:false}),
   prompt:async value=>{calls.push(value);return {accepted:promptAccepted};},cancel:async value=>calls.push(value),selectModel:async value=>{calls.push(value);return {selected:{...value,reasoningEffort:'high'}};},create:async value=>{calls.push(value);return value;}},
   modelController:{catalog:async()=>{modelReads++;return {default:defaultSelection,groups:[{id:'deepseek',name:'DeepSeek API',models:[{id:'chat',name:'Chat',reasoning:{efforts:[{id:'high'}],defaultEffort:'high'}}]},{id:'deepseek-account',name:'DeepSeek Account',models:[{id:'chat',name:'Chat'}]}]};}},
   pluginInventory:{list:async()=>{pluginReads++;return {entries:[{moduleName:'@deepseek-ai/dsh-skill-office',enabled:true,fiberPhase:'active',meta:{title:{'zh-CN':'Office 文档'}}}],agentPresets:[{id:'default',rows:[{moduleName:'@deepseek-ai/dsh-skill-office',enabled:true,fiberPhase:'active'},{moduleName:'@deepseek-ai/dsh-tool-browser',enabled:false,fiberPhase:null}]}]};}},
   sessionSkillCatalog:{list:async()=>({skills:[{name:'review',description:'Review'}]})},permissionPresets:{catalog:()=>({options:[{value:'default',name:'Default'},{value:'full-access',name:'Full access'}]})},workspaceRegistry:{list:()=>[]},agents:{list:()=>[],get:()=>({session:{id:'native-session'}})},on:(name,fn)=>handlers.set(name,fn),effect:setup=>{const dispose=setup();disposers.push(dispose);return dispose;}};
 await apply(ctx,{configPath});const {port}=JSON.parse(await readFile(endpoint,'utf8'));
-const request=async(action,body={},token='fixture-secret',sid='session-one')=>{const response=await fetch(`http://127.0.0.1:${port}/mobile`,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,sid,body})});return response;};
+const request=(action,body={},token='fixture-secret',sid='session-one')=>fetch(`http://127.0.0.1:${port}/mobile`,{
+  method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  body:JSON.stringify({action,sid,body:{revision:15,...body}}),
+});
 try{
   let runtime=await(await request('lifecycle')).json();assert.equal(runtime.complete,true);assert.equal(runtime.sessions.length,0);
   ctx.agents.list=()=>[{id:'hidden-child',status:'running'}];runtime=await(await request('lifecycle')).json();assert.equal(runtime.sessions[0].status,'active');assert.equal(runtime.sessions[0].runtimeKnown,true);
@@ -29,9 +32,9 @@ try{
   assert.deepEqual(session.contextUsage,{usedTokens:120,contextWindow:1000,pressureTokens:100,estimated:true});
   delete row.projections.values.contextPressure;delete row.projections.values.permissions;
   const readsBeforeIdentity=modelReads;
-  assert.deepEqual(await(await request('identity')).json(),{connected:true,bridgeRevision:13});
+  assert.deepEqual(await(await request('identity')).json(),{connected:true,bridgeRevision:15});
   assert.equal(modelReads,readsBeforeIdentity);
-  const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,13);
+  const initialStatus=await(await request('status')).json();assert.equal(initialStatus.configured,false);assert.equal(initialStatus.bridgeRevision,15);
   assert.equal(initialStatus.sessionEvents,true);
   const watch=async(cursor,waitMs=0)=>{
     const response=await request('watch-session',{cursor,waitMs});
@@ -41,6 +44,7 @@ try{
     return value.cursor;
   };
   const startCursor=await watch();
+  assert.equal((await request('watch-session',{cursor:startCursor,revision:12})).status,400);
   handlers.get('agent/status')({agent:{id:'other'},status:'idle'});
   assert.equal(await watch(startCursor,5),startCursor);
   const onChange=watch(startCursor,2200);
@@ -223,6 +227,10 @@ try{
   assert.equal(snap.capabilities.standaloneSuggestions,true);
   assert.equal(snap.session.suggestionSeq,3);
   const draft={seq:3,parent:'deepseek/chat',model:'deepseek/chat',prompt:'fixture',input:'[{}]',effort:'high'};
+  for(const revision of [undefined,12,13,14,'15',16]){
+    assert.equal((await request('prediction',{...draft,revision})).status,400);
+  }
+  assert.equal(sampled.length,0);
   assert.deepEqual(await(await request('prediction',draft)).json(),{text:JSON.stringify({suggestion:'go'})});
   assert.equal(sampled[0].system,'fixture');assert.equal(sampled[0].reasoningEffort,'high');
   assert.equal(sampled[0].tools,undefined);assert.equal(sampled[0].sessionId,undefined);

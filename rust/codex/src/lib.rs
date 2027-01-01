@@ -6,7 +6,9 @@ mod async_questions;
 pub mod catalog;
 pub mod creation;
 mod diagnostics;
+mod global_state;
 mod history;
+pub mod hosted;
 pub mod identity;
 mod index;
 pub mod live;
@@ -18,8 +20,9 @@ pub mod timeline;
 mod turns;
 
 pub use async_questions::{
-    reply_text as async_question_reply_text, requests as async_question_requests,
-    submission_id as async_question_submission_id,
+    prepare_async_question_answer, reply_text as async_question_reply_text,
+    requests as async_question_requests, submission_id as async_question_submission_id,
+    visible_async_question_request,
 };
 pub use bridge_domain::{HistoryDetail, HistoryPage, HistoryRole, HistoryRow};
 pub use history::ImageLocator;

@@ -171,6 +171,102 @@ async fn helper_reads_only_the_selected_home_without_interpreters() -> Result<()
             0o700
         );
     }
+    // A later helper process must honor the same signed file selection without
+    // a Python/Node interpreter or a workspace file to reconstruct its contents.
+    let contents = "😀saved".repeat(4_000);
+    let mut saved = fs::OpenOptions::new().append(true).open(&file)?;
+    use std::io::Write;
+    writeln!(
+        saved,
+        "\n{}",
+        serde_json::json!({"type":"response_item","payload":{"type":"fileChange","status":"completed","metadata":{"secret":"private"},"changes":[{"path":"saved.rs","kind":{"type":"add"},"diff":contents}]}})
+    )?;
+    drop(saved);
+    let Response::HistoryPage(files) = query_helper(
+        &home,
+        &codex_home,
+        &helper_cache,
+        Query::HistoryPage {
+            thread,
+            before: None,
+            limit: 100,
+        },
+    )
+    .await?
+    else {
+        panic!("expected file history")
+    };
+    let file_row = files
+        .rows
+        .iter()
+        .find(|row| {
+            row.activity
+                .as_ref()
+                .is_some_and(|activity| activity.kind == "fileChange")
+        })
+        .unwrap();
+    let request = bridge_domain::HistoryFileRequest {
+        selection: uuid::Uuid::new_v4(),
+        offset: 0,
+        sources: vec![bridge_domain::HistoryFileSource {
+            cursor: file_row.cursor.clone(),
+            version: file_row.version.clone(),
+            file_index: 0,
+        }],
+    };
+    let Response::HistoryFilePatch(first) = query_helper(
+        &home,
+        &codex_home,
+        &helper_cache,
+        Query::HistoryFilePatch {
+            thread,
+            request: request.clone(),
+        },
+    )
+    .await?
+    else {
+        panic!("expected saved file patch")
+    };
+    assert!(first.available && first.complete_file);
+    assert_eq!(first.selection, request.selection);
+    assert_eq!(first.path, "saved.rs");
+    assert_eq!(first.next, Some(16_000));
+    let mut next = request.clone();
+    next.offset = 16_000;
+    let Response::HistoryFilePatch(tail) = query_helper(
+        &home,
+        &codex_home,
+        &helper_cache,
+        Query::HistoryFilePatch {
+            thread,
+            request: next,
+        },
+    )
+    .await?
+    else {
+        panic!("expected saved file continuation")
+    };
+    assert!(tail.next.is_none());
+    assert_eq!(tail.offset, 16_000);
+    assert_eq!(
+        first.text + &tail.text,
+        format!("@@ -0,0 +1,1 @@\n+{contents}\n\\ No newline at end of file\n")
+    );
+    let mut invalid = request;
+    invalid.sources[0].version = "0".repeat(24);
+    assert!(matches!(
+        query_helper(
+            &home,
+            &codex_home,
+            &helper_cache,
+            Query::HistoryFilePatch {
+                thread,
+                request: invalid
+            }
+        )
+        .await?,
+        Response::Unavailable
+    ));
     let outside = codex_home.join("outside.jsonl");
     fs::copy(file, &outside)?;
     db.execute("UPDATE threads SET rollout_path=?1", [outside.to_str()])?;

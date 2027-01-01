@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {webcrypto,createHmac}=require('node:crypto');
-const config={cwd:'/gateway-b',request:'request.json',response:'response.json',token:'fixture',generation:'generation-b',inspectionMarker:'current-attempt',reconnect:true,connectorRevision:20};
+const config={cwd:'/gateway-b',request:'request.json',response:'response.json',token:'fixture',generation:'generation-b',inspectionMarker:'current-attempt',reconnect:true,connectorRevision:21};
 const source=fs.readFileSync('bridge/clients/claude/connector.js','utf8').replace('__BRIDGE_CONFIG__',JSON.stringify(config));
 function fixture(old,ownerCwd='/gateway-a'){
  let stopped=0,writes=0,starts=0,errors=[];

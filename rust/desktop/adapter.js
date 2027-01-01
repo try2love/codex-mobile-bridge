@@ -7,6 +7,7 @@
   const platform = navigator.platform.startsWith('Win') ? 'win32' : navigator.platform.startsWith('Mac') ? 'darwin' : 'linux';
   const bridge = {
     desktopServiceMode: 'cli-only',
+    cloudProfilesReadOnly: true,
     platform,
     setTitle(title) {
       if (typeof title !== 'string' || title.length < 1 || title.length > 200 || /[\u0000-\u001f]/.test(title)) {
@@ -38,13 +39,14 @@
     'appearance', 'desktopSessions', 'networkSettings', 'networkAdaptation', 'notificationWatches',
     'checkUpdate', 'skipUpdate', 'installUpdate', 'updateVersions', 'downloadUpdate', 'updateCache',
     'transferSettings', 'devices', 'cloud', 'cloudStatus', 'installCloudflared', 'checkCloudflared',
-    'copyServerDiagnostics', 'codexIdentity', 'codexPreflight', 'codexCatalog', 'codexQuota', 'codexProfileSnapshot', 'codexAccountSwitchPreflight', 'codexSessions', 'codexHistory', 'codexSessionStatus', 'codexDiagnostics', 'codexRevisions', 'codexRemoteHosts', 'codexRemoteSessions', 'codexRemoteHistory', 'codexRemoteModelCatalog', 'codexRemoteObserve', 'codexRemoteInstallHelper', 'wslTargets', 'wslRunningDistributions', 'wslLegacyTargetPreview', 'wslImportLegacyTargets', 'codexWslSessions', 'codexWslHistory', 'codexWslObserve', 'codexWslStop', 'codexWslSend', 'codexSessionCreationModels', 'codexSessionCreate', 'codexSessionResume', 'codexSessionSend', 'codexSessionRename', 'codexSessionCompact', 'codexSessionArchive', 'codexSessionOrganization', 'codexSessionDelete', 'codexSessionStop', 'codexSessionApprovals', 'codexSessionRespond', 'codexSessionQuestions', 'codexSessionAnswer', 'codexSessionModelCatalog', 'codexSessionModel', 'codexSessionSkills', 'gitStatus', 'gitDiff', 'gitHistory', 'gitCommitDetail', 'gitHistoricalDiff', 'gitBranches', 'workspaceList', 'workspaceInfo', 'workspacePreview', 'claudeSessions', 'claudeHistory', 'claudeSessionModels', 'claudeSessionResume', 'claudeSessionSend', 'claudeSessionStop', 'serverSetup', 'tailscaleSetup', 'tailscaleAuthorize', 'connectionCredentials',
+    'copyServerDiagnostics', 'codexIdentity', 'codexPreflight', 'codexCatalog', 'codexQuota', 'codexProfileSnapshot', 'codexAccountSwitchPreflight', 'codexSessions', 'codexHistory', 'codexSessionStatus', 'codexDiagnostics', 'codexRevisions', 'codexRemoteHosts', 'codexRemoteSessions', 'codexRemoteHistory', 'codexRemoteModelCatalog', 'codexRemoteObserve', 'codexRemoteInstallHelper', 'wslTargets', 'wslRunningDistributions', 'wslLegacyTargetPreview', 'wslImportLegacyTargets', 'codexWslSessions', 'codexWslHistory', 'codexWslObserve', 'codexWslStop', 'codexWslSend', 'codexSessionCreationModels', 'codexSessionCreate', 'codexSessionResume', 'codexSessionSend', 'codexSessionRename', 'codexSessionCompact', 'codexSessionArchive', 'codexSessionOrganization', 'codexSessionDelete', 'codexSessionStop', 'codexSessionApprovals', 'codexSessionRespond', 'codexSessionQuestions', 'codexSessionAnswer', 'codexSessionSkipQuestion', 'codexSessionModelCatalog', 'codexSessionModel', 'codexSessionSkills', 'gitStatus', 'gitDiff', 'gitHistory', 'gitCommitDetail', 'gitHistoricalDiff', 'gitBranches', 'workspaceList', 'workspaceInfo', 'workspacePreview', 'claudeSessions', 'claudeHistory', 'claudeSessionModels', 'claudeSessionResume', 'claudeSessionSend', 'claudeSessionStop', 'serverSetup', 'tailscaleSetup', 'tailscaleAuthorize', 'connectionCredentials',
     'readCredentials', 'webhookEndpoint', 'accounts', 'cliAccess', 'harness', 'account', 'testNotification',
     'claudeSessionCreate', 'zcodeOfficialParseLink', 'zcodeOfficialSaveLink', 'zcodeOfficialReadLink', 'zcodeOfficialAuthStatus', 'zcodeOfficialLoginStatus', 'zcodeOfficialLoginStart', 'zcodeOfficialLoginCancel', 'zcodeOfficialPrepare', 'zcodeOfficialConnect', 'zcodeOfficialBrowse', 'zcodeOfficialHistory', 'zcodeOfficialDisconnect', 'zcodeOfficialForget',
     'exportDeployment', 'copyDeployment', 'checkEntry', 'choose', 'copy',
     'codexRemoteStop', 'codexRemoteSend', 'codexCliCreation', 'codexRemoteCreation', 'codexWslCreation',
     'codexSessionModes', 'codexSessionGoal', 'codexSessionContinueTask',
     'codexSessionConnections', 'codexSessionRelease',
+    'codexSessionDetach',
     'claudeSessionConnections', 'claudeSessionRelease',
     'claudeSessionSkills', 'claudeSessionArchive', 'claudeSessionFork',
     'codexSubagents',

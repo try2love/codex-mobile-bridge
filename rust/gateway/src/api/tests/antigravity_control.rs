@@ -5,6 +5,8 @@ use native_fixture::Fixture;
 const CID: &str = "12345678-1234-4234-9234-123456789012";
 const BASE: &str = "/api/desktop-sessions/antigravity";
 
+mod side_chat;
+
 fn state(active: bool, command: &str) -> Value {
     let mut summary = json!({"trajectoryId":"native-trajectory","stepCount":3,"status":"CASCADE_RUN_STATUS_IDLE"});
     if active {
@@ -116,6 +118,11 @@ pub(super) fn serve_browser(
     let mut waiting = true;
     let mut active = true;
     let mut sent = false;
+    let mut side = None;
+    let mut side_sent = false;
+    let brain = native.home.join(".gemini/antigravity/brain");
+    let uri = url::Url::from_directory_path(&project).unwrap();
+    let metadata = json!({"workspaceUris":[uri.as_str()]});
     native.serve_requests(256, move |method, body| match method {
         "GetUserStatus" => {
             let mut status = models();
@@ -127,6 +134,11 @@ pub(super) fn serve_browser(
         "GetSlashCommands" => commands(),
         "GetAllCascadeTrajectories" => {
             let mut summary = state(active, "fixture-command");
+            summary["trajectorySummaries"][CID]["trajectoryType"] = json!("CORTEX_TRAJECTORY_TYPE_CASCADE");
+            summary["trajectorySummaries"][CID]["trajectoryMetadata"] = metadata.clone();
+            if side_sent {
+                side_chat::add_child(&mut summary,side.as_deref().unwrap());
+            }
             if !waiting {
                 summary["trajectorySummaries"][CID]["waitingSteps"] = json!([]);
             }
@@ -146,6 +158,28 @@ pub(super) fn serve_browser(
             assert!(!waiting && active);
             assert_eq!(body["cascade_id"], CID);
             active = false;
+            json!({})
+        }
+        "StartCascade" => {
+            assert!(side.is_none() && sent);
+            assert_eq!(body["baseTrajectoryIdentifier"]["cascadeId"],CID);
+            side = Some(body["cascadeId"].as_str().unwrap().to_owned());
+            json!({"cascadeId":side})
+        }
+        "GetCascadeTrajectory" => {
+            assert_eq!(body["cascadeId"],json!(side));
+            json!({"trajectory":{"cascadeId":side,"trajectoryType":"CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION",
+                "metadata":metadata,"parentReferences":[{"trajectoryType":"CORTEX_TRAJECTORY_TYPE_CASCADE","conversationId":CID}]}})
+        }
+        "SendUserCascadeMessage" if side.is_some() => {
+            assert!(!side_sent);
+            assert_eq!(body["cascadeId"],json!(side));
+            assert_eq!(body["cascadeConfig"]["plannerConfig"]["requestedModel"]["model"],"MODEL_HIGH");
+            assert_eq!(body["items"],json!([{"text":"Separate question"}]));
+            let logs=brain.join(side.as_deref().unwrap()).join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            std::fs::write(logs.join("transcript.jsonl"),json!({"type":"USER_INPUT","content":"Separate question"}).to_string()).unwrap();
+            side_sent=true;
             json!({})
         }
         "SendUserCascadeMessage" => {
@@ -402,6 +436,13 @@ async fn antigravity_tool_approval_expires_on_stop_reconnect_and_turn_change() -
         );
         assert!(!page.to_string().contains("never-forward"));
         let answer = json!({"id":Uuid::new_v4(),"sessionId":native.id,"requestId":page["session"]["requests"][0]["id"],"decision":"accept"});
+        // The CLI keeps polling while the user reads the card. Exercise that
+        // lease before answering so a slow detail read cannot stand in for a
+        // change of turn, connection, or stop target.
+        assert_eq!(
+            antigravity::hook_result(&fixture.service, ticket).await?["wait"],
+            json!(ticket)
+        );
         for code in [StatusCode::OK, StatusCode::CONFLICT] {
             let server = reads(&native, active.clone());
             assert_eq!(post(&fixture, "respond", answer.clone()).await.0, code);

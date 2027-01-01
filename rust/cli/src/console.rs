@@ -55,7 +55,7 @@ pub async fn run(
         let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
         loop {
             terminal.draw(|frame| screen::render(frame, &view))?;
-            let text_input = matches!(view, View::Setup(_) | View::Devices(_) | View::Ssh(_));
+            let text_input = matches!(view, View::Setup(_) | View::Devices(_) | View::Ssh(_) | View::Cloud(_));
             let confirm_stop = matches!(view, View::Status { confirm_stop: true, .. });
             let migration_prompt = matches!(view, View::LegacyMigration { .. });
             tokio::select! {
@@ -77,6 +77,7 @@ pub async fn run(
 
 async fn update_status(directory: &Directory, view: &mut View) {
     let active = match view {
+        View::Cloud(panel) => Some(panel.instance),
         View::Harness(panel) => Some(panel.instance),
         View::Hook { instance, .. } => Some(*instance),
         View::Devices(panel) => Some(panel.status.instance_id),
@@ -89,7 +90,7 @@ async fn update_status(directory: &Directory, view: &mut View) {
                 View::Harness(panel) => panel.tick(directory).await,
                 View::Devices(panel) => panel.tick(directory).await,
                 View::Ssh(panel) => panel.tick(),
-                View::Hook { .. } => {}
+                View::Hook { .. } | View::Cloud(_) => {}
                 _ => unreachable!(),
             },
             state => {
@@ -200,12 +201,17 @@ async fn handle(action: Action, directory: &Directory, view: &mut View) -> Resul
         };
         return Ok(false);
     }
-    if matches!(view, View::Devices(_) | View::Ssh(_) | View::Harness(_)) {
-        let editing = matches!(view, View::Devices(panel) if panel.editing());
+    if matches!(
+        view,
+        View::Devices(_) | View::Ssh(_) | View::Harness(_) | View::Cloud(_)
+    ) {
+        let editing = matches!(view, View::Devices(panel) if panel.editing())
+            || matches!(view, View::Cloud(panel) if panel.editing());
         if !editing && matches!(action, Action::Input('q' | 'Q')) {
             return Ok(true);
         }
         let leave = match view {
+            View::Cloud(panel) => panel.handle(action, directory).await,
             View::Harness(panel) => panel.handle(action, directory).await,
             View::Devices(panel) => panel.handle(action, directory).await,
             View::Ssh(panel) => panel.handle(action, directory),
@@ -324,6 +330,14 @@ async fn handle(action: Action, directory: &Directory, view: &mut View) -> Resul
     };
     match action {
         Action::Escape => *confirm_stop = false,
+        Action::Input('c' | 'C') if !*confirm_stop => {
+            if let Some(current) = status {
+                match crate::cloud::Panel::open(directory, current.instance_id).await {
+                    Ok(panel) => *view = View::Cloud(Box::new(panel)),
+                    Err(error) => *message = format!("云账号不可用。{error}"),
+                }
+            }
+        }
         Action::Input('w' | 'W') if !*confirm_stop => {
             if let Some(current) = status {
                 match crate::harness::Panel::open(directory, current.instance_id).await {

@@ -1,5 +1,6 @@
 //! Linux PTYs use the original workspace protocol, with the same login, thread
 //! and input receipts on both the polling and WebSocket transports.
+pub(super) mod remote;
 mod socket;
 
 use super::{RequestClient, Shared, TerminalQuery, error};

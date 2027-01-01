@@ -7,16 +7,15 @@ const {createHash, verify} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const version = '2.2.2';
-const stem = 'Codex-Mobile-Bridge-' + version + '-Windows-x64';
-const installer = stem + '-Setup.exe';
-const zip = stem + '.zip';
 const uninstaller = 'Uninstall Codex Mobile Bridge.exe';
 const sevenZip = path.join(process.env.ProgramFiles, '7-Zip', '7z.exe');
 
 // The official update envelope signs the ZIP. Pin the separate NSIS asset
 // from the same GitHub release, then compare the extracted program trees.
-const setupDigest = '3e4ce71691d2529862037a99c5759086afbbb2bde92f11307ce88b2cb2c504b9';
+const setupDigests = new Map([
+  ['2.2.2', '3e4ce71691d2529862037a99c5759086afbbb2bde92f11307ce88b2cb2c504b9'],
+  ['2.2.3', '9902b649e26672fe3ce9a49d07041fa1cc7734def8209693fa367bd9cee70862'],
+]);
 // electron-builder includes this helper only in the pinned NSIS payload.
 const setupHelper = ['resources/elevate.exe', '9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37'];
 
@@ -26,7 +25,7 @@ function digest(file) {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function verifyRelease(directory) {
+function verifyRelease(directory, version, zip, installer) {
   const envelope = JSON.parse(fs.readFileSync(path.join(directory, 'bridge-update.json'), 'utf8'));
   const payload = Buffer.from(envelope.payload, 'base64');
   const key = fs.readFileSync(path.join(__dirname, '../desktop/features/updates/update-public-key.pem'));
@@ -39,7 +38,7 @@ function verifyRelease(directory) {
   assert.deepEqual(release.assets['win32-x64'], {
     name: zip, size: fs.statSync(archive).size, sha256: digest(archive),
   });
-  assert.equal(digest(path.join(directory, installer)), setupDigest);
+  assert.equal(digest(path.join(directory, installer)), setupDigests.get(version));
 }
 
 function inventory(directory) {
@@ -64,8 +63,12 @@ function extract(archive, target, ...names) {
   });
 }
 
-function prepare(directory, work) {
-  verifyRelease(directory);
+function prepare(directory, work, version) {
+  assert.ok(setupDigests.has(version), 'Unknown Windows migration baseline');
+  const stem = 'Codex-Mobile-Bridge-' + version + '-Windows-x64';
+  const installer = stem + '-Setup.exe';
+  const zip = stem + '.zip';
+  verifyRelease(directory, version, zip, installer);
   fs.mkdirSync(work);
   const setup = path.join(directory, installer);
   const original = path.join(work, 'original');
@@ -90,5 +93,6 @@ function prepare(directory, work) {
 }
 
 assert.equal(process.platform, 'win32');
-assert.equal(process.argv.length, 4);
-prepare(path.resolve(process.argv[2]), path.resolve(process.argv[3]));
+const [, , directory, work, version = '2.2.2'] = process.argv;
+assert.ok(directory && work && process.argv.length <= 5);
+prepare(path.resolve(directory), path.resolve(work), version);

@@ -39,6 +39,9 @@ pub(crate) struct Gateway {
     pub auth: Arc<Auth>,
     pub display_id: String,
     pub display: Arc<Mutex<DisplayPreferences>>,
+    pub pins: bridge_app::SessionPins,
+    pub session_display: Arc<bridge_app::DisplayMetadata>,
+    pub native_projects: Arc<bridge_app::OrganizationCommands>,
     pub account_usage: Arc<bridge_codex::accounts::AccountUsageCache>,
     pub outlook: Arc<Mutex<crate::accounts::outlook::Outlook>>,
     pub library: Arc<dyn Library>,
@@ -80,6 +83,7 @@ pub(crate) struct Gateway {
     pub mobile_events: Arc<crate::mobile_events::MobileEvents>,
     pub notification_lock: Arc<Mutex<()>>,
     pub notification_wakeup: Arc<tokio::sync::Notify>,
+    pub system_notifications: Arc<crate::notifications::system::Sources>,
     pub shutdown: CancellationToken,
     pub terminals: Arc<TerminalManager>,
     #[cfg(target_os = "linux")]
@@ -182,6 +186,8 @@ impl WslDistributionInventory for PlatformWslDistributionInventory {
 
 pub struct RunningGateway {
     entries: Vec<Arc<Gateway>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) cloud_entry: Arc<Gateway>,
     shutdown: CancellationToken,
     task: Option<JoinHandle<Result<()>>>,
 }
@@ -223,6 +229,9 @@ impl RunningGateway {
         let display = DisplayPreferences::open(directory)?;
         let display_revision = display.snapshot().revision;
         let display = Arc::new(Mutex::new(display));
+        let pins = crate::api::pins::local(directory, &profile);
+        let session_display = Arc::new(bridge_app::DisplayMetadata::new(directory.root()));
+        let native_projects = Arc::new(bridge_app::OrganizationCommands::new(directory.root()));
         let account_usage = Arc::new(bridge_codex::accounts::AccountUsageCache::default());
         let outlook = Arc::new(Mutex::new(crate::accounts::outlook::Outlook::open(
             directory,
@@ -300,75 +309,91 @@ impl RunningGateway {
         let mobile_events = crate::mobile_events::MobileEvents::new(directory.root());
         let notification_lock = Arc::new(Mutex::new(()));
         let notification_wakeup = Arc::new(tokio::sync::Notify::new());
+        let system_notifications = Arc::new(crate::notifications::system::Sources::new(
+            listeners
+                .iter()
+                .map(TcpListener::local_addr)
+                .collect::<std::io::Result<Vec<_>>>()?,
+        ));
         let transfer_usage = Arc::new(TransferUsageStore::open(directory)?);
         let auth = Arc::new(
             Auth::open(&profile, AuthStateStore::open(directory)?)?
                 .with_lan(lan.public)
                 .with_transfer_usage(transfer_usage),
         );
+        let entry = |address: SocketAddr, local_management| {
+            Arc::new(Gateway {
+                directory: directory.clone(),
+                origin: crate::lan::origin(address),
+                local_management,
+                instance,
+                auth: auth.clone(),
+                display_id: auth.gateway_id(),
+                display: display.clone(),
+                pins: pins.clone(),
+                session_display: session_display.clone(),
+                native_projects: native_projects.clone(),
+                account_usage: account_usage.clone(),
+                outlook: outlook.clone(),
+                library: library.clone(),
+                history_scans: Default::default(),
+                codex_images: Default::default(),
+                remote_library_factory: remote_library_factory.clone(),
+                wsl_remote_library_factory: wsl_remote_library_factory.clone(),
+                wsl_remote_writer_factory: wsl_remote_writer_factory.clone(),
+                wsl_inventory: wsl_inventory.clone(),
+                wsl_targets: wsl_targets.clone(),
+                remote_slots: remote_slots.clone(),
+                download_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+                catalog_reader: catalog_reader.clone(),
+                skill_catalog_reader: skill_catalog_reader.clone(),
+                codex: codex.clone(),
+                claude: claude.clone(),
+                claude_controls: crate::api::claude_control::Controls::from_environment(),
+                zcode: zcode.clone(),
+                antigravity: antigravity.clone(),
+                antigravity_images: Default::default(),
+                antigravity_controls: Default::default(),
+                deepseek: deepseek.clone(),
+                deepseek_controls: Default::default(),
+                deepseek_images: Default::default(),
+                receipts: receipts.clone(),
+                project_registry: project_registry.clone(),
+                cli_project_registry: cli_project_registry.clone(),
+                profile_root: directory.root().to_path_buf(),
+                uploads: uploads.clone(),
+                creation_factory: Arc::new(LocalCreationFactory),
+                creation_slots: Arc::new(tokio::sync::Semaphore::new(1)),
+                live_sessions: live_sessions.clone(),
+                codex_predictions: Default::default(),
+                delete_locks: delete_locks.clone(),
+                async_question_locks: async_question_locks.clone(),
+                resume_lock: resume_lock.clone(),
+                profile: profile.clone(),
+                codex_enabled: codex_enabled.clone(),
+                profile_write_lock: profile_write_lock.clone(),
+                updates: updates.clone(),
+                mobile_updates: mobile_updates.clone(),
+                mobile_events: mobile_events.clone(),
+                notification_lock: notification_lock.clone(),
+                notification_wakeup: notification_wakeup.clone(),
+                system_notifications: system_notifications.clone(),
+                shutdown: shutdown.clone(),
+                terminals: terminals.clone(),
+                #[cfg(target_os = "linux")]
+                harness: harness.clone(),
+            })
+        };
         let entries = listeners
             .iter()
             .map(|listener| {
                 let address = listener.local_addr()?;
-                Ok(Arc::new(Gateway {
-                    directory: directory.clone(),
-                    origin: crate::lan::origin(address),
-                    local_management: address.ip().is_loopback(),
-                    instance,
-                    auth: auth.clone(),
-                    display_id: auth.gateway_id(),
-                    display: display.clone(),
-                    account_usage: account_usage.clone(),
-                    outlook: outlook.clone(),
-                    library: library.clone(),
-                    history_scans: Default::default(),
-                    codex_images: Default::default(),
-                    remote_library_factory: remote_library_factory.clone(),
-                    wsl_remote_library_factory: wsl_remote_library_factory.clone(),
-                    wsl_remote_writer_factory: wsl_remote_writer_factory.clone(),
-                    wsl_inventory: wsl_inventory.clone(),
-                    wsl_targets: wsl_targets.clone(),
-                    remote_slots: remote_slots.clone(),
-                    download_slots: Arc::new(tokio::sync::Semaphore::new(2)),
-                    catalog_reader: catalog_reader.clone(),
-                    skill_catalog_reader: skill_catalog_reader.clone(),
-                    codex: codex.clone(),
-                    claude: claude.clone(),
-                    claude_controls: crate::api::claude_control::Controls::from_environment(),
-                    zcode: zcode.clone(),
-                    antigravity: antigravity.clone(),
-                    antigravity_images: Default::default(),
-                    antigravity_controls: Default::default(),
-                    deepseek: deepseek.clone(),
-                    deepseek_controls: Default::default(),
-                    deepseek_images: Default::default(),
-                    receipts: receipts.clone(),
-                    project_registry: project_registry.clone(),
-                    cli_project_registry: cli_project_registry.clone(),
-                    profile_root: directory.root().to_path_buf(),
-                    uploads: uploads.clone(),
-                    creation_factory: Arc::new(LocalCreationFactory),
-                    creation_slots: Arc::new(tokio::sync::Semaphore::new(1)),
-                    live_sessions: live_sessions.clone(),
-                    codex_predictions: Default::default(),
-                    delete_locks: delete_locks.clone(),
-                    async_question_locks: async_question_locks.clone(),
-                    resume_lock: resume_lock.clone(),
-                    profile: profile.clone(),
-                    codex_enabled: codex_enabled.clone(),
-                    profile_write_lock: profile_write_lock.clone(),
-                    updates: updates.clone(),
-                    mobile_updates: mobile_updates.clone(),
-                    mobile_events: mobile_events.clone(),
-                    notification_lock: notification_lock.clone(),
-                    notification_wakeup: notification_wakeup.clone(),
-                    shutdown: shutdown.clone(),
-                    terminals: terminals.clone(),
-                    #[cfg(target_os = "linux")]
-                    harness: harness.clone(),
-                }))
+                Ok(entry(address, address.ip().is_loopback()))
             })
             .collect::<Result<Vec<_>>>()?;
+        // The account-Web router has no public listener and never inherits loopback administration.
+        #[cfg(target_os = "linux")]
+        let cloud_entry = entry(listeners[0].local_addr()?, false);
         tokio::spawn(crate::notifications::delivery_worker(entries[0].clone()));
         tokio::spawn(crate::accounts::outlook::worker(entries[0].clone()));
         tokio::spawn(crate::notifications::completion_worker(entries[0].clone()));
@@ -405,8 +430,11 @@ impl RunningGateway {
             )?;
             result
         });
+        tokio::spawn(crate::notifications::system::worker(entries[0].clone()));
         Ok(Self {
             entries,
+            #[cfg(target_os = "linux")]
+            cloud_entry,
             shutdown,
             task: Some(task),
         })
@@ -597,6 +625,8 @@ impl RunningGateway {
             entry.terminals.shutdown().await;
         }
         self.shutdown.cancel();
+        #[cfg(target_os = "linux")]
+        self.cloud_entry.claude_controls.shutdown().await;
         for entry in &self.entries {
             entry.claude_controls.shutdown().await;
         }

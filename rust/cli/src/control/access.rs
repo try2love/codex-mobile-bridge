@@ -29,6 +29,7 @@ const DEADLINE: Duration = Duration::from_secs(8);
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
+    Cloud(super::cloud::Action),
     Harness(bridge_gateway::HarnessCommand),
     Hook(bridge_gateway::HookEvent),
     HookResult(Uuid),
@@ -64,7 +65,7 @@ struct Reply {
     result: Result<Value, String>,
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(super) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let file = match File::options()
         .read(true)
         .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
@@ -161,8 +162,15 @@ async fn execute(
     directory: &Directory,
     gateway: &RunningGateway,
     operation: Operation,
+    accounts: Option<&mut super::cloud::Accounts>,
 ) -> Result<Value> {
     match operation {
+        Operation::Cloud(action) => {
+            accounts
+                .context("请检查云账号记录及文件权限")?
+                .execute(directory, gateway, action)
+                .await
+        }
         Operation::Harness(command) => gateway.harness(command),
         Operation::Hook(event) => {
             ensure!(crate::hook::installed(directory)?);
@@ -213,7 +221,11 @@ async fn execute(
     }
 }
 
-pub(super) async fn process(directory: &Directory, gateway: &RunningGateway) -> Result<()> {
+pub(super) async fn process(
+    directory: &Directory,
+    gateway: &RunningGateway,
+    accounts: Option<&mut super::cloud::Accounts>,
+) -> Result<()> {
     let path = directory.root().join(REQUEST);
     let claimed = directory.root().join("cli-access-processing.json");
     match fs::rename(&path, &claimed) {
@@ -241,7 +253,7 @@ pub(super) async fn process(directory: &Directory, gateway: &RunningGateway) -> 
     let reply = Reply {
         instance: command.instance,
         request: command.request,
-        result: execute(directory, gateway, command.operation)
+        result: execute(directory, gateway, command.operation, accounts)
             .await
             .map_err(|error| error.to_string()),
     };
@@ -280,35 +292,35 @@ mod tests {
             )
         };
         write(instance, now()?)?;
-        assert!(process(&directory, &gateway).await.is_err());
+        assert!(process(&directory, &gateway, None).await.is_err());
         let lock = private_lock(&directory.root().join(LOCK))?;
         flock(&lock, FlockOperation::NonBlockingLockExclusive)?;
         write(Uuid::new_v4(), now()?)?;
-        assert!(process(&directory, &gateway).await.is_err());
+        assert!(process(&directory, &gateway, None).await.is_err());
         write(instance, now()? - DEADLINE.as_secs())?;
-        assert!(process(&directory, &gateway).await.is_err());
+        assert!(process(&directory, &gateway, None).await.is_err());
         write(instance, now()?)?;
         let other = root.path().join("outside");
         fs::rename(&path, &other)?;
         symlink(&other, &path)?;
-        assert!(process(&directory, &gateway).await.is_err());
+        assert!(process(&directory, &gateway, None).await.is_err());
         fs::hard_link(&other, &path)?;
-        assert!(process(&directory, &gateway).await.is_err());
+        assert!(process(&directory, &gateway, None).await.is_err());
         write(instance, now()?)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644))?;
-        assert!(process(&directory, &gateway).await.is_err());
+        assert!(process(&directory, &gateway, None).await.is_err());
         assert!(!reply.exists());
         write(instance, now()?)?;
-        process(&directory, &gateway).await?;
+        process(&directory, &gateway, None).await?;
         let result = read::<Reply>(&reply)?.context("missing device reply")?;
         assert_eq!((result.instance, result.request), (instance, request));
         assert_eq!(result.result.unwrap()["sessions"], json!([]));
         fs::remove_file(&reply)?;
-        process(&directory, &gateway).await?;
+        process(&directory, &gateway, None).await?;
         assert!(!reply.exists());
         let (proof, _) = PairingProof::prepare("http://192.168.42.1:8787");
         assert!(
-            execute(&directory, &gateway, Operation::Pair(proof))
+            execute(&directory, &gateway, Operation::Pair(proof), None)
                 .await
                 .is_err()
         );

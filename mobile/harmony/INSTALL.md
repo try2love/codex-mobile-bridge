@@ -10,7 +10,7 @@ Release 提供两个文件：
 ## 使用源码安装
 
 1. 解压源码 ZIP 到不含中文的路径。安装支持 `6.0.1(21)` SDK 的 DevEco Studio，并准备 Python 3.9 或更高版本。
-2. 在解压后的根目录运行 `python3 -B scripts/prepare-harmony.py`，生成共享网页与离线阅读资源。Windows 可将 `python3` 换为 `python`。
+2. 在仓库根目录运行 `cargo run --locked -p bridge-tools --bin prepare-harmony`，生成共享网页和离线阅读资源。
 3. 按 [构建说明](README.md#构建) 使用已有 Rust OHOS 标准库和 native SDK 构建云库，设置 `CMB_CLOUD_LIBRARY`；用 DevEco Studio 打开 `mobile/harmony`，完成依赖同步。
 4. 连接并解锁鸿蒙设备，按 IDE 的提示启用设备调试。在工程签名设置中登录自己的开发者账号，为该设备生成或选择签名与描述文件。
 5. 选择 `entry/default` 和目标设备，运行应用。应用打开后，扫码或填写原网关地址并登录。
@@ -26,7 +26,7 @@ Release 提供两个文件：
 已有官方 Command Line Tools、SDK 和 JDK 的环境可在本仓库的 Git 检出根目录执行（源码 ZIP 使用上面的 DevEco 方式）：
 
 ```sh
-python3 -B scripts/build-mobile-harmony.py \
+cargo run --locked -p bridge-tools --bin build-mobile-harmony -- \
   --tools /path/to/command-line-tools \
   --work-dir /path/to/ascii-build-directory \
   --output-dir dist/mobile-preview
@@ -38,7 +38,7 @@ python3 -B scripts/build-mobile-harmony.py \
 
 The Release includes an unsigned HAP and a source ZIP containing the HarmonyOS project, shared web resources, build scripts and licenses. An unsigned HAP cannot be installed directly on a physical device. Sign it with your own developer identity and a profile that covers your device; see [Huawei's installation requirements](https://developer.huawei.com/consumer/cn/doc/App/agc-help-releasefaq-0000001110342644/).
 
-Extract the source to an ASCII-only path. Run `python3 -B scripts/prepare-harmony.py` from its root, open `mobile/harmony` in DevEco Studio with SDK `6.0.1(21)`, build the Rust OHOS cloud library as described in README.md, set `CMB_CLOUD_LIBRARY`, sync dependencies, configure your device signing, then run `entry/default` on the connected device. Python 3.9 or later is required; Windows users can use `python`.
+Extract the source to an ASCII-only path. Run `cargo run --locked -p bridge-tools --bin prepare-harmony` from its root, open `mobile/harmony` in DevEco Studio with SDK `6.0.1(21)`, build the Rust OHOS cloud library as described in README.md, set `CMB_CLOUD_LIBRARY`, sync dependencies, configure your device signing, then run `entry/default` on the connected device.
 
 For upgrades, retain the bundle ID and signing identity and install over the existing app. Do not uninstall first: uninstalling removes saved addresses and offline records. Run the command above from a Git checkout to build an unsigned Release HAP with an existing toolchain; it never installs an SDK or creates signing credentials.
 

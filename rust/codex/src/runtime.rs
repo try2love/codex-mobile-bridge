@@ -8,12 +8,22 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+#[cfg(windows)]
+mod hosted;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum LocalEndpoint {
+    Native,
+    #[cfg(windows)]
+    Hosted(Box<RuntimeOwnerIdentity>),
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalRuntime {
     home: PathBuf,
     executable: PathBuf,
     socket_path: PathBuf,
+    endpoint: LocalEndpoint,
 }
 
 pub struct ConnectedRuntime {
@@ -38,6 +48,18 @@ impl LocalRuntime {
         }
     }
 
+    /// Availability hint only; the record cannot authorize a connection.
+    pub fn supports_live_source(home: &Path, source: bridge_domain::Source) -> bool {
+        match source {
+            bridge_domain::Source::Desktop => {
+                cfg!(windows) && home.join("bridge-rust-hosted/active.json").exists()
+            }
+            bridge_domain::Source::Cli | bridge_domain::Source::Ide => {
+                Self::supports_live_session(home)
+            }
+        }
+    }
+
     pub fn discover(home: impl AsRef<Path>) -> Result<Self> {
         let home = home
             .as_ref()
@@ -46,6 +68,7 @@ impl LocalRuntime {
         ensure!(home.is_dir(), "Codex 数据目录不是文件夹");
         let executable = resolve_executable(&home).context("找不到可用的 Codex 原生运行时")?;
         Ok(Self {
+            endpoint: LocalEndpoint::Native,
             socket_path: home.join("app-server-control/app-server-control.sock"),
             home,
             executable,
@@ -54,6 +77,39 @@ impl LocalRuntime {
 
     pub fn home(&self) -> &Path {
         &self.home
+    }
+    pub fn discover_for_source(
+        home: impl AsRef<Path>,
+        source: bridge_domain::Source,
+    ) -> Result<Self> {
+        if source == bridge_domain::Source::Desktop {
+            #[cfg(windows)]
+            {
+                return hosted::discover(home.as_ref());
+            }
+            #[cfg(not(windows))]
+            {
+                anyhow::bail!("此平台尚未开放 Hosted Desktop 接入");
+            }
+        }
+        ensure!(
+            matches!(
+                source,
+                bridge_domain::Source::Cli | bridge_domain::Source::Ide
+            ),
+            "此 Codex 来源不支持接入"
+        );
+        Self::discover(home)
+    }
+    pub fn is_hosted(&self) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(self.endpoint, LocalEndpoint::Hosted(_))
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     pub fn executable(&self) -> &Path {
@@ -65,13 +121,17 @@ impl LocalRuntime {
     }
 
     pub fn daemon_socket_exists(&self) -> bool {
-        self.socket_path.exists()
+        self.endpoint == LocalEndpoint::Native && self.socket_path.exists()
     }
 
     pub async fn connect_existing(
         &self,
         connect_timeout: Duration,
     ) -> Result<ConnectedRuntime, AppServerError> {
+        #[cfg(windows)]
+        if let LocalEndpoint::Hosted(expected) = &self.endpoint {
+            return hosted::connect(self, expected, connect_timeout).await;
+        }
         self.connect_named(connect_timeout, "codex-mobile-bridge-rust")
             .await
     }
@@ -95,6 +155,11 @@ impl LocalRuntime {
         connect_timeout: Duration,
         client_name: &'static str,
     ) -> Result<ConnectedRuntime, AppServerError> {
+        if self.endpoint != LocalEndpoint::Native {
+            return Err(AppServerError::NotSent(
+                "已选原 App 的 stdio writer，拒绝切换为独立服务".into(),
+            ));
+        }
         if !self.daemon_socket_exists() {
             return Err(AppServerError::InvalidArgument(
                 "Codex 原生服务未提供现有控制套接字".into(),
@@ -222,6 +287,15 @@ impl LocalRuntime {
         client: &AppServerClient,
         expected: &RuntimeOwnerIdentity,
     ) -> Result<(), AppServerError> {
+        #[cfg(windows)]
+        if let LocalEndpoint::Hosted(selected) = &self.endpoint {
+            return hosted::verify(self, client, selected, expected);
+        }
+        if expected.socket.hosted().is_some() || client.hosted_identity().is_some() {
+            return Err(AppServerError::NotSent(
+                "Codex 来源与原生运行时连接不一致".into(),
+            ));
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
             if !client.is_connected() {
@@ -432,7 +506,8 @@ fn runtime_owner_identity(
         socket: RuntimeSocketIdentity {
             path: socket_path,
             peer_pid: socket_owner.pid,
-        },
+        }
+        .into(),
     };
     owner
         .validate()
@@ -527,7 +602,8 @@ fn runtime_owner_identity_linux(
         socket: RuntimeSocketIdentity {
             path: socket_path,
             peer_pid: socket_owner.pid,
-        },
+        }
+        .into(),
     };
     owner
         .validate()
@@ -786,6 +862,44 @@ fn usable_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_availability_never_substitutes_a_different_endpoint() {
+        use bridge_domain::Source;
+        // Linux sockaddr_un has a small path limit, independent of Cargo's
+        // possibly long ext4 build-cache TMPDIR.
+        #[cfg(target_os = "linux")]
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        #[cfg(not(target_os = "linux"))]
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        std::fs::create_dir(home.join("app-server-control")).unwrap();
+        #[cfg(any(windows, target_os = "linux"))]
+        let socket = home.join("app-server-control/app-server-control.sock");
+        #[cfg(windows)]
+        std::fs::write(&socket, b"availability hint only").unwrap();
+        #[cfg(target_os = "linux")]
+        let _socket = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(!LocalRuntime::supports_live_source(home, Source::Desktop));
+        assert_eq!(
+            LocalRuntime::supports_live_source(home, Source::Ide),
+            LocalRuntime::supports_live_source(home, Source::Cli)
+        );
+        assert_eq!(
+            LocalRuntime::supports_live_source(home, Source::Cli),
+            cfg!(any(
+                target_os = "linux",
+                all(windows, target_arch = "x86_64")
+            ))
+        );
+        std::fs::create_dir(home.join("bridge-rust-hosted")).unwrap();
+        std::fs::write(home.join("bridge-rust-hosted/active.json"), b"{}").unwrap();
+        assert_eq!(
+            LocalRuntime::supports_live_source(home, Source::Desktop),
+            cfg!(windows)
+        );
+        assert!(LocalRuntime::discover_for_source(home, Source::Desktop).is_err());
+    }
     use std::fs;
 
     fn executable_path(root: &Path) -> PathBuf {
@@ -894,6 +1008,7 @@ mod tests {
         )
         .unwrap();
         let runtime = LocalRuntime {
+            endpoint: LocalEndpoint::Native,
             home: root.path().to_path_buf(),
             executable: root.path().join(executable_name()),
             socket_path: root.path().join("missing.sock"),
@@ -992,14 +1107,18 @@ mod linux_owner_identity_tests {
         let executable = std::env::current_exe().unwrap();
         let peer = bridge_platform::inspect_linux_codex_socket_owner(&link, &executable).unwrap();
         let runtime = LocalRuntime {
+            endpoint: LocalEndpoint::Native,
             home: home.path().to_owned(),
             executable,
             socket_path: link.clone(),
         };
         let info = json!({"codexHome":home.path(),"userAgent":"Codex CLI/1.2.3"});
         let owner = runtime_owner_identity_linux(&runtime, &info, peer).unwrap();
-        assert_eq!(owner.socket.path.as_str(), link.to_str().unwrap());
-        assert_eq!(owner.socket.peer_pid, std::process::id());
+        assert_eq!(
+            owner.socket.native().unwrap().path.as_str(),
+            link.to_str().unwrap()
+        );
+        assert_eq!(owner.socket.native().unwrap().peer_pid, std::process::id());
     }
 
     #[test]
@@ -1016,6 +1135,7 @@ mod linux_owner_identity_tests {
         let home = home.canonicalize().unwrap();
         let executable = executable.canonicalize().unwrap();
         let runtime = LocalRuntime {
+            endpoint: LocalEndpoint::Native,
             home: home.clone(),
             executable: executable.clone(),
             socket_path: socket,
@@ -1038,7 +1158,7 @@ mod linux_owner_identity_tests {
         assert_eq!(owner.codex_home.flavor(), PathFlavor::Posix);
         assert_eq!(owner.selected_executable.as_str(), selected_executable);
         assert_eq!(owner.selected_executable.flavor(), PathFlavor::Posix);
-        assert_eq!(owner.socket.peer_pid, 4321);
+        assert_eq!(owner.socket.native().unwrap().peer_pid, 4321);
         assert_eq!(owner.daemon.creation_token, "87654321");
         owner.validate().unwrap();
     }
@@ -1058,6 +1178,7 @@ mod linux_owner_identity_tests {
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let home = home.canonicalize().unwrap();
         let runtime = LocalRuntime {
+            endpoint: LocalEndpoint::Native,
             home,
             executable: executable.canonicalize().unwrap(),
             socket_path: socket,

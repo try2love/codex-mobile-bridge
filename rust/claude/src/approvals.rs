@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 const MAX_PENDING: usize = 16;
@@ -47,9 +48,23 @@ struct Pending {
 pub(crate) struct Approvals {
     pending: Vec<Pending>,
     seen: HashSet<String>,
+    notices: Option<watch::Sender<Vec<Uuid>>>,
 }
 
 impl Approvals {
+    pub(crate) fn with_notices(notices: watch::Sender<Vec<Uuid>>) -> Self {
+        Self {
+            notices: Some(notices),
+            ..Self::default()
+        }
+    }
+
+    fn changed(&self) {
+        if let Some(notices) = &self.notices {
+            notices.send_replace(self.pending.iter().map(|row| row.approval.id).collect());
+        }
+    }
+
     pub fn insert(&mut self, event: &Value) -> bool {
         let request = &event["request"];
         let Some(id) = event["request_id"].as_str().filter(|s| valid_name(s)) else {
@@ -86,6 +101,7 @@ impl Approvals {
                 needs_input: tool == "AskUserQuestion",
             },
         });
+        self.changed();
         true
     }
 
@@ -111,11 +127,13 @@ impl Approvals {
     pub fn cancel(&mut self, id: &str) -> bool {
         let count = self.pending.len();
         self.pending.retain(|row| row.native_id != id);
+        self.changed();
         count != self.pending.len()
     }
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.changed();
     }
 
     pub fn claim(&mut self, response: ClaudeApprovalResponse) -> Option<Value> {
@@ -152,6 +170,7 @@ impl Approvals {
         }
         self.pending
             .retain(|p| current.contains(p.native_id.as_str()));
+        self.changed();
         true
     }
 
@@ -189,6 +208,7 @@ impl Approvals {
             _ => return None,
         };
         let item = self.pending.remove(index);
+        self.changed();
         Some((item.native_id, body, item.approval.needs_input))
     }
 }
@@ -242,6 +262,36 @@ fn map_answers(input: &Value, mut answers: BTreeMap<String, Answer>) -> Option<V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_ids_follow_claim_withdrawal_clear_and_the_next_request() {
+        let (sender, notice) = watch::channel(Vec::new());
+        let mut approvals = Approvals::with_notices(sender);
+        assert!(approvals.insert_request("native-a", "Tool", &json!({"private":"input"})));
+        let first = notice.borrow().clone();
+        assert_eq!(first.len(), 1);
+        assert!(
+            approvals
+                .claim(ClaudeApprovalResponse {
+                    request_id: first[0],
+                    decision: Decision::Decline,
+                    answers: None
+                })
+                .is_some()
+        );
+        assert!(notice.borrow().is_empty());
+        assert!(approvals.insert_request("native-b", "Tool", &json!({})));
+        let second = notice.borrow().clone();
+        assert_eq!(second.len(), 1);
+        assert_ne!(first, second);
+        assert!(approvals.cancel("native-b"));
+        assert!(notice.borrow().is_empty());
+        assert!(approvals.insert_request("native-c", "Tool", &json!({})));
+        approvals.clear();
+        assert!(notice.borrow().is_empty());
+        drop(approvals);
+        assert!(notice.has_changed().is_err());
+    }
 
     fn event(id: &str, tool: &str, input: Value) -> Value {
         json!({"request_id":id,"request":{"subtype":"can_use_tool","tool_name":tool,"input":input,

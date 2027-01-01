@@ -25,6 +25,26 @@ use uuid::Uuid;
 const IDLE: Duration = Duration::from_secs(3600);
 const CLOSED: &str = "终端已关闭，请重新打开";
 
+#[async_trait::async_trait]
+pub(crate) trait SocketSession: Send + Sync {
+    fn authorized(&self) -> bool;
+    async fn read(&self, after: u64, wait_ms: u64, chunked: bool) -> Value;
+    async fn execute(self: Arc<Self>, action: Operation) -> Result<Value>;
+}
+
+#[async_trait::async_trait]
+impl SocketSession for Session {
+    fn authorized(&self) -> bool {
+        Session::authorized(self)
+    }
+    async fn read(&self, after: u64, wait_ms: u64, chunked: bool) -> Value {
+        Session::read(self, after, wait_ms, chunked).await
+    }
+    async fn execute(self: Arc<Self>, action: Operation) -> Result<Value> {
+        Session::execute(&self, action).await
+    }
+}
+
 #[derive(Default)]
 struct Registry {
     // None is a tombstone. Never let an old open request start another shell.

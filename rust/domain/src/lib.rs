@@ -2,8 +2,10 @@ mod access;
 pub mod claude;
 pub mod cli_release;
 pub mod codex_modes;
+pub mod recorded_edit;
 pub mod subagents;
 pub mod suggestion;
+pub mod terminal;
 
 pub use access::{AccessPolicyError, IpAccessPolicy, normalize_ip};
 
@@ -374,6 +376,8 @@ pub struct RuntimeSocketIdentity {
     pub path: CanonicalPath,
     pub peer_pid: u32,
 }
+mod codex_hosted;
+pub use codex_hosted::{HostedProcessIdentity, HostedRuntimeIdentity, RuntimeEndpointIdentity};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -382,7 +386,7 @@ pub struct RuntimeOwnerIdentity {
     pub selected_executable: CanonicalPath,
     pub selected_version: String,
     pub daemon: DaemonProcessIdentity,
-    pub socket: RuntimeSocketIdentity,
+    pub socket: RuntimeEndpointIdentity,
 }
 
 impl RuntimeOwnerIdentity {
@@ -397,21 +401,25 @@ impl RuntimeOwnerIdentity {
             ));
         }
         self.daemon.validate()?;
-        self.socket.path.validate()?;
         if self.daemon.image != self.selected_executable {
             return Err(IdentityValidationError(
                 "daemon image does not match the selected runtime executable",
             ));
         }
-        if self.socket.peer_pid == 0 || self.socket.peer_pid != self.daemon.pid {
-            return Err(IdentityValidationError(
-                "runtime socket peer does not match the daemon process",
-            ));
-        }
-        if !self.socket.path.is_descendant_of(&self.codex_home) {
-            return Err(IdentityValidationError(
-                "runtime socket is outside the Codex home",
-            ));
+        if let RuntimeEndpointIdentity::Native(socket) = &self.socket {
+            socket.path.validate()?;
+            if socket.peer_pid == 0 || socket.peer_pid != self.daemon.pid {
+                return Err(IdentityValidationError(
+                    "runtime socket peer does not match the daemon process",
+                ));
+            }
+            if !socket.path.is_descendant_of(&self.codex_home) {
+                return Err(IdentityValidationError(
+                    "runtime socket is outside the Codex home",
+                ));
+            }
+        } else if let RuntimeEndpointIdentity::Hosted { hosted } = &self.socket {
+            hosted.validate(self)?;
         }
         Ok(())
     }
@@ -427,8 +435,17 @@ pub struct CodexOwnerIdentity {
 
 impl CodexOwnerIdentity {
     pub fn validate(&self) -> Result<(), IdentityValidationError> {
-        self.thread.validate_for_attach()?;
+        self.thread.validate_for_observation()?;
         self.runtime.validate()?;
+        match (&self.thread.source, &self.runtime.socket) {
+            (Source::Cli | Source::Ide, RuntimeEndpointIdentity::Native(_))
+            | (Source::Desktop, RuntimeEndpointIdentity::Hosted { .. }) => {}
+            _ => {
+                return Err(IdentityValidationError(
+                    "thread source does not match the verified runtime endpoint",
+                ));
+            }
+        }
         if self.proxy_generation == 0 {
             return Err(IdentityValidationError(
                 "proxy connection generation is missing",
@@ -741,6 +758,10 @@ pub struct History {
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
     pub session: Session,
+    /// Local head file identity. Appending changes the cursor epoch, reverting
+    /// changes the head even when reading an inherited page of the same thread.
+    #[serde(skip)]
+    pub rollout_id: Option<Uuid>,
     #[serde(skip)]
     pub context_usage: Option<HistoryUsage>,
     pub rows: Vec<HistoryRow>,
@@ -773,6 +794,10 @@ pub struct HistoryRow {
     pub order: u64,
     pub cursor: String,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_chars: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_hash: Option<String>,
     #[serde(skip)]
     pub images: Vec<HistoryImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -789,6 +814,9 @@ pub enum HistoryPhase {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryContext {
+    /// Local evidence for a native user input, including its file prompt.
+    #[serde(skip)]
+    pub user_input_hash: Option<[u8; 32]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -824,6 +852,64 @@ pub struct HistoryDetail {
     pub activity_input_length: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_output_offset: Option<usize>,
+}
+
+/// A file chosen from an already authorized history activity, never a path.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryFileSource {
+    pub cursor: String,
+    pub version: String,
+    pub file_index: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryFileRequest {
+    pub selection: Uuid,
+    pub sources: Vec<HistoryFileSource>,
+    pub offset: usize,
+}
+
+impl HistoryFileRequest {
+    pub const MAX_SOURCES: usize = 128;
+    pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+    pub const CHARS: usize = 16_000;
+
+    pub fn validate(&self) -> bool {
+        !self.selection.is_nil()
+            && !self.sources.is_empty()
+            && self.sources.len() <= Self::MAX_SOURCES
+            && self
+                .sources
+                .iter()
+                .map(|source| source.cursor.len() + 128)
+                .sum::<usize>()
+                <= 56 * 1024
+            && self.offset <= Self::MAX_BYTES
+            && self.sources.iter().all(|source| {
+                !source.cursor.is_empty()
+                    && source.cursor.len() <= 1024
+                    && source.version.len() == 24
+                    && source
+                        .version
+                        .bytes()
+                        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                    && source.file_index < 128
+            })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryFilePatch {
+    pub selection: Uuid,
+    pub path: String,
+    pub available: bool,
+    pub complete_file: bool,
+    pub offset: usize,
+    pub next: Option<usize>,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -946,7 +1032,8 @@ mod tests {
                 socket: RuntimeSocketIdentity {
                     path: path("/home/user/.codex/app-server-control/app-server-control.sock"),
                     peer_pid: 4321,
-                },
+                }
+                .into(),
             },
             proxy_generation: 1,
         }
@@ -1005,7 +1092,7 @@ mod tests {
         assert!(value.validate().is_err());
 
         let mut value = identity();
-        value.runtime.socket.peer_pid = 0;
+        value.runtime.socket.native_mut().unwrap().peer_pid = 0;
         assert!(value.validate().is_err());
 
         let mut value = identity();
@@ -1020,11 +1107,11 @@ mod tests {
         assert!(value.validate().is_err());
 
         let mut value = identity();
-        value.runtime.socket.peer_pid += 1;
+        value.runtime.socket.native_mut().unwrap().peer_pid += 1;
         assert!(value.validate().is_err());
 
         let mut value = identity();
-        value.runtime.socket.path = path("/other/app-server-control.sock");
+        value.runtime.socket.native_mut().unwrap().path = path("/other/app-server-control.sock");
         assert!(value.validate().is_err());
 
         let mut value = identity();
@@ -1048,7 +1135,7 @@ mod tests {
             |value| value.thread.cwd = path("/work/another"),
             |value| {
                 value.runtime.codex_home = path("/home/other/.codex");
-                value.runtime.socket.path =
+                value.runtime.socket.native_mut().unwrap().path =
                     path("/home/other/.codex/app-server-control/app-server-control.sock");
             },
             |value| {
@@ -1059,7 +1146,7 @@ mod tests {
             |value| value.runtime.selected_version = "0.169.0".into(),
             |value| {
                 value.runtime.daemon.pid += 1;
-                value.runtime.socket.peer_pid += 1;
+                value.runtime.socket.native_mut().unwrap().peer_pid += 1;
             },
             |value| value.runtime.daemon.creation_token = "creation-2".into(),
             |value| {
@@ -1069,10 +1156,10 @@ mod tests {
             },
             |value| value.runtime.daemon.user_identity = "sid:S-1-5-21-2000".into(),
             |value| {
-                value.runtime.socket.path =
+                value.runtime.socket.native_mut().unwrap().path =
                     path("/home/user/.codex/app-server-control/another.sock");
             },
-            |value| value.runtime.socket.peer_pid += 1,
+            |value| value.runtime.socket.native_mut().unwrap().peer_pid += 1,
             |value| value.proxy_generation += 1,
         ];
 

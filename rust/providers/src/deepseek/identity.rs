@@ -4,7 +4,7 @@ use bridge_platform::verified_path::{
     directory_identity, file_identity, is_reparse, read_verified_file,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -27,7 +27,7 @@ pub struct Plugin {
 }
 
 impl Plugin {
-    fn verify(&self, package: &Path) -> Result<()> {
+    fn verify(&self, manifest: &Value) -> Result<()> {
         let version = self.version.as_str();
         let (core, suffix) = version.split_once(['-', '+']).unwrap_or((version, ""));
         let mut components = core.split('.');
@@ -46,25 +46,27 @@ impl Plugin {
                     .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b)),
             UNSUPPORTED
         );
-        let directory = directory_identity(package)?;
-        let manifest = read_verified_file(
-            &package.join("package.json"),
-            Some(&directory),
-            256 * 1024,
-            "Harness 插件清单",
-        )?
-        .context(UNSUPPORTED)?;
-        let manifest: Value = serde_json::from_slice(&manifest).context(UNSUPPORTED)?;
         ensure!(
             manifest["name"] == self.name
                 && manifest["version"] == self.version
-                && manifest["engines"]["dsh"] == bridge_dsh_package::CORE_VERSION
                 && manifest["dshBridge"]
                     == serde_json::json!({"protocol":self.protocol,"revision":self.revision}),
             UNSUPPORTED
         );
         Ok(())
     }
+}
+
+fn manifest(package: &Path) -> Result<Value> {
+    let directory = directory_identity(package)?;
+    let bytes = read_verified_file(
+        &package.join("package.json"),
+        Some(&directory),
+        256 * 1024,
+        "Harness 插件清单",
+    )?
+    .context(UNSUPPORTED)?;
+    serde_json::from_slice(&bytes).context(UNSUPPORTED)
 }
 
 #[derive(Deserialize)]
@@ -150,10 +152,47 @@ impl Pinned {
     pub fn identity(&self) -> Result<String> {
         Ok(hex::encode(Sha256::digest(serde_json::to_vec(self)?)))
     }
+
+    // Inventory may describe an offline or incompatible installation. Never
+    // construct a Verified connection or grant access from this observation.
+    pub fn plugin_status(&self) -> Result<Value> {
+        use crate::updates::Version;
+        use bridge_dsh_package::{PACKAGE, REVISION, VERSION};
+
+        let (candidate, package) = Candidate::registration(&self.file)?;
+        ensure!(candidate.pinned == *self, CHANGED);
+        let installed = manifest(&package)?;
+        ensure!(installed["name"] == PACKAGE, INVALID);
+        let version = installed["version"].as_str().context(INVALID)?;
+        ensure!(
+            version.len() <= 80
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b)),
+            INVALID
+        );
+        let current = Version::parse(version.split('+').next().unwrap_or_default())?;
+        let state = if installed["dshBridge"] != json!({"protocol":1,"revision":REVISION}) {
+            "incompatible"
+        } else if candidate.plugin.verify(&installed).is_err() {
+            "reload"
+        } else if current < Version::parse(VERSION)? {
+            "update"
+        } else {
+            "compatible"
+        };
+        Ok(json!({"available":VERSION,"installed":version,"state":state}))
+    }
 }
 
 impl Candidate {
     pub fn read(file: &Path) -> Result<Self> {
+        let (candidate, package) = Self::registration(file)?;
+        candidate.plugin.verify(&manifest(&package)?)?;
+        Ok(candidate)
+    }
+
+    fn registration(file: &Path) -> Result<(Self, PathBuf)> {
         ensure!(
             file.file_name().is_some_and(|name| name == "binding.json"),
             INVALID
@@ -188,7 +227,6 @@ impl Candidate {
                     == binding.profile_directory,
             INVALID
         );
-        binding.plugin.verify(&binding.package_directory)?;
         let connection: Connection = private_json(&dir.join("connection.json"), &directory)?;
         ensure!(
             connection.instance_id == binding.instance_id
@@ -208,12 +246,13 @@ impl Candidate {
             directory_id: directory.object_id.clone(),
             credential_digest: Sha256::digest(connection.token.as_bytes()).into(),
         };
-        Ok(Self {
+        let candidate = Self {
             pinned,
             plugin: binding.plugin,
             token: connection.token,
             directory,
-        })
+        };
+        Ok((candidate, binding.package_directory))
     }
 
     pub fn endpoint(&self) -> Result<Endpoint> {

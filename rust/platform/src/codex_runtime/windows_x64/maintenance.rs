@@ -1,218 +1,28 @@
 //! Share the maintenance locks and the per-home generation receipt with the
 //! existing Windows adapter. A second shutdown signal can force an exit.
-use super::{
-    CodexSocketOwner, GetCurrentProcess, LocalFree, TokenSid, open_process_token, sid_to_string,
-    token_user_sid,
+use super::CodexSocketOwner;
+#[cfg(test)]
+use crate::codex_private::BUSY;
+use crate::{
+    codex_private::{PrivateUser, UNTRUSTED, lock, pin},
+    verified_path::{file_identity_from_handle, is_reparse},
 };
-use crate::verified_path::{directory_identity, file_identity_from_handle, is_reparse};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    ffi::c_void,
     fs::{self, File},
     io::{self, Read},
-    os::windows::{
-        ffi::OsStrExt,
-        fs::OpenOptionsExt,
-        io::{AsRawHandle, FromRawHandle},
-    },
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     ptr,
 };
 use windows_sys::Win32::{
-    Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
     Globalization::{LCMAP_LOWERCASE, LCMapStringEx, LOCALE_NAME_INVARIANT},
-    Security::{
-        ACCESS_ALLOWED_ACE,
-        Authorization::{
-            ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-            SE_FILE_OBJECT,
-        },
-        DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl, IsValidAcl,
-        OWNER_SECURITY_INFORMATION, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES,
-    },
-    Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, LOCKFILE_EXCLUSIVE_LOCK,
-        LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
-    },
-    System::IO::OVERLAPPED,
+    Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ},
 };
 
-const UNTRUSTED: &str = "无法核验 CLI 维护目录或退出记录";
-const BUSY: &str = "共享 CLI 服务正在维护，请稍后重新确认";
 const OBSERVE: &str = "共享 CLI 服务已请求退出，请等待正常退出后核对";
-
-struct Descriptor(*mut c_void);
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        // SAFETY: both descriptor producers allocate with LocalAlloc.
-        unsafe {
-            LocalFree(self.0);
-        }
-    }
-}
-
-impl TokenSid {
-    fn private_descriptor(&self, directory: bool) -> Result<Descriptor> {
-        let sid = sid_to_string(self.sid)?;
-        let inherit = if directory { "OICI" } else { "" };
-        let sddl = format!("O:{sid}D:P(A;{inherit};FA;;;{sid})");
-        let wide = sddl.encode_utf16().chain([0]).collect::<Vec<_>>();
-        let mut descriptor = ptr::null_mut();
-        // SAFETY: the NUL-terminated SDDL and output pointer live through conversion.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                wide.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                ptr::null_mut(),
-            )
-        };
-        ensure!(ok != 0 && !descriptor.is_null(), UNTRUSTED);
-        Ok(Descriptor(descriptor))
-    }
-
-    fn verify_private(&self, file: &File) -> Result<()> {
-        let mut owner = ptr::null_mut();
-        let mut acl = ptr::null_mut();
-        let mut raw = ptr::null_mut();
-        // SAFETY: owner and ACL borrow the returned descriptor. Its guard
-        // outlives the checks of each Windows-validated ACE and SID.
-        unsafe {
-            let result = GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                &mut owner,
-                ptr::null_mut(),
-                &mut acl,
-                ptr::null_mut(),
-                &mut raw,
-            );
-            ensure!(result == 0 && !raw.is_null(), UNTRUSTED);
-            let descriptor = Descriptor(raw);
-            ensure!(
-                !owner.is_null() && EqualSid(owner, self.sid) != 0,
-                UNTRUSTED
-            );
-            let mut control = 0;
-            let mut revision = 0;
-            ensure!(
-                GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) != 0
-                    && control & SE_DACL_PROTECTED != 0
-                    && !acl.is_null()
-                    && IsValidAcl(acl) != 0,
-                UNTRUSTED
-            );
-            let count = (*acl).AceCount;
-            ensure!((1..=16).contains(&count), UNTRUSTED);
-            for i in 0..count {
-                let mut ace = ptr::null_mut();
-                ensure!(
-                    GetAce(acl, i.into(), &mut ace) != 0 && !ace.is_null(),
-                    UNTRUSTED
-                );
-                let allowed = ace.cast::<ACCESS_ALLOWED_ACE>();
-                ensure!(
-                    (*allowed).Header.AceType == 0 && (*allowed).Header.AceSize >= 16,
-                    UNTRUSTED
-                );
-                let sid = ptr::addr_of_mut!((*allowed).SidStart).cast();
-                ensure!(EqualSid(sid, self.sid) != 0, UNTRUSTED);
-            }
-        }
-        Ok(())
-    }
-
-    fn create_private(&self, path: &Path, directory: bool) -> Result<File> {
-        let wide = path
-            .as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect::<Vec<_>>();
-        let descriptor = self.private_descriptor(directory)?;
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: 0,
-        };
-        // SAFETY: name and descriptor live through this synchronous call.
-        // Only a successful CREATE_NEW handle is adopted.
-        let file = if directory {
-            if unsafe { CreateDirectoryW(wide.as_ptr(), &attributes) } == 0 {
-                let error = io::Error::last_os_error();
-                ensure!(error.kind() == io::ErrorKind::AlreadyExists, UNTRUSTED);
-            }
-            pin(path)?
-        } else {
-            let handle = unsafe {
-                CreateFileW(
-                    wide.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    &attributes,
-                    CREATE_NEW,
-                    FILE_FLAG_OPEN_REPARSE_POINT,
-                    ptr::null_mut(),
-                )
-            };
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error().into());
-            }
-            unsafe { File::from_raw_handle(handle) }
-        };
-        self.verify_private(&file)?;
-        Ok(file)
-    }
-}
-
-fn pin(path: &Path) -> Result<File> {
-    let id = directory_identity(path)?;
-    let file = File::options()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    ensure!(
-        !is_reparse(&file.metadata()?) && directory_identity(path)? == id,
-        UNTRUSTED
-    );
-    Ok(file)
-}
-
-fn lock(path: &Path, create: bool) -> Result<File> {
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(create)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    ensure!(
-        metadata.is_file()
-            && !is_reparse(&metadata)
-            && file_identity_from_handle(&file, &metadata)?.links == 1,
-        UNTRUSTED
-    );
-    // Match the first byte of the native lock even when the file is empty.
-    // SAFETY: this synchronous handle owns the lock until it closes.
-    let mut offset = OVERLAPPED::default();
-    let acquired = unsafe {
-        LockFileEx(
-            file.as_raw_handle(),
-            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-            0,
-            1,
-            0,
-            &mut offset,
-        )
-    };
-    ensure!(acquired != 0, BUSY);
-    Ok(file)
-}
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -269,7 +79,7 @@ impl Receipt {
         })
     }
 
-    fn read(path: &Path, user: &TokenSid) -> Result<Option<Self>> {
+    fn read(path: &Path, user: &PrivateUser) -> Result<Option<Self>> {
         let file = match File::options()
             .read(true)
             .share_mode(FILE_SHARE_READ)
@@ -303,7 +113,7 @@ impl Receipt {
 }
 
 pub struct CodexMaintenance {
-    user: TokenSid,
+    user: PrivateUser,
     marker: PathBuf,
     receipt: Receipt,
     previous: Option<Receipt>,
@@ -314,10 +124,9 @@ pub struct CodexMaintenance {
 
 impl CodexMaintenance {
     pub fn acquire(home: &Path, owner: &CodexSocketOwner) -> Result<Self> {
-        let token = open_process_token(unsafe { GetCurrentProcess() })?;
-        let user = token_user_sid(token.0)?;
+        let user = PrivateUser::current()?;
         ensure!(
-            owner.user_identity == format!("sid:{}", sid_to_string(user.sid)?),
+            owner.user_identity == format!("sid:{}", user.sid_string()),
             UNTRUSTED
         );
         let daemon = home.join("app-server-daemon");
@@ -374,13 +183,12 @@ mod tests {
     use super::*;
 
     fn fixture_owner() -> Result<CodexSocketOwner> {
-        let token = open_process_token(unsafe { GetCurrentProcess() })?;
-        let user = token_user_sid(token.0)?;
+        let user = PrivateUser::current()?;
         Ok(CodexSocketOwner {
             pid: 12345,
             creation_token: "134001234567890123".into(),
             image: r"\\?\C:\测试\İΣΣ-🚘\Codex.EXE".into(),
-            user_identity: format!("sid:{}", sid_to_string(user.sid)?),
+            user_identity: format!("sid:{}", user.sid_string()),
         })
     }
 

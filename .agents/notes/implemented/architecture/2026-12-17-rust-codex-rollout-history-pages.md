@@ -18,6 +18,18 @@ Rust 的通用历史读取仅解析 rollout 尾部 8 MiB、最多 100 个回合�
 
 时间线保留原生 turn ID，投影用户和助手文本、过程摘要与[按需图片详情](../bug-fix/2026-12-01-process-image-detail-preference.md)。`historyComplete` 与 `hasMore` 跟随实际续页边界。只有 `hasMore` 且游标缺失、不变或回环时才判定 stalled，不能只因空页停止，否则纯过程或填充窗口会让较旧对话永远不可达。旧 `/api/sessions/{id}` history 读取仍只返回最近 100 回合。Rust Gateway 的 `/sync` 支持最近页、续页、范围、过程、正文和变化等待。旧时间线和同步页均用服务端发出的 `detailCursor` 读取详情，浏览器缓存不能替代签名验证。
 
+## 分支历史的读取边界
+
+Codex 0.180.0 的分页分支只保存新增记录。读取 `session_meta.history_base` 时按同一索引中的 `thread_id` 定位实际前缀。嵌套分支的截断位置可能落在祖先文件里，直接父会话 `forked_from_id` 仅表示创建来源。逐段验证文件头、项目、模型提供方、排他字节位置和末条记录的序号。链路最多 32 段，遇到循环、越界或来源变化即停止读取。
+
+最近页、续页和长消息详情使用同一组有界段。游标绑定子会话和来源文件版本，按段换算偏移。父会话追加记录只会使旧游标失效，截断点后的内容不会进入分支。按直接父链拼接所有完整文件会混入后续回答，单读子文件又会把刚创建的分支显示为空白。分支写入权限见[显式接入和回执](2026-12-16-rust-codex-explicit-resume-and-text-send.md#从已完成的回复分支)。
+
+## 编辑后的历史文件
+
+同一线程每次编辑可以产生新的文件编号。索引指向最新文件，上一段可能指向原线程文件，也可能指向前一次编辑生成的文件。读取器按编号和归属精确定位，核对每段的排他截断点，拒绝同号多份、循环和越界。行键按物理文件编号和字节位置生成，继承段的正文游标仍绑定当前会话。
+
+本机同步页把会话范围与当前头文件编号的摘要放在 `meta.historyGeneration` 中。追加事件时头文件相同，页面继续合并窗口。编辑改变头文件时，页面清空已替换的时间线、范围、详情和延迟显示页，丢弃切换前已发出的旧页响应，再显示最新窗口。逐行合并会把旧回答留在新回答之后。每次按文件戳重新加载又会在普通追加时丢掉已展开的历史。切换后查看更早记录需要重新翻页。
+
 ## 当场审计
 
 - [Rust + Tauri 总体迁移提案](../../proposed/architecture/2026-12-16-rust-tauri-gateway.md)继续跟踪完整迁移；本篇只实现 Codex 文本历史续页，不改变其跨平台、本机/SSH/WSL 验收范围。
@@ -30,6 +42,10 @@ Rust 的通用历史读取仅解析 rollout 尾部 8 MiB、最多 100 个回合�
 保留 100 回合窗口并在边界强制重置实现最少，但无法读取更早的 Codex 历史。每次从 rollout 头部扫描能精确重建全部行，却会让 `limit=1` 刷新反复解析整份大文件，因此被有界窗口取代。持久化行偏移索引能降低重复扫描，但要新增索引生命周期、损坏恢复与文件版本迁移，本切片先按用户翻页进行有界扫描。直接照搬旧 Python 丰富的 sync 协议会同时引入过程分页、范围和缓存协商，不属于首个文本续页所需契约，留待独立迁移。远端每次 stdio 调用都会启动独立 helper；只用进程内随机密钥会让下一页游标失效。把签名密钥随每个请求传输会将密钥管理耦合到调用方，保持 helper 常驻则增加连接生命周期和并发状态；因此在目标用户的摘要版本私有 helper 缓存中保存随机密钥。
 
 ## Testing
+
+`edited_history_binds_each_revision_and_discards_replaced_tails` 验证两次切换文件、跨段正文、重号与循环拒绝。`tests/timeline-resync.test.cjs` 覆盖同一头文件追加、跨文件替换、旧页晚到及空窗口。原版浏览器回归见[编辑原始输入](2026-12-16-rust-codex-explicit-resume-and-text-send.md#编辑原始输入)。
+
+`bridge-gateway` 的 `fork_history_uses_only_verified_prefixes_and_binds_detail_to_the_child` 从原版同步入口核验两层分支、长正文、跨会话游标和错误截断点。原生验证只使用隔离索引和本机回环服务。
 
 `cargo test -p bridge-codex history::tests::` 覆盖超过 100 回合和 8 MiB 的无重漏排序、空窗口续页、跨界超长未换行记录的有界回退、普通未换行尾记录、每页行数与字节上限、恶意/跨线程游标、进程重启失效、旧窗口游标、append/truncate/等长替换失效、rollout header 与路径校验、长正文版本核验和分块拼接。分页读取只使用临时 JSONL；不连接 Codex App、daemon、真实会话或真实资料目录。Gateway 合成测试覆盖 HTTP 续页与详情响应，并确认不启动创建/app-server 子进程；`tests/timeline-pagination.test.cjs` 验证有进展的空页、四页批次游标提交和无进展/回环检测。当前 `bridge-transport` 测试验证版本 5 helper 帧、Observe 白名单/owner false、`ModelCatalog` 与 `DiscoveryDiagnostics` typed 请求响应、敏感额外字段拒绝和旧版本 1/2/3/4 helper 拒绝；`bridge-codex` fixture 验证诊断 SQL 的缺列、来源归类、目标 path containment 与单字节读取，Gateway fake Library 测试覆盖本机/匿名远端 host 标签、并发限制、store/SSH 部分失败和登记故障。2026-12-17 Debian WSL 与 v3 的真实 helper smoke 是历史证据，不验证 v5 diagnostics、更新版 Tauri 包或当前真实 SSH 路由。
 

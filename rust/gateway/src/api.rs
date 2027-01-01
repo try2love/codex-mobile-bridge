@@ -21,10 +21,13 @@ use axum::{
     routing::{get, post},
 };
 use bridge_app::{LiveSession, submit};
-use bridge_codex::ModelSettingsFailure;
 use bridge_codex::accounts::readonly_accounts_snapshot;
+use bridge_codex::live::JoinedQuestion;
 use bridge_codex::{ApprovalResponse as CodexApprovalResponse, ApprovalResponseError};
 use bridge_codex::{LocalRuntime, PendingCodexThread, ResumeFailure};
+use bridge_codex::{
+    ModelSettingsFailure, prepare_async_question_answer, visible_async_question_request,
+};
 use bridge_domain::{
     Delivery, DiscoveryDiagnostics, DiscoveryPhase, DiscoveryReason, Operation, Source,
 };
@@ -53,6 +56,7 @@ pub(crate) mod claude_control;
 mod claude_ssh;
 mod cli_connections;
 mod client_accounts;
+mod codex_fork;
 pub(crate) mod codex_images;
 mod codex_modes;
 pub(crate) mod codex_prediction;
@@ -60,6 +64,8 @@ pub(crate) mod deepseek;
 mod desktop_uploads;
 pub(crate) mod history_sync;
 pub(crate) mod local_history;
+mod organization;
+pub(crate) mod pins;
 mod prediction;
 #[cfg(target_os = "linux")]
 mod terminal;
@@ -742,6 +748,15 @@ async fn claude_list(
     {
         Ok(Ok(Ok(listing))) => {
             let mut value = json!(listing);
+            if let Err(response) = pins::decorate(
+                &service,
+                pins::claude_scope(&service),
+                value["sessions"].as_array_mut().unwrap(),
+            )
+            .await
+            {
+                return response;
+            }
             let hosts = claude_ssh::hosts(&service).await;
             if !hosts.is_empty() {
                 value["remoteHosts"] = json!(hosts);
@@ -818,6 +833,15 @@ async fn claude_detail(
                 &mut value["session"],
             )
             .await;
+            if let Err(response) = pins::decorate(
+                &service,
+                pins::claude_scope(&service),
+                std::slice::from_mut(&mut value["session"]),
+            )
+            .await
+            {
+                return response;
+            }
             if value["session"]["controlRevision"].is_string() {
                 value["capabilities"] = value["session"]["capabilities"].clone();
                 value["readOnly"] = value["session"]["readOnly"].clone();
@@ -897,8 +921,7 @@ async fn terminal_read(
     Query(query): Query<TerminalQuery>,
     request: Request,
 ) -> Response {
-    if !matches!(query.host.as_deref(), None | Some("local"))
-        || !matches!(query.scope.as_deref(), None | Some("project"))
+    if !matches!(query.scope.as_deref(), None | Some("project"))
         || query
             .mode
             .as_deref()
@@ -909,6 +932,16 @@ async fn terminal_read(
     let directory = query.directory.as_deref().unwrap_or("project");
     if !matches!(directory, "project" | "home") {
         return error(StatusCode::BAD_REQUEST, "无效终端目录范围");
+    }
+    if !matches!(query.host.as_deref(), None | Some("local")) {
+        #[cfg(target_os = "linux")]
+        if query.mode.as_deref() == Some("pty") {
+            return terminal::remote::read(service, id, query, request).await;
+        }
+        #[cfg(target_os = "linux")]
+        return terminal::remote::command::read(service, id, query, request).await;
+        #[cfg(not(target_os = "linux"))]
+        return error(StatusCode::BAD_REQUEST, "终端主机或模式无效");
     }
     #[cfg(target_os = "linux")]
     if query.mode.as_deref() == Some("pty") {
@@ -972,7 +1005,6 @@ async fn terminal_write(
     if query.id.is_some()
         || query.after.is_some()
         || query.wait_ms.is_some()
-        || !matches!(query.host.as_deref(), None | Some("local"))
         || !matches!(query.scope.as_deref(), None | Some("project"))
         || !matches!(query.directory.as_deref(), None | Some("home" | "project"))
     {
@@ -984,9 +1016,27 @@ async fn terminal_write(
     let input = match (query.mode.as_deref(), input) {
         #[cfg(target_os = "linux")]
         (Some("pty"), TerminalRequest::Interactive(action)) if query.directory.is_none() => {
+            if let Some(host) = query.host.as_ref().filter(|host| host.as_str() != "local") {
+                return terminal::remote::write(service, client, owner, id, host.clone(), action)
+                    .await;
+            }
             return terminal::write(service, client, owner, id, action).await;
         }
-        (None | Some("command"), TerminalRequest::Command(command)) => command,
+        (None | Some("command"), TerminalRequest::Command(command)) => {
+            if !matches!(query.host.as_deref(), None | Some("local")) {
+                #[cfg(target_os = "linux")]
+                return {
+                    let host = query.host.clone().unwrap();
+                    terminal::remote::command::write(
+                        service, client, owner, id, host, query, command,
+                    )
+                    .await
+                };
+                #[cfg(not(target_os = "linux"))]
+                return error(StatusCode::BAD_REQUEST, "终端主机或模式无效");
+            }
+            command
+        }
         _ => return error(StatusCode::BAD_REQUEST, "终端模式无效"),
     };
     let project_root =
@@ -1068,6 +1118,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/login", post(login))
         .route("/api/pair", post(pair))
         .route("/api/logout", post(logout))
+        .route("/api/account", get(crate::accounts::quota))
         .route("/api/accounts", get(crate::accounts::list))
         .route(
             "/api/accounts/reset-dynamic",
@@ -1148,6 +1199,10 @@ pub fn router(state: Shared) -> Router {
         )
         .route("/api/sessions/{id}/reconnect", post(reconnect))
         .route(
+            "/api/sessions/{id}/message-action",
+            post(codex_fork::create).layer(DefaultBodyLimit::max(codex_fork::MAX_REQUEST_BYTES)),
+        )
+        .route(
             "/api/sessions/{id}/prediction",
             post(codex_prediction::generate),
         )
@@ -1159,6 +1214,12 @@ pub fn router(state: Shared) -> Router {
             post(codex_modes::control),
         )
         .route("/api/sessions/{id}/rename", post(rename))
+        .route("/api/sessions/{id}/pin", post(pins::codex))
+        .route("/api/desktop-sessions/{provider}/pin", post(pins::desktop))
+        .route(
+            "/api/desktop-sessions/{provider}/organization",
+            get(organization::read).post(organization::write),
+        )
         .route("/api/sessions/{id}/compact", post(compact))
         .route("/api/sessions/{id}/archive", post(archive))
         .route(
@@ -1239,6 +1300,14 @@ pub fn router(state: Shared) -> Router {
         .route(
             "/api/desktop-sessions/antigravity/catalog",
             get(antigravity::catalog),
+        )
+        .route(
+            "/api/desktop-sessions/antigravity/side-chat",
+            get(antigravity::side_chat::list),
+        )
+        .route(
+            "/api/desktop-sessions/antigravity/create-side-chat",
+            post(antigravity::side_chat::create),
         )
         .route(
             "/api/desktop-sessions/antigravity/resume",
@@ -1921,7 +1990,7 @@ async fn auth(
             "display-preferences"
         ]);
         data["displayPreferences"] =
-            json!({"version":1,"gatewayId":service.display_id,"sync":true});
+            json!({"version":1,"gatewayId":service.display_id,"sync":true,"sessionLists":true});
         #[cfg(target_os = "linux")]
         let machine = bridge_platform::local_archive_domain().ok();
         #[cfg(not(target_os = "linux"))]
@@ -2398,6 +2467,8 @@ async fn verify_wsl_target(
 #[serde(default)]
 struct Options {
     host: Option<String>,
+    scope: Option<String>,
+    order: Option<String>,
     entry: Option<String>,
     q: String,
     kind: Option<String>,
@@ -2658,29 +2729,13 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value, lo
             state["access"]["readOnly"] = json!(false);
             state["access"]["canSend"] = json!(can_send);
             state["access"]["canInterrupt"] = json!(active_turn.is_some());
-            state["access"]["canConfigure"] =
-                json!(idle && matches!(source, Source::Cli | Source::Ide));
             let mut requests = live.pending_approvals();
-            if cfg!(all(windows, target_arch = "x86_64"))
-                && matches!(source, Source::Cli | Source::Ide)
-                && let Ok(owner) = live.owner().await
-                && let Ok(async_requests) = live.pending_async_questions().await
-            {
-                for request in async_requests {
-                    let Some(request_id) = request["id"].as_str() else {
-                        continue;
-                    };
-                    let Ok(skipped) = service.receipts.async_question_skips(&owner, request_id)
-                    else {
-                        continue;
-                    };
-                    if let Some(request) = visible_async_question_request(request, &skipped) {
-                        requests.push(request);
-                    }
-                }
-            }
+            let questions =
+                visible_async_questions(service, &live, source, login, &mut state["access"]).await;
+            let questions_verified = questions.is_some();
+            requests.extend(questions.unwrap_or_default());
             state["access"]["canApprove"] = json!(!requests.is_empty());
-            let can_compact = idle && requests.is_empty();
+            let can_compact = idle && questions_verified && requests.is_empty();
             state["requests"] = json!(requests);
             state["access"]["canReconnect"] = json!(true);
             state["access"]["canConfigure"] =
@@ -2688,8 +2743,7 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value, lo
             state["access"]["canChangeModel"] = json!(idle);
             state["access"]["canSelectSkills"] = json!(can_send);
             let files = local_attachments_available(service, source);
-            let can_archive = idle
-                && requests.is_empty()
+            let can_archive = can_compact
                 && live
                     .owner()
                     .await
@@ -2709,6 +2763,7 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value, lo
             });
             state["capabilities"]["terminal"] = json!(crate::workspace::available(service, source));
             if matches!(status.as_str(), "idle" | "systemError")
+                && questions_verified
                 && requests.is_empty()
                 && matches!(source, Source::Cli | Source::Ide)
                 && codex_enabled(service)
@@ -2738,6 +2793,25 @@ async fn decorate_live(service: &Gateway, thread_id: Uuid, state: &mut Value, lo
                     .decorate(login, &live, can_send && can_compact, state)
                     .await;
             }
+            if can_send
+                && can_archive
+                && crate::workspace::available(service, source)
+                && let Some(login) = login
+                && let Some((_, account)) = service.codex_predictions.binding(login, &live)
+                && (state["draftAccountIdentity"] == account
+                    || source == Source::Ide
+                        && live
+                            .joined_account()
+                            .await
+                            .is_ok_and(|value| value == account))
+            {
+                state["access"]["canEditMessages"] = json!(true);
+            }
+        }
+        Ok(None) if live.verify_archived().await.is_ok() => {
+            state["archived"] = json!(true);
+            state["access"]["canReconnect"] = json!(false);
+            state["capabilities"]["unarchive"] = json!(true);
         }
         _ => service.remove_stale_session(&live).await,
     }
@@ -2762,6 +2836,10 @@ async fn reconnect(
     if !input.activate {
         return error(StatusCode::BAD_REQUEST, "必须由用户明确确认恢复会话");
     }
+    connect_local_codex(service, id, headers).await
+}
+
+async fn connect_local_codex(service: Shared, id: Uuid, headers: HeaderMap) -> Response {
     if !resume_available(&service, Source::Cli) {
         return error(
             StatusCode::NOT_IMPLEMENTED,
@@ -2777,6 +2855,9 @@ async fn reconnect(
             drop(_resume);
             codex_prediction::attach(&service, &headers, &live).await;
             return Json(json!({"status":"connected","threadId":id})).into_response();
+        }
+        if live.verify_archived().await.is_ok() {
+            return error(StatusCode::CONFLICT, "请先在已归档列表中恢复会话");
         }
         service.remove_stale_session(&live).await;
     }
@@ -3646,6 +3727,7 @@ async fn respond(
     State(service): State<Shared>,
     Path(id): Path<Uuid>,
     Query(options): Query<Options>,
+    headers: HeaderMap,
     Json(input): Json<RespondRequest>,
 ) -> Response {
     if !options.local() {
@@ -3654,7 +3736,11 @@ async fn respond(
     if let Some(request_id) = input.request_id.as_str()
         && request_id.starts_with("async:")
     {
-        return respond_async_question(service, id, request_id.to_owned(), input.response).await;
+        let Some(login) = service.auth.session_owner(&headers) else {
+            return error(StatusCode::UNAUTHORIZED, "请登录");
+        };
+        return respond_async_question(service, id, &login, request_id.to_owned(), input.response)
+            .await;
     }
     let response = match input.response {
         ApprovalResponseInput::Decision(decision) => {
@@ -3697,24 +3783,104 @@ async fn respond(
     }
 }
 
+fn question_binding(
+    service: &Gateway,
+    login: &str,
+    live: &Arc<bridge_codex::LiveCodexThread>,
+) -> Option<(Uuid, String)> {
+    if !crate::workspace::local_access(service)
+        || service.shutdown.is_cancelled()
+        || !service.auth.active_owner(login)
+        || !service
+            .live_sessions
+            .try_read()
+            .ok()?
+            .get(&live.thread_id())
+            .is_some_and(|current| Arc::ptr_eq(current, live))
+    {
+        return None;
+    }
+    service.codex_predictions.binding(login, live)
+}
+
+// A shared connection does not give a second login permission to act on a
+// question. An unverified snapshot must not be treated as an empty queue.
+async fn visible_async_questions(
+    service: &Gateway,
+    live: &Arc<bridge_codex::LiveCodexThread>,
+    source: Source,
+    login: Option<&str>,
+    access: &mut Value,
+) -> Option<Vec<Value>> {
+    if !crate::workspace::available(service, source) {
+        return Some(Vec::new());
+    }
+    let requests = live.pending_async_questions().await.ok()?;
+    if requests.is_empty() {
+        return Some(requests);
+    }
+    let owner = live.owner().await.ok()?;
+    if owner.thread.source != source {
+        return None;
+    }
+    let mut visible = Vec::new();
+    for request in requests {
+        let id = request["id"].as_str()?;
+        let skipped = service.receipts.async_question_skips(&owner, id).ok()?;
+        if let Some(request) = visible_async_question_request(request, &skipped) {
+            visible.push(request);
+        }
+    }
+    if visible.is_empty() {
+        return Some(visible);
+    }
+    let login = login?;
+    if let Some(binding) = question_binding(service, login, live)
+        && live
+            .joined_account()
+            .await
+            .is_ok_and(|account| account == binding.1)
+        && question_binding(service, login, live).as_ref() == Some(&binding)
+    {
+        return Some(visible);
+    }
+    // Another login may already be connected, hiding the normal reconnect prompt.
+    access["questionJoinRequired"] = json!(true);
+    None
+}
+
 async fn respond_async_question(
     service: Shared,
     id: Uuid,
+    login: &str,
     request_id: String,
     response: ApprovalResponseInput,
 ) -> Response {
-    if !cfg!(all(windows, target_arch = "x86_64")) || request_id.len() > 1_024 {
-        return error(
-            StatusCode::BAD_REQUEST,
-            "异步问题回应仅支持 Windows x64 本机 Codex CLI/IDE",
-        );
+    if !crate::workspace::local_access(&service) {
+        return error(StatusCode::FORBIDDEN, "本机 Codex 控制未启用");
+    }
+    if request_id.len() > 1_024 || request_id.chars().any(char::is_control) {
+        return error(StatusCode::BAD_REQUEST, "异步问题请求标识无效");
     }
     let Some(live) = service.live_sessions.read().await.get(&id).cloned() else {
         return error(StatusCode::CONFLICT, "请先明确恢复此 Codex 会话");
     };
+    let Some(binding) = question_binding(&service, login, &live) else {
+        return error(StatusCode::CONFLICT, "请用当前登录明确恢复此 Codex 会话");
+    };
+    let access = JoinedQuestion {
+        live: &live,
+        account: &binding.1,
+        authorized: &|| question_binding(&service, login, &live).as_ref() == Some(&binding),
+    };
     let _request_lock = service.lock_async_question(id).await;
-    let owner = match live.owner().await {
-        Ok(owner) if matches!(owner.thread.source, Source::Cli | Source::Ide) => owner,
+    let owner = match access.owner().await {
+        Ok(owner)
+            if owner.thread.thread_id == id
+                && matches!(owner.thread.source, Source::Cli | Source::Ide) =>
+        {
+            owner
+        }
         Ok(_) => return error(StatusCode::BAD_REQUEST, "异步问题只支持本机 Codex CLI/IDE"),
         Err(_) => return error(StatusCode::CONFLICT, "Codex 原生会话身份已变化；请重新核验"),
     };
@@ -3742,7 +3908,6 @@ async fn respond_async_question(
     let Some(visible) = request["params"]["questions"].as_array() else {
         return error(StatusCode::CONFLICT, "异步问题内容已变化");
     };
-    let visible = visible.clone();
     match response {
         ApprovalResponseInput::AsyncQuestionSkip(skip) => {
             if skip.action != "skip" {
@@ -3753,6 +3918,9 @@ async fn respond_async_question(
                 .any(|question| question["id"].as_str() == Some(&skip.question_id))
             {
                 return error(StatusCode::CONFLICT, "此问题已处理或已过期");
+            }
+            if !access.owner().await.is_ok_and(|current| current == owner) {
+                return error(StatusCode::CONFLICT, "异步问题连接已变化");
             }
             if service
                 .receipts
@@ -3765,33 +3933,17 @@ async fn respond_async_question(
             Json(json!({"status":"skipped","questionId":skip.question_id})).into_response()
         }
         ApprovalResponseInput::Answers(answers) => {
-            let questions = visible
-                .iter()
-                .filter_map(|question| question["id"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>();
-            let mut normalized = BTreeMap::new();
-            for (question_id, values) in answers.answers {
-                if values.len() != 1 {
-                    return error(StatusCode::BAD_REQUEST, "每个异步问题必须提供一个答案");
-                }
-                normalized.insert(question_id, values.into_iter().next().unwrap_or_default());
-            }
-            let reply =
-                match bridge_codex::async_question_reply_text(&request, &questions, &normalized) {
-                    Ok(reply) => reply,
-                    Err(_) => return error(StatusCode::BAD_REQUEST, "请回答所有当前问题"),
+            let (submission, operation) =
+                match prepare_async_question_answer(id, &request, answers.answers) {
+                    Ok(prepared) => prepared,
+                    Err(reason) => return error(StatusCode::BAD_REQUEST, &reason.to_string()),
                 };
-            let submission = bridge_codex::async_question_submission_id(id, &request_id, &reply);
             match submit(
-                live.as_ref(),
+                &access,
                 service.receipts.as_ref(),
                 &owner,
                 submission,
-                Operation::AnswerAsyncQuestion {
-                    request_id,
-                    question_ids: questions,
-                    answers: normalized,
-                },
+                operation,
             )
             .await
             {
@@ -3814,30 +3966,6 @@ async fn respond_async_question(
             error(StatusCode::BAD_REQUEST, "异步问题回应格式无效")
         }
     }
-}
-
-fn visible_async_question_request(mut request: Value, skipped: &HashSet<String>) -> Option<Value> {
-    if request.get("method").and_then(Value::as_str) != Some("bridge/requestUserInputAsync") {
-        return None;
-    }
-    let questions = request
-        .get("params")
-        .and_then(|params| params.get("questions"))
-        .and_then(Value::as_array)?;
-    let visible = questions
-        .iter()
-        .filter(|question| {
-            question["id"]
-                .as_str()
-                .is_some_and(|question_id| !skipped.contains(question_id))
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if visible.is_empty() {
-        return None;
-    }
-    request["params"]["questions"] = json!(visible);
-    Some(request)
 }
 
 async fn continue_task(
@@ -4086,6 +4214,8 @@ async fn rename(
 
 async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> Response {
     let is_local = options.local();
+    let prefix = options.scope.as_deref() == Some("host");
+    let recent = options.order.as_deref() == Some("recent");
     let source = match options.source.as_deref() {
         Some("cli") => Some(Source::Cli),
         Some("wsl") => Some(Source::Cli),
@@ -4098,6 +4228,10 @@ async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> 
         Ok(remote) => remote,
         Err(response) => return response,
     };
+    let pins = match pins::codex_ids(&service, remote.as_ref()).await {
+        Ok(pins) => pins,
+        Err(response) => return response,
+    };
     let search = Search {
         source,
         query: options.q,
@@ -4105,8 +4239,13 @@ async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> 
         archived: options.archived,
     };
     if let Some(remote) = remote {
-        let result =
-            tokio::time::timeout(Duration::from_secs(35), remote.library.list(search)).await;
+        let none = HashSet::new();
+        let priority = if recent { &pins } else { &none };
+        let result = tokio::time::timeout(
+            Duration::from_secs(35),
+            pins::remote_page(&remote, search, prefix, priority),
+        )
+        .await;
         return match result {
             Ok(Ok(page)) => {
                 let sessions = page
@@ -4114,6 +4253,7 @@ async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> 
                     .iter()
                     .map(|session| {
                         let mut entry = timeline::entry(session);
+                        entry["bridgePinned"] = json!(pins.contains(&session.id));
                         remote_entry(
                             &mut entry,
                             &remote.host_id,
@@ -4135,7 +4275,12 @@ async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> 
     }
     let checkpoint = service.mobile_events.checkpoint();
     let remote_hosts = service.codex.remote_hosts().await;
-    match service.library.list(search).await {
+    let priority = if recent {
+        pins.iter().copied().collect()
+    } else {
+        Vec::new()
+    };
+    match service.codex.sidebar(search, prefix, priority).await {
         Ok(page) => {
             let (remote_hosts, unavailable_hosts, complete) = match remote_hosts {
                 Ok(hosts) => (
@@ -4154,9 +4299,17 @@ async fn list(State(service): State<Shared>, Query(options): Query<Options>) -> 
                     false,
                 ),
             };
+            let live_sessions = service.live_sessions.read().await;
             let mut value = json!({"sessions":page.sessions.iter().map(|session| {
                 let mut entry = timeline::entry(session);
+                entry["bridgePinned"] = json!(pins.contains(&session.id));
                 decorate_local_access(&service, session.source, &mut entry["access"]);
+                if options.archived {
+                    entry["archived"] = json!(true);
+                    entry["access"]["canReconnect"] = json!(false);
+                    entry["capabilities"]["unarchive"] = json!(live_sessions.get(&session.id)
+                        .is_some_and(|live| live.matches_listing(session)));
+                }
                 entry
             }).collect::<Vec<_>>(),
                 "availableSources":page.available_sources,"remoteHosts":remote_hosts,"unavailableHosts":unavailable_hosts,"complete":complete,"hasMore":page.has_more});
@@ -4488,9 +4641,9 @@ async fn message_management(
     if !options.local() {
         return error(StatusCode::BAD_REQUEST, "未知主机");
     }
-    if service.auth.session(&headers).is_none() {
+    let Some(login) = service.auth.session_owner(&headers) else {
         return error(StatusCode::UNAUTHORIZED, "请登录");
-    }
+    };
     let requested = raw_query_values(&raw_query, "id");
     if requested.len() > 16 {
         return error(StatusCode::BAD_REQUEST, "最多查询 16 条消息");
@@ -4555,22 +4708,40 @@ async fn message_management(
             "modeSwitch":false,"composerEdit":false}
     });
 
-    if let (Some(live), Some(owner)) = (live, owner)
-        && owner.thread.source == Source::Desktop
-        && !result["draftAccountIdentity"]
-            .as_str()
-            .unwrap_or_default()
-            .is_empty()
-        && let Ok(native) = live
-            .native_queue(|| result["draftAccountIdentity"].as_str().map(str::to_owned))
-            .await
-    {
-        let current = draft_account_identity(&service).await;
-        if current == result["draftAccountIdentity"].as_str().unwrap_or_default() {
-            result["nativeQueue"] = serde_json::to_value(native).unwrap_or_else(|_| json!([]));
-        } else {
-            result["draftAccountIdentity"] = json!(current);
+    if let (Some(live), Some(owner)) = (live, owner) {
+        if owner.thread.source == Source::Desktop {
+            // The existing panel distinguishes an unavailable native queue
+            // (null) from an empty one ([]) and an unsupported source (absent).
+            result["nativeQueue"] = Value::Null;
+            if !identity.is_empty() {
+                let native = live
+                    .native_queue(|| {
+                        service
+                            .auth
+                            .session_owner(&headers)
+                            .filter(|id| id == &login)
+                    })
+                    .await;
+                if draft_account_identity(&service).await != identity {
+                    return error(StatusCode::CONFLICT, "账号已变化，请刷新消息管理");
+                }
+                if let Ok(rows) = native {
+                    result["nativeQueue"] = json!(rows);
+                }
+            }
         }
+        if !service
+            .live_sessions
+            .read()
+            .await
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, &live))
+        {
+            return error(StatusCode::CONFLICT, "会话连接已变化，请刷新消息管理");
+        }
+    }
+    if service.auth.session_owner(&headers).as_deref() != Some(login.as_str()) {
+        return error(StatusCode::UNAUTHORIZED, "请登录");
     }
     Json(result).into_response()
 }
@@ -5043,6 +5214,8 @@ mod tests {
     mod antigravity_control;
     mod claude_workbench;
     mod cli_connections;
+    mod cloud_web;
+    mod codex_fork;
     mod codex_prediction;
     mod deepseek_control;
     mod display_browser;
@@ -5051,7 +5224,12 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[path = "../../../../test-support/antigravity.rs"]
     mod native_fixture;
+    mod organization;
+    mod pins;
+    #[cfg(target_os = "linux")]
+    mod remote_terminal;
     mod reset_outlook;
+    mod system_notifications;
     #[cfg(target_os = "linux")]
     mod terminal;
     mod transfer_browser;
@@ -5519,6 +5697,7 @@ mod tests {
                 "history_page",
                 HistoryPage {
                     session: Self::session(),
+                    rollout_id: None,
                     context_usage: None,
                     rows: vec![HistoryRow {
                         key: "remote-key".into(),
@@ -5532,6 +5711,8 @@ mod tests {
                         order: 1,
                         cursor: "remote-cursor".into(),
                         truncated: false,
+                        body_chars: None,
+                        body_hash: None,
                         images: vec![],
                         activity: None,
                     }],
@@ -5866,6 +6047,9 @@ mod tests {
         let zcode = Arc::new(zcode::History::new(temp.path(), None));
         let service = Arc::new(Gateway {
             directory: directory.clone(),
+            pins: super::pins::local(&directory, &profile),
+            session_display: Arc::new(bridge_app::DisplayMetadata::new(directory.root())),
+            native_projects: Arc::new(bridge_app::OrganizationCommands::new(directory.root())),
             profile,
             codex_enabled,
             profile_write_lock,
@@ -5935,6 +6119,7 @@ mod tests {
             mobile_events: crate::mobile_events::MobileEvents::new(directory.root()),
             notification_lock: Arc::new(Mutex::new(())),
             notification_wakeup: Arc::new(tokio::sync::Notify::new()),
+            system_notifications: Default::default(),
             shutdown,
             terminals: Arc::new(crate::terminals::TerminalManager::default()),
         });
@@ -6155,7 +6340,10 @@ mod tests {
             .unwrap();
         let status = response.status();
         let headers = response.headers().clone();
-        let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        // History body windows contain up to 16 Unicode blocks plus JSON framing.
+        let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024)
+            .await
+            .unwrap();
         (
             status,
             headers,
@@ -6409,7 +6597,7 @@ mod tests {
         assert_eq!(value["unknown"], json!([]));
         assert_eq!(value["receipts"][0]["status"], "notFound");
         assert_eq!(value["capabilities"]["withdraw"], false);
-        assert_eq!(value["nativeQueue"], Value::Null);
+        assert!(value.get("nativeQueue").is_none());
     }
 
     #[tokio::test]
@@ -6955,6 +7143,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn account_quota_requires_login_local_scope_and_an_existing_owner() {
+        let fixture = api_fixture(None);
+        let path = "/api/account?cached=1";
+        assert_eq!(
+            raw_request(&fixture, Method::GET, path, &[], false).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        for query in [
+            "cached=true",
+            "cached=1&cached=0",
+            "id=other",
+            "resetForecast=refresh",
+        ] {
+            let uri = format!("/api/account?{query}");
+            assert_eq!(
+                api_request(&fixture, Method::GET, &uri, Value::Null)
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for entry in ["ssh", "wsl:Debian", "codex:other"] {
+            let uri = format!("{path}&entry={entry}");
+            assert_eq!(
+                api_request(&fixture, Method::GET, &uri, Value::Null)
+                    .await
+                    .0,
+                StatusCode::NOT_IMPLEMENTED
+            );
+        }
+        for uri in ["/api/account", path, "/api/account?entry=desktop&cached=0"] {
+            let (status, headers, response) =
+                api_request_with_headers(&fixture, Method::GET, uri, Value::Null).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert!(
+                headers[header::CACHE_CONTROL]
+                    .to_str()
+                    .unwrap()
+                    .contains("no-store")
+            );
+            assert_eq!(response.as_object().unwrap().len(), 1);
+            assert!(response["error"].is_string());
+        }
+        assert_eq!(
+            api_request(&fixture, Method::POST, path, json!({})).await.0,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        fixture
+            .service
+            .codex_enabled
+            .store(false, std::sync::atomic::Ordering::Release);
+        let (status, body) = api_request(&fixture, Method::GET, path, Value::Null).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body["error"].as_str().unwrap().contains("未启用"));
+        assert_eq!(fixture.fake.state.lock().unwrap().launches, 0);
+        assert!(fixture.service.live_sessions.read().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn account_details_reject_unscoped_writes_and_unverified_runtime() {
         let fixture = api_fixture(None);
         let id = format!("codex-readonly-{}", "a".repeat(64));
@@ -7382,6 +7629,55 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn async_question_response_requires_a_local_join_and_never_restores_a_thread() {
+        let mut fixture = api_fixture(None);
+        let thread = Uuid::new_v4();
+        seed_codex_history(&fixture, thread);
+        let route = format!("/api/sessions/{thread}/respond");
+        let path = format!("{route}?host=local");
+        for (login, expected) in [
+            (false, StatusCode::UNAUTHORIZED),
+            (true, StatusCode::FORBIDDEN),
+        ] {
+            let (status, _, _) = raw_request(
+                &fixture,
+                Method::POST,
+                &path,
+                &[("origin", "http://127.0.0.1:18765")],
+                login,
+            )
+            .await;
+            assert_eq!(status, expected);
+        }
+        for response in [
+            json!({"action":"skip","questionId":"one"}),
+            json!({"answers":{"one":["Alpha"]}}),
+        ] {
+            let body = json!({"requestId":"async:turn:item", "response":response});
+            let remote = format!("{route}?host=ssh");
+            assert_eq!(
+                api_request(&fixture, Method::POST, &remote, body.clone())
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                api_request(&fixture, Method::POST, &path, body.clone())
+                    .await
+                    .0,
+                StatusCode::CONFLICT
+            );
+            Arc::get_mut(&mut fixture.service).unwrap().local_management = false;
+            assert_eq!(
+                api_request(&fixture, Method::POST, &path, body).await.0,
+                StatusCode::FORBIDDEN
+            );
+            Arc::get_mut(&mut fixture.service).unwrap().local_management = true;
+        }
+        assert!(fixture.service.live_sessions.read().await.is_empty());
     }
 
     #[test]

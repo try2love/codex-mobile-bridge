@@ -1,5 +1,5 @@
-//! Listing binds the managed process but never loads
-//! a token from its cache. Only the confirmed transaction can check that cache.
+//! Listing binds a managed process to an explicit normal-shutdown review.
+//! Cached credentials never authorize a write while that process is alive.
 use super::{
     CHANGED, Choices, Reviews, STOPPED, Selection, Snapshot,
     files::{CONFIG, Image, Login},
@@ -51,7 +51,7 @@ impl Review {
             None => LiveRoute::Native,
         };
         let can_drain = supports_drain(home, &owner);
-        ensure!(route.api().is_some() || can_drain, STOPPED);
+        ensure!(can_drain, STOPPED);
         let review = Self {
             owner,
             route,
@@ -64,8 +64,8 @@ impl Review {
 
     pub fn login(&self, image: &Image) -> Result<Login> {
         match self.route {
-            LiveRoute::Api(_) => image.api_key().map(Login::ApiKey),
-            LiveRoute::SavedChatGpt => image.chatgpt_access().map(Login::ChatGpt),
+            LiveRoute::Api(_) => image.api_key().map(|_| Login::ApiKey),
+            LiveRoute::SavedChatGpt => image.chatgpt_access().map(|_| Login::ChatGpt),
             LiveRoute::Native => image.native_login(),
         }
     }
@@ -110,22 +110,10 @@ impl Review {
             {
                 continue;
             }
-            let same_route = self.route.api().is_some_and(|route| {
-                if row["apiArchive"] == true {
-                    row["baseUrl"] == route.base_url && row["model"] == route.model
-                } else {
-                    choices
-                        .routes
-                        .get(id)
-                        .is_some_and(|(url, model)| url == &route.base_url && model == &route.model)
-                }
-            });
             if active.is_some_and(|active| {
                 active.active_id == id && active.saved == choices.rows.get(id).copied()
             }) {
                 row["nativeSelected"] = json!(true);
-            } else if same_route && row["kind"] == "api" {
-                row["nativeLiveTarget"] = json!(true);
             } else if self.can_drain {
                 row["nativeDrainTarget"] = json!(true);
             }

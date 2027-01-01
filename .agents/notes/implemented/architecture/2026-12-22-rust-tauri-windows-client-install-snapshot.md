@@ -8,17 +8,17 @@ Rust/Tauri 桌面通过 `desktopSessions({action:"clients"})` 返回空清单，
 
 ## Decision
 
-新增独立无参数只读 `client_install_snapshot` Tauri command，返回 typed `ClientInstallSnapshot`。Windows 仅发现常见路径下 Codex、Claude Desktop、DeepSeek Harness 和 ZCode 的可执行文件；每项只投影 provider id、展示名、是否发现及已发现可执行路径。`available` 表示该平台提供此扫描，不表示扫描覆盖了所有安装渠道。没有发现时仍为可用的空清单。macOS/Linux 返回 `available:false` 和空数组，不调用扫描器。
+新增独立无参数只读 `client_install_snapshot` Tauri command，返回 typed `ClientInstallSnapshot`。Windows 扫描常见位置下的 Codex、Claude Desktop、DeepSeek Harness、ZCode 和 Antigravity，另从[当前用户的安装登记](2026-12-31-windows-registered-desktop-images.md)补充 Codex 和 Claude 桌面候选。每项只投影 provider id、展示名、是否发现及已发现可执行路径。`available` 表示该平台提供此扫描，不表示扫描覆盖了所有安装渠道。没有发现时仍为可用的空清单。macOS/Linux 返回 `available:false` 和空数组，不调用扫描器。
 
-Windows 扫描器以显式的根目录结构运行；生产 command 只从 `LOCALAPPDATA`、`ProgramFiles` 与 `ProgramFiles(x86)` 环境变量构造根目录，测试只将 synthetic/temp roots 显式传入纯扫描函数，不调用生产默认入口或读取测试机环境变量。扫描器检查固定的常见相对路径、固定可执行文件名及 Claude 的单层 `app-*` 目录。ZCode 仅检查 `ZCode/ZCode.exe`、`ZCode Desktop/ZCode.exe` 与 `Z.ai/ZCode/ZCode.exe`。候选必须是常规文件，逐组件拒绝符号链接或 Windows reparse point，且规范路径仍在受限安装根内；同一规范路径去重。除此以外，Tauri 的 ZCode client row 还可以从已有受信 `legacy_data_dir` 中只读解析 `desktop-sessions/settings.json` 的 ZCode application 字段，再校验父目录身份、本机绝对 `ZCode.exe`、reparse components 与 `resources/app.asar`。该登记路径只控制已安装行显示；不返回路径、不启动、不连接、不读取 ZCode 账号/会话，也不写入设置。
+Windows 扫描器以显式的根目录结构运行；常见安装根目录从 `LOCALAPPDATA`、`ProgramFiles` 与 `ProgramFiles(x86)` 环境变量构造。Antigravity 还检查所选本机资料。合成测试显式传入临时目录，登记包专项单独验证生产查询。扫描器检查固定的常见相对路径、固定可执行文件名及 Claude 的单层 `app-*` 目录。ZCode 仅检查 `ZCode/ZCode.exe`、`ZCode Desktop/ZCode.exe` 与 `Z.ai/ZCode/ZCode.exe`。候选必须是常规文件，逐组件拒绝符号链接或 Windows reparse point，且规范路径仍在受限安装根内；同一规范路径去重。除此以外，Tauri 的 ZCode client row 还可以从已有受信 `legacy_data_dir` 中只读解析 `desktop-sessions/settings.json` 的 ZCode application 字段，再校验父目录身份、本机绝对 `ZCode.exe`、reparse components 与 `resources/app.asar`。该登记路径只控制已安装行显示；不返回路径、不启动、不连接、不读取 ZCode 账号/会话，也不写入设置。
 
-UI 不另造安装清单组件，而是将已安装的 Codex/Claude/DeepSeek/ZCode 以只读、未启用、不可选择的 client row 投影到原版“客户端与接入”表格。ZCode 原管理入口可打开原版官方远控面板；Codex 行只显示本机只读状态；不可用行使用通用状态文案，不以 Rust/Tauri 版本或“未迁移”解释内部实现。未迁移操作 fail closed。单独的 `client_install_snapshot` command 仍能给本机 renderer 返回 typed manifest；原版列表行不暴露可执行路径。没有安装时对应行隐藏。该 UI 投影不恢复 Gateway 扫描器、账号检查、客户端启停、添加/删除配置、进程探测、会话或连接能力。当前 Gateway 服务限制保持不变。
+UI 在原版“客户端与接入”表格显示安装状态。ZCode 原管理入口可打开原版官方远控面板，Codex 默认客户端的初始化和解除接入另由[本机运行时](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md)签发能力。不可用行使用通用状态文案。单独的 `client_install_snapshot` command 仍能给本机 renderer 返回 typed manifest；原版列表行不暴露可执行路径。没有安装时对应行隐藏。该 UI 投影不恢复 Gateway 扫描器、账号检查、客户端启停、添加/删除配置、进程探测、会话或连接能力。当前 Gateway 服务限制保持不变。
 
 ## Alternatives considered
 
 复用旧 `desktopSessions({action:"clients"})` 可少建一条 action，但该响应混合账号/运行状态，旧扫描还会更新缓存和适配器设置，违反只读边界，因此不采用。
 
-枚举 Windows 注册表或 WindowsApps package registration 能发现更多商店安装，但本切片把范围限于常见文件系统路径，不读取注册表或 WindowsApps；受保护目录与包身份还需要独立验证，因此本切片不做。
+直接枚举 WindowsApps 能扩大覆盖，但无法从文件名推断当前用户的包身份。当前 Codex 和 Claude 使用[指定包族的用户登记](2026-12-31-windows-registered-desktop-images.md)，常见目录扫描与包身份核验各有独立的输入和测试。
 
 ## Tests and evidence
 
@@ -31,7 +31,7 @@ UI 不另造安装清单组件，而是将已安装的 Codex/Claude/DeepSeek/ZCo
 
 ## Consequences
 
-常见路径扫描会漏掉 MSIX/Windows Store、可移植版、改名目录和用户自定义安装；`available:true` 仅说明扫描执行成功，UI 必须把结果描述为“常见位置发现”而非完整安装清单。完整路径可能包含本机用户名，因此只在本地 Tauri 页面使用，不持久化或传输。旧 Electron 发现与配置能力继续保留作行为参考，不作为 Rust fallback。
+常见路径扫描加指定包族登记仍会漏掉可移植版、改名目录和用户自定义安装。`available:true` 仅说明此平台提供查询。完整路径可能包含本机用户名，只在本地 Tauri 命令中使用，原版列表只展示候选状态。
 
 该切片恢复了桌面端安装候选的基本可见性，同时保持命令窄化为 main window 专属无参数查询；代价是不显示完整安装目录清单、不提供客户端启停或账号状态，也不覆盖非 Windows 平台。路径候选不是签名/产品身份验证，不得作为启停、账号/会话路由、凭据读取或自动连接授权。
 

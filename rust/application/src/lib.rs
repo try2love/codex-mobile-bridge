@@ -67,6 +67,13 @@ pub trait Library: Send + Sync {
         version: String,
         offset: usize,
     ) -> Result<HistoryDetail>;
+    async fn history_file_patch(
+        &self,
+        _thread: Uuid,
+        _request: bridge_domain::HistoryFileRequest,
+    ) -> Result<bridge_domain::HistoryFilePatch> {
+        anyhow::bail!("history file patches unavailable")
+    }
 }
 
 #[async_trait]
@@ -112,8 +119,21 @@ impl<T: Library + ModelCatalogReader + SessionObserver + DiscoveryDiagnosticsRea
 }
 
 #[async_trait]
+pub trait RemoteTerminal: Send + Sync {
+    async fn request(
+        &mut self,
+        action: bridge_domain::terminal::Action,
+    ) -> Result<bridge_domain::terminal::Reply>;
+    async fn close(&mut self) -> Result<()>;
+}
+
+#[async_trait]
 pub trait RemoteLibraryFactory: Send + Sync {
     fn open(&self, alias: &str) -> Result<Arc<dyn RemoteLibrary>>;
+
+    async fn terminal(&self, _alias: &str, _thread: Uuid) -> Result<Box<dyn RemoteTerminal>> {
+        anyhow::bail!("remote terminal unavailable")
+    }
 
     async fn claude_read(
         &self,
@@ -423,7 +443,8 @@ mod tests {
                 socket: RuntimeSocketIdentity {
                     path: socket,
                     peer_pid: 4321,
-                },
+                }
+                .into(),
             },
             proxy_generation: 7,
         }

@@ -799,16 +799,6 @@ function sessionMenuContext(chat,provider='codex'){
     notifications:async()=>{await ensure();if(provider==='codex')return openChatNotifications();return desktopSessions.notifications();},
     manage:async()=>{try{await ensure();await openMessageManagement();}catch(error){toast(error);}}};
   if(['codex','claude'].includes(family)&&(['cli','ide'].includes(access.source)||view.backend==='cli'||view.runtime==='wsl'))context.releaseCli=()=>cliConnectionsPanel.open({provider,sessionId:chat.id,host:identity.host});
-  if(provider==='codex' && ['cli','ide'].includes(access.source) && (identity.host==='local'||identity.host.startsWith('codex:'))){
-    const selection=JSON.stringify([clientNavigation.provider,currentId,currentHost]);
-    context.cliNetworkIsCurrent=()=>isCurrent()&&selection===JSON.stringify([clientNavigation.provider,currentId,currentHost]);
-    context.cliNetwork=async body=>{
-      if(!context.cliNetworkIsCurrent())throw Error('连接或聊天已变化，请重新打开会话菜单');
-      const result=await api(sessionUrl(chat.id,'cli-network',identity.host),body,undefined,context.cliNetworkIsCurrent);
-      if(!context.cliNetworkIsCurrent())throw Error('连接或聊天已变化，请重新打开会话菜单');
-      return result;
-    };
-  }
   const renameIds=new Map();
   if(provider==='codex'?access.canConfigure:(!nativeOnlyRename||caps.rename===true))context.rename=async title=>{
     if(!isCurrent())throw Error('连接或账号已变化，请重新打开会话菜单');
@@ -843,10 +833,17 @@ function sessionMenuContext(chat,provider='codex'){
   };
   const archiveId=uuid();
   const archiveAvailable=provider==='codex'&&access.gateway==='rust'?
+    view.archived?identity.host==='local'&&caps.unarchive===true:
     view.connected===true&&(view.status==='idle'||view.status==='active')&&(view.status!=='active'||caps.stop===true):
     provider==='codex'||caps[view.archived?'unarchive':'archive']===true;
   if(archiveAvailable)context.archive=async()=>{
+    if(!isCurrent())throw Error('连接或账号已变化，请重新打开会话菜单');
     const body={archived:!view.archived,id:archiveId,...(!view.archived?{disconnect:true}:{})};
+    if(family==='deepseek'&&view.access?.gateway==='rust'){
+      if(!current()||!view.controlRevision||view.controlRevision!==desktopSessions.state?.controlRevision)
+        throw Error('聊天已变化，请重新打开会话菜单');
+      body.expectedState=view.controlRevision;
+    }
     const result=await api(provider==='codex'?sessionUrl(chat.id,'archive',identity.host):ClientIdentity.path(provider,'archive'),
       provider==='codex'?body:{...body,sessionId:chat.id},undefined,isCurrent);
     if(result.status!=='confirmed')throw Error(t('归档结果待核对，请检查原聊天；不会重复提交'));
@@ -1700,8 +1697,10 @@ function renderReconnectButton(view,access){
 }
 function renderConnectionNotice(view,access){
   const reader=window.OfflineChatReader;
-  $('notice').hidden=view.connected;
+  const joinQuestions=access.questionJoinRequired===true&&access.canReconnect&&!reader?.enabled;
+  $('notice').hidden=view.connected&&!joinQuestions;
   $('notice-text').textContent=view.readOnlyReason?t(view.readOnlyReason):access.source==='cli'?cliNotice(view,access):(view.access||reader?.enabled)&&!access.canReconnect?(t(access.reason)||t('已保存的历史可阅读；当前来源未提供远程控制。')):view.desktopRestartRecommended?t('尚未连接原桌面会话。可再次重建连接；若仍失败，可在应用管理中核对任务后重启 Codex。'):view.activating?t('正在自动连接；必要时会在电脑 Codex 中打开此聊天。'):view.connecting?t('正在连接桌面，可先阅读已保存的历史。'):reconnectFailure?t(reconnectFailure):view.rebuildRecommended?t('桌面连接已失效，建议重建连接。聊天历史和草稿会保留。'):t(view.connectionError)||t('暂未连接，可先阅读历史或点击重新连接。');
+  if(joinQuestions)$('notice-text').textContent=t(reconnectFailure||'用当前登录继续会话后，即可回答问题。');
   renderReconnectButton(view,access);
   if(window.OfflineChatReader?.enabled){
     OfflineChatReader.showStatus(view.offlineSync,view.offlineGaps);$('reconnect').hidden=false;

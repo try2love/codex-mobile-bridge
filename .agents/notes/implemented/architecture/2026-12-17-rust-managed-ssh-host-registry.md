@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-`bridge-codex` 只读解析当前选定 `CODEX_HOME` 中的 `.codex-global-state.sqlite`。数据库存在时，仅查询 `settings` 表 `scope='global'` 且 key 为 `codex-managed-remote-connections` 的值；读取失败时绝不退回旧 JSON。只有数据库不存在时才兼容读取 `.codex-global-state.json`。注册项使用不透明 `hostId` 区分目标、`alias` 仅在 Gateway 内部保留，默认展示名回退到 alias。
+按照[当前原生协议](../simplification/2026-12-28-current-ai-protocols.md)，`bridge-codex` 从选定 `CODEX_HOME` 的 `.codex-global-state.sqlite` 只读查询 `settings`。受管主机来自 `scope='global'` 且键为 `codex-managed-remote-connections` 的唯一数组。数据库或登记项缺失时列表为空。设置重复、类型错误、读取失败、数据库及其旁路文件越界时拒绝读取。注册项使用不透明 `hostId` 区分目标。SSH alias 只供受信执行端和本机确认页使用。
 
 HostId 必须非空、去除首尾空白后不变、不含控制字符且不超过 256 字节；alias 必须非空、不以 `-` 开始、不含空白或控制字符且不超过 255 字节。displayName 无效时回退 alias。重复 HostId 全部拒绝，避免目标路由不确定。列表响应只暴露 HostId，不泄露 SSH alias。读取使用 SQLite 只读连接；Codex 索引或全局设置损坏时，Gateway 继续返回可读取的本机列表并将整体 `complete` 标记为 false。
 
@@ -28,11 +28,11 @@ HostId 必须非空、去除首尾空白后不变、不含控制字符且不超�
 
 ## Alternatives considered
 
-从 HTTP query 接受 alias 可减少服务端登记解析，却会允许网页选择或注入任意 SSH 目标，故拒绝。SQLite 数据库错误时退回旧 JSON 有机会复活已删除的主机配置，与既有 Codex App 迁移语义冲突，故只在 SQLite 文件不存在时兼容旧文件。把 `Remote` 按 UUID 直接并进本机列表会混淆 UUID 重复的主机；因此后续只在逐次明确 HostId 的读取请求中路由，并在响应记录与项目 key 中保留 HostId。
+从 HTTP query 接受 alias 可减少服务端登记解析，却会允许网页选择任意 SSH 目标。旧 JSON 曾在缺少 SQLite 时提供过渡读取。桌面升级后旧文件仍可能留在原目录，当前数据库被移走时会恢复已删除的主机配置。两种方式都无法证明当前授权。跨主机 UUID 可能重复，每次路由都要明确 HostId，响应记录与项目键也保留该身份。
 
 ## Testing
 
-`cargo test --offline --locked -p bridge-codex remote_hosts::tests::` 验证 SQLite 权威设置、缺少数据库时的旧 JSON 兼容、损坏 SQLite 不复活旧配置、非法/重复 HostId 与 alias 拒绝。Gateway API fixture 确认本机列表仍成功、仅暴露去重 HostId、任意伪造 host 返回 400，且全局状态损坏不会隐藏本机行；远端读路由及其 fail-closed 情形见[SSH 只读路由记录](2026-12-17-rust-ssh-readonly-gateway.md)。`bridge-transport` alias 测试确认登录 alias 被保留、选项/空白/换行输入被拒绝。
+`cargo test --offline --locked -p bridge-codex remote_hosts::tests::` 验证 SQLite 权威设置、空库和缺库、重复项、错误作用域、旧 JSON 残留、非法 HostId 和 alias。Linux CLI 的交互测试在确认后替换数据库登记并检查 SSH 调用次数。原版网页发行包测试使用同一设置表，核验安装、复用和撤权。Gateway 只返回去重 HostId，伪造主机返回 400。全局设置损坏时本机列表仍可读。见[SSH 只读路由记录](2026-12-17-rust-ssh-readonly-gateway.md)。
 
 ## Consequences
 

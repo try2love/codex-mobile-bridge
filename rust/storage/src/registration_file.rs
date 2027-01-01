@@ -157,7 +157,7 @@ fn read_verified_file(
     Ok(Some(bytes))
 }
 
-fn directory_identity(path: &Path) -> Result<Option<LegacyFileIdentity>> {
+pub(super) fn directory_identity(path: &Path) -> Result<Option<LegacyFileIdentity>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -172,7 +172,7 @@ fn directory_identity(path: &Path) -> Result<Option<LegacyFileIdentity>> {
     Ok(Some(identity))
 }
 
-fn verify_directory(path: &Path, expected: LegacyFileIdentity) -> Result<()> {
+pub(super) fn verify_directory(path: &Path, expected: LegacyFileIdentity) -> Result<()> {
     let metadata = fs::symlink_metadata(path).context("客户端登记目录已消失")?;
     ensure!(
         metadata.is_dir()
@@ -181,6 +181,22 @@ fn verify_directory(path: &Path, expected: LegacyFileIdentity) -> Result<()> {
         "客户端登记目录在读取期间发生变化"
     );
     Ok(())
+}
+
+// Creating a lock, subdirectory or atomic replacement changes the directory's size and mtime.
+// Verify its native identity across writes and return a fresh snapshot for subsequent reads.
+pub(super) fn verify_directory_after_write(
+    path: &Path,
+    expected: LegacyFileIdentity,
+) -> Result<LegacyFileIdentity> {
+    let current = directory_identity(path)?.context("客户端登记目录已消失")?;
+    let updated = LegacyFileIdentity {
+        len: current.len,
+        modified: current.modified,
+        ..expected
+    };
+    ensure!(current == updated, "客户端登记目录在写入期间被替换");
+    Ok(current)
 }
 
 fn is_reparse(metadata: &fs::Metadata) -> bool {
@@ -196,7 +212,7 @@ fn is_reparse(metadata: &fs::Metadata) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct LegacyFileIdentity {
+pub(super) struct LegacyFileIdentity {
     len: u64,
     modified: Option<std::time::SystemTime>,
     #[cfg(unix)]

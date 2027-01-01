@@ -1,4 +1,4 @@
-//! Accept only the exact Windows release verified by
+//! Accept only the exact Windows releases verified by
 //! scripts/verify-rust-windows-history.cjs. Never run its updater or uninstaller.
 use super::{Build, CHANGED, Registration, UNINSTALLER};
 use anyhow::{Context, Result, ensure};
@@ -8,24 +8,43 @@ use bridge_platform::verified_path::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 
-const VERSION: &str = "2.2.2";
-const TREE: &str = "51a2c21ad085a944dfdb530ad347ffeae587b9a9c0c113e5818c23f2dcbe2e09";
-const UNINSTALLER_HASH: &str = "800aa54a34b2938afc8d2ae09bf46b8704a2029d46bd6c2cb74fd1b8d2575a78";
 pub(super) const GATEWAY: &str = "resources/gateway/codex-mobile-gateway.exe";
 
+struct PublishedBuild {
+    version: &'static str,
+    tree: &'static str,
+    uninstaller: &'static str,
+}
+
+const PUBLISHED: [PublishedBuild; 2] = [
+    PublishedBuild {
+        version: "2.2.2",
+        tree: "51a2c21ad085a944dfdb530ad347ffeae587b9a9c0c113e5818c23f2dcbe2e09",
+        uninstaller: "800aa54a34b2938afc8d2ae09bf46b8704a2029d46bd6c2cb74fd1b8d2575a78",
+    },
+    PublishedBuild {
+        version: "2.2.3",
+        tree: "3a05121e69c68b139746a52e3248fc3a65f2702d98eedef7623e2952bb4858e6",
+        uninstaller: "3ba00cff6465e07529e1bd2dfe9069a533bb72259ffb61e2682b722cc350abd6",
+    },
+];
+
 pub(super) fn original(build: &Build) -> bool {
-    build.version == VERSION && build.uninstaller == UNINSTALLER_HASH
+    PUBLISHED.iter().any(|published| {
+        build.version == published.version && build.uninstaller == published.uninstaller
+    })
 }
 
 pub(super) fn baseline(registration: &Registration) -> Result<Build> {
-    ensure!(
-        registration.receipt.is_none() && registration.version == VERSION,
-        "当前版本不支持从旧安装迁移"
-    );
-    inspect(&registration.directory)
+    ensure!(registration.receipt.is_none(), "当前版本不支持从旧安装迁移");
+    inspect(&registration.directory, &registration.version)
 }
 
-pub(super) fn inspect(root: &Path) -> Result<Build> {
+pub(super) fn inspect(root: &Path, version: &str) -> Result<Build> {
+    let published = PUBLISHED
+        .iter()
+        .find(|build| build.version == version)
+        .context("当前版本不支持从旧安装迁移")?;
     let identity = directory_identity(root)?;
     let mut entries = BTreeMap::new();
     let mut pending = vec![root.to_owned()];
@@ -63,7 +82,7 @@ pub(super) fn inspect(root: &Path) -> Result<Build> {
         ensure!(directory_identity(&parent)? == parent_id, CHANGED);
     }
     let uninstaller = entries.remove(UNINSTALLER).flatten().context(CHANGED)?;
-    ensure!(uninstaller == UNINSTALLER_HASH, CHANGED);
+    ensure!(uninstaller == published.uninstaller, CHANGED);
     // Chromium may create a log after installation. Keep its exact digest
     // in the receipt, but never treat a directory or link as that log.
     let log = entries
@@ -79,7 +98,7 @@ pub(super) fn inspect(root: &Path) -> Result<Build> {
     }
     let tree = hex::encode(hash.finalize());
     ensure!(
-        tree == TREE && directory_identity(root)? == identity,
+        tree == published.tree && directory_identity(root)? == identity,
         CHANGED
     );
     let payload = match log {
@@ -87,7 +106,7 @@ pub(super) fn inspect(root: &Path) -> Result<Build> {
         None => tree,
     };
     Ok(Build {
-        version: VERSION.to_owned(),
+        version: published.version.to_owned(),
         payload,
         uninstaller,
     })
@@ -132,9 +151,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let build = Build {
-            version: VERSION.into(),
-            payload: TREE.into(),
-            uninstaller: UNINSTALLER_HASH.into(),
+            version: PUBLISHED[1].version.into(),
+            payload: PUBLISHED[1].tree.into(),
+            uninstaller: PUBLISHED[1].uninstaller.into(),
         };
         fs::create_dir_all(root.join(GATEWAY).parent().unwrap()).unwrap();
         for image in [EXECUTABLE, GATEWAY] {

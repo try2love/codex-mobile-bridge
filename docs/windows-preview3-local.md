@@ -13,8 +13,8 @@ Windows Claude 的开启先尝试恢复已有签名连接，再按经核验的�
 源码层回归入口：
 
 ```powershell
-python -B scripts/test-backend.py --source-only
+cargo test --locked --workspace --all-targets --no-fail-fast
 npm.cmd run test:desktop
 ```
 
-`--source-only` 跳过 Swift、C# 和 Electron 原生执行夹具。需要在专门的隔离 Windows 测试环境里验证原生助手、打包和锁屏行为；源码测试不代表这些结果。来源分支 `codex/preview3-windows` 曾报告所选 Windows 测试机上验证了 DSH 退出、Claude 后台提交与签名连接、Codex 原生退出及部分锁屏场景；这些记录属于来源分支，不能当作本次目录整合后的真机验收。具体版本与环境应在本次整合代码重新测试时记录。
+Windows 原生助手、打包、锁屏和客户端退出操作需要隔离环境。来源分支的历史结果见版本记录，当前验证入口见 [Windows Rust 说明](windows-rust.md)。

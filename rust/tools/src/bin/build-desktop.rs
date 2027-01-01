@@ -1,4 +1,4 @@
-//! Rust desktop packaging metadata, resource validation, and workflow source guards.
+//! Rust desktop packaging metadata and workflow source guards.
 #[path = "../desktop_package/mod.rs"]
 mod package;
 use anyhow::{Context, Result, bail, ensure};
@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -42,37 +42,6 @@ fn normalized_arch(arch: &str) -> Result<&'static str> {
         "x86_64" | "AMD64" | "x64" => Ok("x64"),
         _ => bail!("Unsupported desktop packaging architecture: {arch}"),
     }
-}
-
-fn validate_relative_resource(repo_root: &Path, relative: &str) -> Result<PathBuf> {
-    let rel = Path::new(relative);
-    ensure!(
-        !rel.as_os_str().is_empty()
-            && !rel.is_absolute()
-            && rel
-                .components()
-                .all(|component| matches!(component, Component::Normal(_))),
-        "Invalid gateway resource path: {relative}"
-    );
-    let full = repo_root.join(rel);
-    regular(&full, false)?;
-    ensure!(
-        fs::metadata(&full)?.len() > 0,
-        "Gateway resource must not be empty: {relative}"
-    );
-    Ok(full)
-}
-
-fn validate_gateway_manifest(repo_root: &Path) -> Result<Vec<String>> {
-    let manifest_path = repo_root.join("scripts/gateway-resources.json");
-    regular(&manifest_path, false)?;
-    let entries: Vec<String> = serde_json::from_slice(&fs::read(&manifest_path)?)
-        .context("Invalid scripts/gateway-resources.json")?;
-    ensure!(!entries.is_empty(), "Gateway resource manifest is empty");
-    for entry in &entries {
-        validate_relative_resource(repo_root, entry)?;
-    }
-    Ok(entries)
 }
 
 fn build_update_version(repo_root: &Path, os: &str, arch: &str) -> Result<Value> {
@@ -124,7 +93,6 @@ fn run_bridge_tool(repo_root: &Path, bin: &str) -> Result<()> {
 }
 
 fn prepare_native(repo_root: &Path) -> Result<()> {
-    validate_gateway_manifest(repo_root)?;
     for tool in ["build-client-helpers", "build-vnt", "bundle-cloudflared"] {
         run_bridge_tool(repo_root, tool)?;
     }
@@ -222,7 +190,6 @@ fn main() -> Result<()> {
     match args.as_slice() {
         [cmd] if cmd == "prepare-native" => prepare_native(&repo_root),
         [cmd] if cmd == "write-update-version" => {
-            validate_gateway_manifest(&repo_root)?;
             let out = write_update_version(&repo_root, env::consts::OS, env::consts::ARCH)?;
             println!("Wrote {}", out.display());
             Ok(())
@@ -244,7 +211,7 @@ fn main() -> Result<()> {
             verify_intel_reuse(&repo_root)
         }
         [] => bail!(
-            "Rust/Tauri candidate packages are built via package-rust-windows.ps1, package-rust-macos.sh, and package-rust-linux.sh (unsigned candidates; never promoted to signed release installers). Use `build-desktop prepare-native`, `build-desktop write-update-version`, or `build-desktop verify-source` for release metadata and provenance checks."
+            "Rust/Tauri candidate packages are built via package-rust-windows.ps1, package-rust-macos.sh, and package-rust-linux.sh. Use `build-desktop prepare-native`, `build-desktop write-update-version`, or `build-desktop verify-source` for release metadata and provenance checks."
         ),
         _ => bail!(
             "Usage: build-desktop <prepare-native | write-update-version [--root DIR] | verify-source <ancestor SHA | exact SHA | intel-reuse>>"
@@ -278,35 +245,6 @@ mod tests {
         assert_eq!(parsed["platform"], "linux");
         assert_eq!(parsed["arch"], "x64");
         assert_eq!(parsed["dataFormat"], DATA_FORMAT);
-        Ok(())
-    }
-
-    #[test]
-    fn large_unicode_resource_list_roundtrips_json_without_command_line_truncation() -> Result<()> {
-        let mut args = Vec::with_capacity(1001);
-        let segment = format!("F:/中文 路径/资源/{}:bridge/resources", "x".repeat(200));
-        for _ in 0..500 {
-            args.push("--add-data".to_owned());
-            args.push(segment.clone());
-        }
-        args.push("desktop.py".to_owned());
-        let encoded = serde_json::to_string(&args)?;
-        assert!(encoded.len() > 32767);
-        let decoded: Vec<String> = serde_json::from_str(&encoded)?;
-        assert_eq!(decoded, args);
-        Ok(())
-    }
-
-    #[test]
-    fn gateway_resource_validation_rejects_traversal_and_empty_files() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        fs::create_dir_all(temp.path().join("scripts"))?;
-        fs::write(temp.path().join("scripts/ok.txt"), b"ok")?;
-        fs::write(temp.path().join("scripts/empty.txt"), b"")?;
-        assert!(validate_relative_resource(temp.path(), "scripts/ok.txt").is_ok());
-        assert!(validate_relative_resource(temp.path(), "scripts/empty.txt").is_err());
-        assert!(validate_relative_resource(temp.path(), "../outside.txt").is_err());
-        assert!(validate_relative_resource(temp.path(), "/abs.txt").is_err());
         Ok(())
     }
 

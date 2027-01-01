@@ -20,11 +20,11 @@
     }
   },
   "engines": {
-    "dsh": "0.4.0-rc.1"
+    "dsh": "*"
   },
   "dshBridge": {
     "protocol": 1,
-    "revision": 13
+    "revision": 15
   },
   "author": "try2love",
   "homepage": "https://github.com/try2love/dsh-codex-mobile-bridge",

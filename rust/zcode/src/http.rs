@@ -20,7 +20,10 @@ pub struct OfficialJwt {
 
 impl OfficialJwt {
     pub fn new(value: String) -> Result<Self, HttpError> {
-        let secret = Zeroizing::new(value);
+        Self::from_secret(Zeroizing::new(value))
+    }
+
+    pub(crate) fn from_secret(secret: Zeroizing<String>) -> Result<Self, HttpError> {
         if secret.is_empty()
             || secret.len() > MAX_JWT_BYTES
             || !secret.bytes().all(|byte| (0x21..=0x7e).contains(&byte))

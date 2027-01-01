@@ -171,6 +171,49 @@ async fn saved_api_and_chatgpt_use_the_same_transaction_and_survive_archive_remo
 }
 
 #[tokio::test]
+async fn unconfirmed_desktop_quit_after_listing_blocks_native_account_writes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    fixture(root)?;
+    let console = open(root)?;
+    let state = add(&console, "pending-quit").await?;
+    let home = root.join("codex");
+    let records = home.join("bridge-desktop-runtime/records");
+    fs::create_dir_all(&records)?;
+    let receipt = records.join("normal-quit.json");
+    // An unreadable or incomplete submitted record is never proof of exit.
+    fs::write(&receipt, b"{}")?;
+    assert!(console.action("accounts", select(&state, 0)).await.is_err());
+    assert_eq!(fs::read(&receipt)?, b"{}");
+    assert_eq!(fs::read(home.join("auth.json"))?, AUTH);
+    assert_eq!(fs::read_to_string(home.join("config.toml"))?, CONFIG);
+    assert!(console.native_accounts.pending()?.is_none());
+    assert!(list(&console).await?["nativeRequestId"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_desktop_initialization_after_listing_excludes_native_account_selection()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let root = root.path();
+    fixture(root)?;
+    let console = open(root)?;
+    let state = add(&console, "initializing").await?;
+    let home = root.join("codex");
+    let lifecycle = bridge_platform::CodexDesktopLifecycle::acquire(&home)?;
+    assert!(console.action("accounts", select(&state, 0)).await.is_err());
+    assert_eq!(fs::read(home.join("auth.json"))?, AUTH);
+    assert_eq!(fs::read_to_string(home.join("config.toml"))?, CONFIG);
+    assert!(console.native_accounts.pending()?.is_none());
+    drop(lifecycle);
+    let state = list(&console).await?;
+    let switched = console.action("accounts", select(&state, 0)).await?;
+    assert!(switched["activeId"].is_string());
+    Ok(())
+}
+
+#[tokio::test]
 async fn saved_selection_revalidates_index_credentials_and_directory_before_reservation()
 -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -507,10 +550,13 @@ fn child(root: &Path, phase: &str, code: i32, exe: &Path) -> Result<()> {
 }
 
 #[tokio::test]
-#[ignore = "requires the installed Windows Codex app-server and isolated child processes"]
+#[ignore = "requires a packaged Windows Codex CLI and isolated child processes"]
 async fn isolated_codex_native() -> Result<()> {
     let Ok(phase) = env::var(PHASE) else {
-        let exe = bridge_platform::registered_codex_runtime().context("missing Codex runtime")?;
+        let locator = tempfile::tempdir()?;
+        let exe = bridge_codex::LocalRuntime::discover(locator.path())?
+            .executable()
+            .to_owned();
         for (point, saved) in [
             ("clear", false),
             ("config", false),
@@ -559,6 +605,18 @@ async fn isolated_codex_native() -> Result<()> {
     let pending = list(&console).await?;
     ensure!(pending["switch"]["phase"] == "interrupted");
     ensure!(console.native_accounts.check_codex_selection().is_err());
+    let before = Snapshot::read(&home)?.stamp;
+    let receipt_before = console.native_accounts.pending()?.context(UNKNOWN)?;
+    let quit = home.join("bridge-desktop-runtime/records/normal-quit.json");
+    fs::write(&quit, b"{}")?;
+    assert!(console.action("accounts", recover(&pending)).await.is_err());
+    ensure!(Snapshot::read(&home)?.stamp == before);
+    ensure!(fs::read(&quit)? == b"{}");
+    let blocked = list(&console).await?;
+    ensure!(blocked["nativeRequestId"].is_null());
+    ensure!(console.native_accounts.pending()?.as_ref() == Some(&receipt_before));
+    fs::remove_file(quit)?;
+    let pending = list(&console).await?;
     let auth = home.join("auth.json");
     let observed = fs::read(&auth)?;
     fs::write(&auth, b"{\"auth_mode\":\"changed\"}")?;
@@ -586,17 +644,40 @@ async fn isolated_codex_native() -> Result<()> {
             config["config"]["model_providers"]["bridge_api"]["base_url"]
                 == config["config"]["openai_base_url"]
         );
-        ensure!(account["account"]["type"] == "apiKey");
+        ensure!(
+            account.context("native API account read was skipped")?["account"]["type"] == "apiKey"
+        );
         if resumed["activeId"] == API_ID {
             let chat = console.action("accounts", select(&resumed, 1)).await?;
             ensure!(chat["activeId"] == CHAT_ID);
+            let before = Snapshot::read(&home)?.stamp;
             let (config, account) = native_read(&home, &root).await?;
             ensure!(config["config"]["model_provider"] == "openai");
             let alias = &config["config"]["model_providers"]["bridge_api"];
             ensure!(alias["name"] == "OpenAI" && alias["requires_openai_auth"] == true);
             ensure!(alias["base_url"].is_null());
             ensure!(config["config"]["openai_base_url"].is_null());
-            ensure!(account["authMethod"] == "chatgpt" && account["authToken"].is_null());
+            ensure!(account.is_none());
+            let status_temp = root.join("login-status-temp");
+            fs::create_dir_all(&status_temp)?;
+            let mut command =
+                tokio::process::Command::new(env::var_os("BRIDGE_TEST_NATIVE_RUNTIME").unwrap());
+            command
+                .args(["login", "status"])
+                .current_dir(&root)
+                .env("CODEX_HOME", &home)
+                .env("TEMP", &status_temp)
+                .env("TMP", &status_temp)
+                .creation_flags(0x0800_0000)
+                .kill_on_drop(true);
+            let status = tokio::time::timeout(Duration::from_secs(12), command.output()).await??;
+            ensure!(
+                status.status.success()
+                    && status.stdout.is_empty()
+                    && std::str::from_utf8(&status.stderr)?.trim() == "Logged in using ChatGPT",
+                "native login status did not recognize the isolated ChatGPT login"
+            );
+            ensure!(Snapshot::read(&home)?.stamp == before);
             let current = list(&console).await?;
             console.action("accounts", select(&current, 2)).await?;
             ensure!(
@@ -623,27 +704,25 @@ async fn launch(
     .map_err(|_| anyhow::anyhow!("native app-server did not initialize"))
 }
 
-async fn native_read(home: &Path, root: &Path) -> Result<(Value, Value)> {
+async fn native_read(home: &Path, root: &Path) -> Result<(Value, Option<Value>)> {
     let mut server = launch(home, root).await?;
     let config = server
         .request("config/read", json!({"includeLayers":false}))
         .await
         .map_err(|_| anyhow::anyhow!("native config/read failed"))?;
-    // account/read performs online workspace discovery for ChatGPT. Only ask
-    // the native runtime for its local mode in the synthetic login fixture.
-    let account = if config["config"]["model_provider"] == "openai" {
-        server
-            .request(
-                "getAuthStatus",
-                json!({"includeToken":false,"refreshToken":false}),
-            )
-            .await
+    // account/read discovers ChatGPT workspace routing online. Synthetic
+    // ChatGPT credentials are checked separately by the current login CLI;
+    // they cannot prove the identity of an already-running service cache.
+    let account = if config["config"]["model_provider"] == "bridge_api" {
+        Some(
+            server
+                .request("account/read", json!({"refreshToken":false}))
+                .await
+                .map_err(|_| anyhow::anyhow!("native login state read failed"))?,
+        )
     } else {
-        server
-            .request("account/read", json!({"refreshToken":false}))
-            .await
-    }
-    .map_err(|_| anyhow::anyhow!("native login state read failed"))?;
+        None
+    };
     server
         .close()
         .await

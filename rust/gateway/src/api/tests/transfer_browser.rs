@@ -47,6 +47,7 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
                     | "/api/display-preferences"
                     | "/api/mobile/events"
                     | "/api/desktop-sessions/deepseek/list"
+                    | "/api/desktop-sessions/deepseek/organization"
                     | "/api/desktop-sessions/deepseek/projects"
                     | "/api/desktop-sessions/deepseek/create-models"
                     | "/api/desktop-sessions/deepseek/accounts"
@@ -67,6 +68,7 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
                     | "/api/desktop-sessions/antigravity/account"
                     | "/api/desktop-sessions/antigravity/detail"
                     | "/api/desktop-sessions/antigravity/catalog"
+                    | "/api/desktop-sessions/antigravity/side-chat"
                     | "/api/desktop-sessions/antigravity/access"
                     | "/api/desktop-sessions/antigravity/sync"
                     | "/api/desktop-sessions/antigravity/tasks"
@@ -127,6 +129,10 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
                     | "/api/mobile/events/read"
                     | "/api/desktop-sessions/deepseek/resume"
                     | "/api/desktop-sessions/deepseek/create"
+                    | "/api/desktop-sessions/deepseek/fork"
+                    | "/api/desktop-sessions/deepseek/pin"
+                    | "/api/desktop-sessions/deepseek/organization"
+                    | "/api/desktop-sessions/deepseek/archive"
                     | "/api/desktop-sessions/deepseek/rename"
                     | "/api/desktop-sessions/deepseek/compact"
                     | "/api/desktop-sessions/deepseek/stop-task"
@@ -140,6 +146,7 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
                     | "/api/desktop-sessions/deepseek/respond"
                     | "/api/desktop-sessions/deepseek/stop"
                     | "/api/desktop-sessions/antigravity/resume"
+                    | "/api/desktop-sessions/antigravity/create-side-chat"
                     | "/api/desktop-sessions/antigravity/uploads"
                     | "/api/desktop-sessions/antigravity/settings"
                     | "/api/desktop-sessions/antigravity/send"
@@ -156,6 +163,42 @@ async fn fixture_routes(request: Request, next: Next) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     next.run(request).await
+}
+
+const EDIT_FILE: &str = "src/名字.rs";
+
+fn edit_fixture() -> bool {
+    std::env::var_os("CMB_TEST_RECORDED_EDITS").is_some()
+}
+
+fn claude_edit() -> (&'static str, Value) {
+    if std::env::var("CMB_TEST_RECORDED_EDITS").as_deref() != Ok("context") {
+        return (
+            EDIT_FILE,
+            json!({"filePath":EDIT_FILE,"structuredPatch":[{
+                "oldStart":12,"oldLines":2,"newStart":12,"newLines":2,"lines":[" context","-before","+after"]
+            }]}),
+        );
+    }
+    let target = "src/labels.js";
+    let original = (1..=100)
+        .map(|i| format!("const text{i} = \"line {i}\";\n"))
+        .collect::<String>();
+    let hunks = [26,60].map(|which| {
+        let mut lines = Vec::new();
+        for i in which-3..=which+3 {
+            if i == which {
+                lines.push(format!("-const text{i} = \"line {i}\";"));
+                lines.push(format!("+const text{i} = \"changed {i}\";"));
+                if which==60 { lines.push("+const extra = true;".into()); }
+            } else {lines.push(format!(" const text{i} = \"line {i}\";"));}
+        }
+        json!({"oldStart":which-3,"oldLines":7,"newStart":which-3,"newLines":if which==60 {8} else {7},"lines":lines})
+    });
+    (
+        target,
+        json!({"filePath":target,"originalFile":original,"structuredPatch":hunks}),
+    )
 }
 
 fn message(role: &str, text: &str) -> Value {
@@ -226,7 +269,18 @@ pub(super) async fn seed_deepseek(
                 json!({"content":[{"type":"image","attachment":{"attachmentId":"private-image","name":"test.png","mediaType":"image/png","bytes":68}}]}),
             );
         }
-        if turn == 89 {
+        if turn == 89 && edit_fixture() {
+            push(
+                "tool/call",
+                json!({"name":"edit","turn":turn,"callId":"edit-1","step":0,
+                "arguments":json!({"file_path":EDIT_FILE,"old_string":"proposal","new_string":"unapplied"}).to_string()}),
+            );
+            push(
+                "tool/result",
+                json!({"turn":turn,"step":0,"message":{"source":{"kind":"tool","callId":"edit-1"},"isError":false},
+                "meta":{"diffs":[{"path":EDIT_FILE,"oldText":"before","newText":"after"}]}}),
+            );
+        } else if turn == 89 {
             for item in 0..24 {
                 push(
                     "tool/result",
@@ -360,7 +414,12 @@ pub(super) fn seed_antigravity(home: &Path, project: &Path) -> Result<()> {
                 json!([{"uri":image_uri,"mime_type":"image/png","metadata":"private-media"}]);
         }
         push(question)?;
-        if index == 89 {
+        if index == 89 && edit_fixture() {
+            push(
+                json!({"type":"PLANNER_RESPONSE","tool_calls":[{"id":"edit-1","name":"edit_file","status":"DONE",
+                "args":{"Path":EDIT_FILE,"Target":"before","Replacement":"after"}}]}),
+            )?;
+        } else if index == 89 {
             for item in 0..24 {
                 push(
                     json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":format!("fixture-command-{item}"),"metadata":"private-tool"}]}),
@@ -420,7 +479,15 @@ pub(super) fn seed_zcode(home: &Path, project: &Path) -> Result<()> {
             json!({"role":"user","anchor":{"turnId":turn}}),
             json!({"type":"text","text":format!("Question {index}")}),
         )?;
-        if index == 89 {
+        if index == 89 && edit_fixture() {
+            let prefix = (1..=12).map(|n| format!("line {n}\n")).collect::<String>();
+            push(
+                "applied-edit".into(),
+                json!({"role":"assistant","anchor":{"turnId":turn},"finish":"tool-calls"}),
+                json!({"type":"tool","tool":"edit","state":{"status":"completed","input":{"filePath":EDIT_FILE},
+                    "metadata":{"filediff":{"file":EDIT_FILE,"before":format!("{prefix}before\n"),"after":format!("{prefix}after\n")}}}}),
+            )?;
+        } else if index == 89 {
             for item in 0..24 {
                 push(
                     format!("command-{item}"),
@@ -469,6 +536,19 @@ pub(super) fn seed_claude(profile: &Path, project: &Path) -> Result<PathBuf> {
         "{}",
         json!({"type":"custom-title","sessionId":MAIN,"customTitle":"Transfer HTTP fixture"})
     )?;
+    if edit_fixture() {
+        let (target, receipt) = claude_edit();
+        for record in [
+            json!({"type":"user","uuid":"question","sessionId":MAIN,"cwd":cwd,"message":{"content":"Inspect recorded files"}}),
+            json!({"type":"assistant","uuid":"invocation","sessionId":MAIN,"cwd":cwd,"message":{"content":[{"type":"tool_use","name":"Edit","id":"edit-1","input":{"file_path":target}}]}}),
+            json!({"type":"user","uuid":"receipt","sessionId":MAIN,"cwd":cwd,"toolUseResult":receipt,"message":{"content":[{"type":"tool_result","tool_use_id":"edit-1","is_error":false,"content":"ok"}]}}),
+            json!({"type":"assistant","uuid":"done","sessionId":MAIN,"cwd":cwd,"message":{"stop_reason":"end_turn","content":"Review fixture ready"}}),
+        ] {
+            writeln!(file, "{record}")?;
+        }
+        file.flush()?;
+        return Ok(path);
+    }
     let mut push = |role: &str, id: String, message: Value| {
         writeln!(
             file,
@@ -607,6 +687,37 @@ fn seed(home: &Path, mode: &str) -> Result<Value> {
         "Transfer HTTP fixture",
         mode == "transfer-images",
     )?;
+    if mode == "transfer-review" {
+        let changes = if edit_fixture() {
+            json!([
+                {"path":"src/title.rs","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-old_title\n+new_title\n"},
+                {"path":"src/状态.rs","kind":{"type":"update"},"diff":"@@ -2 +2 @@\n-ready = false\n+ready = true\n"},
+                {"path":"empty.txt","kind":{"type":"update"}}
+            ])
+        } else {
+            let content = (0..60)
+                .map(|i| format!("recorded-line-{i} {}", "界😀".repeat(200)))
+                .chain(std::iter::once("review-tail-verified".to_owned()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            json!([
+                {"path":"src/recorded.rs","kind":{"type":"add"},"diff":content},
+                {"path":"deleted.txt","kind":{"type":"delete"},"diff":"saved deleted content\n"},
+                {"path":"not-saved.txt","kind":{"type":"update"}}
+            ])
+        };
+        let mut file = fs::OpenOptions::new().append(true).open(&rollout)?;
+        for record in [
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"review"}}),
+            message("user", "Inspect recorded files"),
+            json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","status":"completed","changes":changes}}}),
+            message("assistant", "Review fixture ready"),
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"review"}}),
+        ] {
+            writeln!(file, "{record}")?;
+        }
+        return Ok(json!({"rollout":rollout}));
+    }
     if mode == "transfer" {
         return Ok(Value::Null);
     }
@@ -649,6 +760,7 @@ async fn serve() -> Result<()> {
         matches!(
             mode.as_str(),
             "transfer"
+                | "transfer-review"
                 | "transfer-watch"
                 | "transfer-images"
                 | "transfer-claude"
@@ -730,7 +842,7 @@ async fn serve() -> Result<()> {
                         .join(".gemini/antigravity/conversation_summaries.db"),
                 )?
                 .execute(
-                    "UPDATE conversation_summaries SET workspace_uris=?1",
+                    "UPDATE conversation_summaries SET workspace_uris=?1,source='CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT'",
                     [json!([uri.as_str()]).to_string()],
                 )?;
                 gateway.antigravity.set_enabled(gateway, true).await?;

@@ -12,7 +12,15 @@ Linux Rust Gateway 现在提供已认证的 POST `/api/sessions/{id}/archive`。
 
 Tauri 命令宿主增加 codexSessionArchive，与 Gateway 共用同一 Operation 和 Journal。原版 web/shell/app.js 在 Rust Codex 详情显示 connected=true 时提供归档菜单。若会话仍在运行，只有 `archived=true` 且 `disconnect=true` 的请求会通过精确 active turn 身份发出 `turn/interrupt`。Rust 等待 thread/read 明确回到 idle，再核验待确认请求、active flags、后台终端和活动目标后发送归档。停止后的 owner/generation 变化、任务盘点失败或归档结果不明都返回 unknown，不会重放归档。
 
+Windows [Hosted](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md#原版侧边栏和归档) 的执行连接只传入已核验线程标识。归档确认使用空对象，恢复确认使用原生线程及其项目归属。两者都在回执后重验同一控制代次和原生执行者。相同 UUID 复用已有结果，回执失效时保留未知。
+
+### 归档后的线程身份
+
+Codex 0.180.0 将归档文件移至 `archived_sessions`，从已加载清单移除该线程。此时 `thread/read` 仍能核对身份，`thread/resume` 会拒绝已归档线程，后台终端和目标查询报告找不到线程。恢复归档沿用显式接入的执行者，只在未加载、无待审批请求、最新回合已结束或确实为空、原生路径与只读索引和文件头一致时提交。恢复回执必须指向同一个线程，且当前索引与路径均回到 `sessions`。恢复后继续按未加载处理，发送消息仍须满足原生接入条件。
+
 ## Alternatives considered
+
+把任务查询的“找不到线程”当成空列表也能让恢复继续，但错误实例和线程失效同样可能返回该错误。用原生已加载清单和存档身份交叉核对，额外付出一次有界分页与本机读取，保留已加载会话的完整任务盘点。
 
 直接更新 Codex SQLite 的 `archived` 字段可以覆盖离线列表，但会绕过 app-server、破坏原生事件和索引一致性，因此不采用。对归档菜单自动恢复 app-server 可以支持离线恢复入口，却会在用户没有明确恢复的情况下唤醒原生执行者，违反 owner 边界，因此只对已连接 live session 开放。收到 native timeout 后再次发送同一归档请求可能重复改变归档状态，无法区分首次结果，因此保持 unknown 回执并要求核对。
 

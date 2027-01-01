@@ -97,6 +97,9 @@ if [[ $1 == cli || $1 == relay ]]; then
   fi
 fi
 if [[ $1 == cli ]]; then
+  cargo run --locked --release -p bridge-tools --bin build-vnt
+  verify_elf dist/vnt/bridge-vnt
+  verify_libraries dist/vnt/bridge-vnt >/dev/null
   env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS PATH='' "$executable" --version
 elif [[ $1 == desktop ]]; then
   verify_desktop_identity "$executable"
@@ -108,6 +111,13 @@ trap '[[ $(realpath "$stage") == "$output"/.package.???????? ]] && rm -rf -- "$s
 mkdir "$stage/$name"
 install -m 755 "$executable" "$stage/$name/$binary"
 install -m 644 LICENSE NOTICE "$stage/$name/"
+if [[ $1 == cli ]]; then
+  cloud_dir="$stage/$name/resources/vnt"
+  mkdir -p "$cloud_dir"
+  install -m 755 dist/vnt/bridge-vnt "$cloud_dir/"
+  install -m 644 dist/vnt/{VNT-Apache-2.0.txt,Bridge-VNT-LICENSE.txt,bridge-vnt-source.tar.gz} "$cloud_dir/"
+  sha256sum "$cloud_dir/bridge-vnt" | cut -d' ' -f1 > "$cloud_dir/bridge-vnt.sha256"
+fi
 if [[ $1 == relay ]]; then
   install -m 644 "$root/docs/shared-relay.md" "$stage/$name/README.md"
   install -m 644 "$root/deploy/relay/codex-bridge-relay.service" "$stage/$name/"

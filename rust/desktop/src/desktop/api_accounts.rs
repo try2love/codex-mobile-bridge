@@ -22,6 +22,14 @@ mod discovery;
 use super::client_accounts::native::codex;
 pub(super) use discovery::Scan;
 
+pub(super) fn runtime_source(entry: &str) -> bridge_domain::Source {
+    if entry == "desktop" {
+        bridge_domain::Source::Desktop
+    } else {
+        bridge_domain::Source::Cli
+    }
+}
+
 pub(super) fn scope(profiles: &ClientProfiles, entry: &str) -> Result<[u8; 32]> {
     let identity = profiles.account_home(entry)?;
     archive_scope(entry, &identity)
@@ -88,7 +96,7 @@ fn unavailable_identity() -> Value {
 
 impl Console {
     pub(super) async fn account_snapshot_at(&self, home: &Path, entry: &str) -> Result<Value> {
-        let codex = Codex::new(home.to_owned());
+        let codex = Codex::new(home.to_owned()).with_account_source(runtime_source(entry));
         let identity = if entry == "desktop" {
             codex.identity_snapshot().await
         } else {
@@ -102,6 +110,10 @@ impl Console {
         let profiles = self.local_profiles();
         #[cfg(windows)]
         let (reviews, receipts) = (self.native_accounts.clone(), self.receipts.clone());
+        #[cfg(windows)]
+        let initialization = self.codex_initialization.clone();
+        #[cfg(windows)]
+        let home = home.to_owned();
         spawn_blocking(move || {
             let target = scope(&profiles, &entry)?;
             #[cfg(windows)]
@@ -130,6 +142,13 @@ impl Console {
             append_archive(&mut snapshot, archive)?;
             #[cfg(windows)]
             reviews.codex_summary(&profiles, &entry, target, &receipts, choices, &mut snapshot);
+            #[cfg(windows)]
+            if entry == "desktop" {
+                snapshot["desktopRuntime"] = super::codex_hosted::snapshot(&home);
+                if let Ok(initialization) = initialization.lock() {
+                    initialization.project(&mut snapshot["desktopRuntime"]);
+                }
+            }
             ensure!(
                 scope(&profiles, &entry)? == target,
                 "账号配置已变化，请刷新列表"

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use bridge_domain::Operation;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -99,6 +100,64 @@ pub fn requests(thread: &Value) -> Vec<Value> {
         }
     }
     result
+}
+
+/// Apply local dismissals only to asynchronous question cards.
+pub fn visible_async_question_request(
+    mut request: Value,
+    skipped: &HashSet<String>,
+) -> Option<Value> {
+    if request["method"] != "bridge/requestUserInputAsync" {
+        return None;
+    }
+    let questions = request
+        .get_mut("params")?
+        .get_mut("questions")?
+        .as_array_mut()?;
+    questions.retain(|question| {
+        question["id"]
+            .as_str()
+            .is_some_and(|id| !skipped.contains(id))
+    });
+    if questions.is_empty() {
+        return None;
+    }
+    Some(request)
+}
+
+/// Derive the receipt and operation from the host's visible questions, in native order.
+pub fn prepare_async_question_answer(
+    thread: Uuid,
+    request: &Value,
+    answers: BTreeMap<String, Vec<String>>,
+) -> Result<(Uuid, Operation)> {
+    let request_id = request["id"].as_str().context("异步问题请求标识无效")?;
+    let question_ids = request["params"]["questions"]
+        .as_array()
+        .context("异步问题内容已变化")?
+        .iter()
+        .map(|question| {
+            question["id"]
+                .as_str()
+                .map(str::to_owned)
+                .context("异步问题标识无效")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut normalized = BTreeMap::new();
+    for (id, mut values) in answers {
+        ensure!(values.len() == 1, "每个异步问题必须提供一个答案");
+        normalized.insert(id, values.remove(0));
+    }
+    let reply = reply_text(request, &question_ids, &normalized).context("请回答所有当前问题")?;
+    let submission = submission_id(thread, request_id, &reply);
+    Ok((
+        submission,
+        Operation::AnswerAsyncQuestion {
+            request_id: request_id.to_owned(),
+            question_ids,
+            answers: normalized,
+        },
+    ))
 }
 
 pub fn reply_text(

@@ -21,6 +21,30 @@ struct Identity {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchReply {
+    cursor: uuid::Uuid,
+}
+
+/// Bound once to a top-level session and the endpoint that resolved it.
+/// The cursor never leaves this adapter and conveys no write authority.
+pub struct SessionWatch {
+    owner: Verified,
+    session: String,
+    cursor: uuid::Uuid,
+}
+
+impl SessionWatch {
+    pub async fn changed(&mut self) -> Result<bool> {
+        let reader = self.owner.connect().await?;
+        let next = reader.watch(&self.session, Some(self.cursor)).await?;
+        let changed = self.cursor != next;
+        self.cursor = next;
+        Ok(changed)
+    }
+}
+
+#[derive(Deserialize)]
 struct Source {
     id: String,
     label: String,
@@ -127,7 +151,6 @@ pub struct Verified {
 pub(super) struct Reader<'a> {
     owner: &'a Verified,
     client: Client,
-    candidate: Candidate,
 }
 
 impl Reader<'_> {
@@ -136,20 +159,26 @@ impl Reader<'_> {
         &self,
         action: &str,
         sid: Option<&str>,
-        body: Value,
+        mut body: Value,
     ) -> Result<T> {
         let limit = match action {
             "detail" | "image" => 32 * 1024 * 1024,
             "list" | "projects" => 8 * 1024 * 1024,
             "identity" => 4096,
-            "account" | "tasks" | "catalog" => 1024 * 1024,
+            "watch-session" => 128,
+            "account" | "tasks" | "catalog" | "organization" => 1024 * 1024,
             "prediction" => 64 * 1024,
             "access" => 128 * 1024,
-            "create" | "resume" | "send" | "stop" | "respond" | "settings" | "work-mode"
-            | "goal" | "compact" | "stop-task" | "rename" => 4096,
+            "create" | "fork" | "resume" | "send" | "stop" | "respond" | "settings"
+            | "work-mode" | "goal" | "compact" | "stop-task" | "rename" | "archive" => 4096,
             _ => anyhow::bail!(INVALID),
         };
-        self.owner.recheck()?;
+        // The transport owns the wire revision, even for identity and subscriptions.
+        ensure!(body.is_object() && body.get("revision").is_none(), INVALID);
+        body["revision"] = json!(bridge_dsh_package::REVISION);
+        // Read the credential from the registration checked for this request,
+        // including the initial identity handshake.
+        let candidate = self.owner.current()?;
         let mut request = json!({"action":action,"sid":sid});
         request["body"] = body;
         let post = self
@@ -158,7 +187,7 @@ impl Reader<'_> {
                 "http://127.0.0.1:{}/mobile",
                 self.owner.endpoint.port
             ))
-            .bearer_auth(self.candidate.token.as_str())
+            .bearer_auth(candidate.token.as_str())
             .header("content-type", "application/json")
             .body(serde_json::to_vec(&request)?);
         // The native model list waits up to 5s on first use, bounded by
@@ -166,6 +195,8 @@ impl Reader<'_> {
         let post = match action {
             "account" => post.timeout(Duration::from_secs(7)),
             "prediction" => post.timeout(Duration::from_secs(25)),
+            // The plugin waits up to 15 seconds for stopped work to settle.
+            "archive" => post.timeout(Duration::from_secs(20)),
             "compact" => post.timeout(Duration::from_secs(120)),
             _ => post,
         };
@@ -189,6 +220,19 @@ impl Reader<'_> {
         }
         self.owner.recheck()?;
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!(INVALID))
+    }
+
+    async fn watch(&self, session: &str, cursor: Option<uuid::Uuid>) -> Result<uuid::Uuid> {
+        let wait_ms = if cursor.is_some() { 2500 } else { 0 };
+        let reply: WatchReply = self
+            .request(
+                "watch-session",
+                Some(session),
+                json!({"cursor":cursor,"waitMs":wait_ms}),
+            )
+            .await?;
+        ensure!(reply.cursor.get_version_num() == 4, INVALID);
+        Ok(reply.cursor)
     }
 
     pub(super) async fn list(&self) -> Result<super::Listing> {
@@ -249,8 +293,23 @@ impl Reader<'_> {
         self.request("projects", None, json!({})).await
     }
 
+    pub(super) async fn membership(&self, sid: &str, body: Value) -> Result<Value> {
+        self.request("organization", Some(sid), body).await
+    }
+
     pub(super) async fn create(&self, body: Value) -> Result<String> {
         let response: Value = self.request("create", None, body).await?;
+        Self::created_id(response)
+    }
+
+    pub(super) async fn fork(&self, sid: &str, seq: u64) -> Result<String> {
+        let response: Value = self
+            .request("fork", Some(sid), json!({"messageId":seq.to_string()}))
+            .await?;
+        Self::created_id(response)
+    }
+
+    fn created_id(response: Value) -> Result<String> {
         ensure!(response["status"] == "ready", INVALID);
         Ok(response["result"]["id"]
             .as_str()
@@ -314,7 +373,9 @@ impl Reader<'_> {
         command: super::control::Command,
     ) -> Result<&'static str> {
         let expected_title = command.body.get("title").cloned();
+        let expected_archive = command.body.get("archived").and_then(Value::as_bool);
         let expected_mode = command.body.get("mode").cloned();
+        let expected_turn = command.body["expectedTurnStartSeq"].as_u64();
         let response: Value = self
             .request(command.action, Some(sid), command.body)
             .await?;
@@ -323,6 +384,19 @@ impl Reader<'_> {
         match (command.action, response["status"].as_str()) {
             ("resume", Some("ready")) => Ok("ready"),
             ("send", Some("queued")) => Ok("queued"),
+            ("stop", Some("accepted"))
+                if expected_turn.is_some()
+                    && response["turnStartSeq"].as_u64() == expected_turn =>
+            {
+                Ok("accepted")
+            }
+            ("archive", Some("accepted"))
+                if response["id"] == sid
+                    && expected_archive.is_some()
+                    && response["archived"].as_bool() == expected_archive =>
+            {
+                Ok("accepted")
+            }
             ("access", Some("accepted")) if expected_mode.as_ref() == response.get("mode") => {
                 Ok("accepted")
             }
@@ -336,8 +410,7 @@ impl Reader<'_> {
                 Ok("confirmed")
             }
             (
-                "send" | "respond" | "stop" | "settings" | "work-mode" | "goal" | "compact"
-                | "stop-task",
+                "send" | "respond" | "settings" | "work-mode" | "goal" | "compact" | "stop-task",
                 Some("accepted"),
             ) => Ok("accepted"),
             _ => anyhow::bail!(INVALID),
@@ -346,9 +419,30 @@ impl Reader<'_> {
 }
 
 impl Verified {
+    pub async fn watch_session(self, public_id: &str) -> Result<SessionWatch> {
+        let reader = self.connect().await?;
+        let session = reader.target(self.pinned.instance_id, public_id).await?.id;
+        let cursor = reader.watch(&session, None).await?;
+        Ok(SessionWatch {
+            owner: self,
+            session,
+            cursor,
+        })
+    }
+
     pub fn load(pinned: &Pinned) -> Result<Self> {
         let candidate = Candidate::read(&pinned.file).context(CHANGED)?;
         ensure!(candidate.pinned == *pinned, CHANGED);
+        Self::from_candidate(candidate)
+    }
+
+    pub fn load_registered(file: &std::path::Path, expected: &str) -> Result<Self> {
+        let candidate = Candidate::read(file).context(CHANGED)?;
+        ensure!(candidate.pinned.identity()? == expected, CHANGED);
+        Self::from_candidate(candidate)
+    }
+
+    fn from_candidate(candidate: Candidate) -> Result<Self> {
         Ok(Self {
             endpoint: candidate.endpoint()?,
             pinned: candidate.pinned,
@@ -378,7 +472,6 @@ impl Verified {
     pub(super) async fn connect(&self) -> Result<Reader<'_>> {
         let reader = Reader {
             owner: self,
-            candidate: self.current()?,
             client: Client::builder()
                 .no_proxy()
                 .retry(reqwest::retry::never())

@@ -325,7 +325,8 @@ test('both UIs load the shared dialog and desktop packages include it',()=>{
  const read=file=>fs.readFileSync(path.join(__dirname,'..',file),'utf8');
  for(const file of ['web/index.html','desktop/index.html'])assert.match(read(file),/<script[^>]+client-lifecycle\.js/);
  assert.ok(JSON.parse(read('package.json')).build.files.includes('web/features/clients/client-lifecycle.js'));
- assert.match(read('bridge/api/assets.py'),/"\/client-lifecycle\.js"/);
+ assert.ok(read('rust/web-assets/public.txt').split(/\r?\n/).includes('/client-lifecycle.js'));
+ assert.equal(JSON.parse(read('web/assets.json'))['/client-lifecycle.js'],'features/clients/client-lifecycle.js');
 });
 
 

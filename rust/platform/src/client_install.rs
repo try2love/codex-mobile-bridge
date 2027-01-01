@@ -4,7 +4,7 @@ use std::io;
 #[cfg(windows)]
 mod applications;
 #[cfg(windows)]
-pub use applications::{DefaultApplication, identify_default_application};
+pub use applications::{DefaultApplication, identify_default_application, local_application_path};
 #[cfg(windows)]
 mod msix;
 
@@ -76,7 +76,7 @@ pub fn client_install_snapshot() -> io::Result<ClientInstallSnapshot> {
     )?;
     for row in &mut snapshot.clients {
         let (family, executables): (_, &[&str]) = match row.id {
-            ClientInstallId::Codex => (msix::CODEX, &["ChatGPT.exe", "Codex.exe"]),
+            ClientInstallId::Codex => (msix::CODEX, msix::CODEX_GUI),
             ClientInstallId::Claude => (msix::CLAUDE, &["Claude.exe"]),
             _ => continue,
         };
@@ -98,6 +98,34 @@ pub fn client_install_snapshot() -> io::Result<ClientInstallSnapshot> {
 #[cfg(windows)]
 pub fn registered_codex_runtime() -> Option<std::path::PathBuf> {
     msix::codex_runtime(&msix::roots(msix::CODEX).ok()?)
+}
+
+#[cfg(windows)]
+pub(crate) fn bundled_codex_runtime(
+    app: &std::path::Path,
+) -> io::Result<Option<std::path::PathBuf>> {
+    safe_file_under(app, "resources/codex.exe".into())
+}
+
+#[cfg(windows)]
+pub(crate) fn hosted_image_directory(
+    image: &std::path::Path,
+) -> anyhow::Result<crate::LocalDirectoryIdentity> {
+    use anyhow::Context;
+
+    let parent = image.parent().context("Hosted 程序缺少父目录")?;
+    if image.file_name().is_some_and(|name| {
+        msix::CODEX_GUI
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate))
+    }) {
+        for package in msix::roots(msix::CODEX)? {
+            if image.starts_with(&package) {
+                return msix::codex_image_directory(&package, image);
+            }
+        }
+    }
+    crate::verified_path::directory_identity(parent)
 }
 
 #[cfg(not(windows))]
@@ -497,6 +525,32 @@ mod tests {
         let other = root.join("other");
         write_executable(&other.join("app/resources/codex.exe"))?;
         assert_eq!(msix::codex_runtime(&[root, other]), None);
+        Ok(())
+    }
+
+    #[test]
+    fn packaged_hosted_images_require_the_exact_gui_and_cli_in_one_package() -> anyhow::Result<()> {
+        let fixture = tempdir()?;
+        let root = fixture.path().canonicalize()?;
+        let gui = root.join("app/ChatGPT.exe");
+        let alias = root.join("app/Codex.exe");
+        let native = root.join("app/resources/codex.exe");
+        let other = root.join("other/app/resources/codex.exe");
+        for path in [&gui, &alias, &native, &other] {
+            write_executable(path)?;
+        }
+        assert!(msix::codex_image_directory(&root, &gui).is_err());
+        write_executable(&root.join("app/resources/app.asar"))?;
+        for image in [&gui, &native] {
+            assert_eq!(
+                msix::codex_image_directory(&root, image)?,
+                crate::inspect_local_directory(image.parent().unwrap())?
+            );
+        }
+        assert!(msix::codex_image_directory(&root, &alias).is_err());
+        assert!(msix::codex_image_directory(&root, &other).is_err());
+        std::fs::remove_file(native)?;
+        assert!(msix::codex_image_directory(&root, &gui).is_err());
         Ok(())
     }
 

@@ -14,6 +14,8 @@ Rust Gateway 现在提供已认证的 GET/POST `/api/sessions/{id}/organization`
 
 Tauri 命令宿主增加 `codexSessionOrganization`，复用同一 native Operation、owner 检查和 Journal。原版 web 菜单继续使用现有 `session-menu.js`，没有新增页面或迁移控件。
 
+Windows 原版会话菜单的 `codexSessionOrganization` 复用上述读写。通过 [Hosted 私有连接](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md#原版侧边栏和归档)读取当前 App 的目录时，同一目录跨页重复的标识会让目标选择产生歧义，因此拒绝本次列表。派发前重新检查目标仍在新列表内。项目更新要求返回相同线程和目标项目，分区移动要求空对象回执，然后复核 owner 和原生分类。
+
 ## Alternatives considered
 
 直接维护 Bridge 自己的项目/分区表可以离线工作，但会让原生 Codex 侧边栏和 Bridge 列表分叉，因此不采用。把分类请求转成任意 app-server 方法代理会扩大网页能力面并绕过字段白名单，因此不采用。只写入而不回读可以减少调用，却无法发现其他客户端并发修改或原生身份变化，因而保留写前双读和写后确认。

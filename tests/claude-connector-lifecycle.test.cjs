@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const {webcrypto,createHmac}=require('node:crypto');
 const template=fs.readFileSync('bridge/clients/claude/connector.js','utf8');
-const config=(cwd,generation)=>({cwd,request:'request.json',response:'response.json',token:generation,generation,reconnect:true,connectorRevision:20,inspectionMarker:generation});
+const config=(cwd,generation)=>({cwd,request:'request.json',response:'response.json',token:generation,generation,reconnect:true,connectorRevision:21,inspectionMarker:generation});
 const packet=(cfg,value)=>{const payload=JSON.stringify({connectorRevision:cfg.connectorRevision,generation:cfg.generation,...value});return JSON.stringify({payload,signature:createHmac('sha256',cfg.token).update(payload).digest('hex')});};
 const waitFor=async predicate=>{const until=Date.now()+3000;while(!predicate()){if(Date.now()>until)throw Error('timeout');await new Promise(resolve=>setTimeout(resolve,10));}};
 function runtime(configs,{fastTimeouts=false}={}){
@@ -58,7 +58,7 @@ test('old or unknown revisions never release even a suspended or same-workspace 
  const running=ui.inject(first);await waitFor(()=>ui.writes.length>0);
  const old=ui.window.__claudeMobileBridge, status=old.status.bind(old);
  try {
-  for(const fields of [{connectorRevision:19},{connectorRevision:21},{connectorRevision:undefined},
+  for(const fields of [{connectorRevision:20},{connectorRevision:22},{connectorRevision:undefined},
                         {idleHandoffProtocol:undefined},{idleHandoffProtocol:99}]) {
    for(const suspended of [false,true]) {
     old.status=()=>({...status(),...fields,suspended});
@@ -80,7 +80,7 @@ test('a signed earlier gateway cannot reconnect or dispatch through a current re
  const running=ui.inject(cfg);await waitFor(()=>ui.writes.length>0);
  try {
   ui.delayNextRead();await waitFor(()=>ui.readPending());
-  ui.releaseRead(packet(cfg,{type:'request',seq:1,connectorRevision:19,surface:'code',method:'sendMessage',args:['session-0','old'],expires:Date.now()/1000+10}));
+  ui.releaseRead(packet(cfg,{type:'request',seq:1,connectorRevision:20,surface:'code',method:'sendMessage',args:['session-0','old'],expires:Date.now()/1000+10}));
   ui.requests.set(cfg.cwd,packet(cfg,{type:'stop',seq:2}));
   await waitFor(()=>ui.window.__claudeMobileBridge.status().suspended);
   assert.deepEqual(ui.calls,[]);

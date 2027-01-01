@@ -12,6 +12,8 @@ EasyTier 仅承担手机直连，Bridge 业务中继与网页代理分别维护�
 
 ## Decision
 
+[Linux CLI 云账号](2026-12-31-rust-linux-cloud-web.md)在发行包内附带对应架构的 VNT 助手、摘要、许可证和源码。助手按一次授权启动，网页回环监听只接受本次作用域及代次，设备控制连接与浏览器身份分开验证。
+
 共享 `bridge-vnt` 以官方 `vnt-remote@aaf23b965f07b89e1c6a6a5948ea271490f57126/vendor/vnt-core` 为基础，使用 VNTS v2.0.9。桌面 `native/bridge-vnt` 持有唯一源码，App 与云端 `third_party/bridge-vnt/source.json` 保存逐文件 SHA-256；`scripts/sync-vnt.py --check` 拒绝源码或清单漂移。窄补丁提供完整 WSS 路径、敏感认证头、平台证书验证、显式 Rustls provider、实际路径计数和由 Bridge 分配的节点身份；上游原始文件摘要与两种 VNTS 二进制摘要保存在 `upstream.json`。
 
 核心只提供固定 Bridge 服务的可靠流、数据报接口、实际路径与流量统计和关闭操作。它不创建虚拟网卡、不修改系统路由、不开放通用本机端口代理。`bridge.mobile.v1` 与 `bridge.web.v1` 分别处理手机和网页；`bridge.remote-desktop.v1` 默认拒绝，数据报的业务授权也默认拒绝。画面、键鼠、音频、解码及其权限不属于本次实现。

@@ -1,5 +1,5 @@
 use super::{Operation, Shared};
-use crate::{terminals::pty::Session, updates::valid_protocol};
+use crate::{terminals::pty::SocketSession, updates::valid_protocol};
 use axum::{
     extract::{
         FromRequestParts, WebSocketUpgrade,
@@ -19,7 +19,7 @@ const PROTOCOL: &str = "terminal.v1";
 pub(super) async fn upgrade(
     service: Shared,
     mut parts: Parts,
-    session: Arc<Session>,
+    session: Arc<dyn SocketSession>,
     after: u64,
     csrf: &str,
 ) -> Response {
@@ -74,7 +74,7 @@ struct Pending {
     sent: Instant,
 }
 
-async fn forward(mut socket: WebSocket, session: Arc<Session>, mut cursor: u64) {
+async fn forward(mut socket: WebSocket, session: Arc<dyn SocketSession>, mut cursor: u64) {
     let mut sequence = 0u64;
     let mut pending = VecDeque::<Pending>::new();
     let mut ping = tokio::time::interval(Duration::from_secs(10));
@@ -115,7 +115,7 @@ async fn forward(mut socket: WebSocket, session: Arc<Session>, mut cursor: u64) 
                     Ok(Frame::Resize{request_id,cols,rows}) if !request_id.is_nil() => (request_id, "resize", Operation::Resize{cols,rows}),
                     _ => break,
                 };
-                let reply: Value = match session.execute(operation).await {
+                let reply: Value = match session.clone().execute(operation).await {
                     Ok(_) => json!({"type":"ack", "action":action, "id":id}),
                     Err(_) => {
                         finished = true;

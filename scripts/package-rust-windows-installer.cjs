@@ -9,11 +9,12 @@ const product = require('../package.json');
 
 const root = path.resolve(__dirname, '..');
 const helper = 'resources/remote/bridge-remote-linux-x64/bridge-remote';
+const hosted = 'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted';
 const files = [product.build.productName + '.exe', 'LICENSE', 'NOTICE', 'README.md',
-  helper, helper + '.manifest.json'];
+  helper, helper + '.manifest.json', hosted + '.exe', hosted + '.manifest.json'];
 
 function checkPayload(directory, manifest, expectedVersion = product.version) {
-  assert.equal(manifest.formatVersion, 6);
+  assert.equal(manifest.formatVersion, 7);
   assert.equal(manifest.identifier, product.build.appId);
   assert.equal(manifest.version, expectedVersion);
   assert.equal(manifest.product, product.build.productName);
@@ -35,6 +36,22 @@ function checkPayload(directory, manifest, expectedVersion = product.version) {
     assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256, file.path);
   }
   assert.equal(manifest.files.find(file => file.path === files[0]).sha256, manifest.sha256);
+  const component = JSON.parse(fs.readFileSync(path.join(directory, hosted + '.manifest.json'), 'utf8'));
+  assert.deepEqual(Object.keys(component).sort(), ['formatVersion', 'version', 'protocol', 'platform',
+    'architecture', 'executable', 'sha256', 'size'].sort());
+  assert.equal(component.formatVersion, 1);
+  assert.equal(component.version, manifest.helperVersion);
+  assert.equal(component.protocol, 'cmb-codex-hosted/1');
+  assert.equal(component.platform, 'windows');
+  assert.equal(component.architecture, 'x86_64');
+  assert.equal(component.executable, 'bridge-codex-hosted.exe');
+  const image = fs.readFileSync(path.join(directory, hosted + '.exe'));
+  assert.equal(component.size, image.length);
+  assert.equal(component.sha256, createHash('sha256').update(image).digest('hex'));
+  assert.ok(image.length >= 88 && image.readUInt16LE(0) === 0x5a4d, 'Expected a Windows Hosted image');
+  const pe = image.readUInt32LE(60);
+  assert.ok(pe >= 64 && pe <= image.length - 6 && image.readUInt32LE(pe) === 0x4550
+    && image.readUInt16LE(pe + 4) === 0x8664, 'Expected a Windows x64 Hosted image');
 }
 
 function setupInclude(stage, manifest, fixtureId) {
@@ -127,7 +144,7 @@ async function compileInstaller(stage, manifest, isolation) {
   const installed = path.join(stage, 'installed');
   extract(path.join(unpacked, '$PLUGINSDIR', 'app-64.7z'), installed);
   checkPayload(installed, manifest, version);
-  console.log('Verified the six Rust payload files inside the x64 NSIS installer.');
+  console.log('Verified all eight Rust payload files inside the x64 NSIS installer.');
 }
 
 if (require.main === module) {

@@ -905,7 +905,7 @@ const accountsPanel=typeof AccountsPanel==='undefined'?null:new AccountsPanel({
   request:value=>clientApi.accounts({...value,entry:codexAccountEntry}),
   onUpdate:()=>{if(activeClientConfig==='codex'&&window.GatewayLayout?.settings?.cliOnly)desktopConnections?.renderClientHeader?.();},
 });
-window.GatewayLayout?.settings?.mountCodex(accountsPanel,quotaContinuationSetting);
+window.GatewayLayout?.settings?.mountCodex(accountsPanel,quotaContinuationSetting,desktopConnections);
 window.GatewayLayout?.settings?.mountClaudeCli(claudeCliAccessPanel);
 
 let wslAccountsLoading;

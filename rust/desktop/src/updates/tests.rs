@@ -6,6 +6,8 @@ use catalog::MANIFEST;
 use sha2::{Digest, Sha256};
 use std::fs;
 
+mod release;
+
 const ARCHIVE: &[u8] = b"Tauri test archive";
 const STABLE: &str = "90.10.0";
 const PREVIEW: &str = "91.0.0-preview.1";

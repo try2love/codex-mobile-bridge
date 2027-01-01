@@ -338,6 +338,45 @@ test('lazy components share in-flight work, preserve order and reuse successful 
   assert.equal(ui.optionalRequests.length,4);
 });
 
+test('cloud optional styles, scripts and preloads share two slots across feature groups',async()=>{
+  const ui=fixture({cloudWeb:true,features:[
+    {url:'/markdown.js',group:'chat'},{url:'/timeline.js',group:'chat'},
+    {url:'/math.css',group:'math'},{url:'/math.js',group:'math'},
+  ]});
+  const chat=ui.window.BridgeFeatures.load('chat');
+  await ui.flush();
+  assert.deepEqual(ui.optionalRequests.map(n=>n.src),['/markdown.js']);
+  assert.deepEqual(ui.preloads.map(n=>n.href),['/timeline.js']);
+  const math=ui.window.BridgeFeatures.load('math');
+  assert.equal(ui.optionalRequests.length,1);
+  ui.finish(ui.preloads[0]);
+  assert.equal(ui.optionalRequests[1].href,'/math.css');
+  ui.finish(ui.optionalRequests[0]);await ui.flush();
+  assert.equal(ui.optionalRequests[2].src,'/timeline.js');
+  ui.finish(ui.optionalRequests[1]);await ui.flush();
+  assert.equal(ui.optionalRequests[3].src,'/math.js');
+  ui.finish(ui.optionalRequests[2]);ui.finish(ui.optionalRequests[3]);
+  await Promise.all([chat,math]);
+  assert.ok(ui.preloads.every(link=>link.removed));
+});
+
+test('a failed cloud dependency releases its outstanding hint without executing the next script',async()=>{
+  const ui=fixture({cloudWeb:true,features:[
+    {url:'/first.js',group:'chat'},{url:'/second.js',group:'chat'},
+    {url:'/other.js',group:'files'},
+  ]});
+  const chat=ui.window.BridgeFeatures.load('chat');await ui.flush();
+  const files=ui.window.BridgeFeatures.load('files');await ui.flush();
+  ui.finish(ui.optionalRequests[0],true);await assert.rejects(chat);
+  assert.ok(ui.preloads[0].removed);
+  assert.deepEqual(ui.optionalRequests.map(n=>n.src),['/first.js','/other.js']);
+  const retry=ui.window.BridgeFeatures.load('chat');await ui.flush();
+  assert.equal(ui.optionalRequests[2].src,'/first.js');
+  ui.finish(ui.optionalRequests[1]);ui.finish(ui.optionalRequests[2]);await ui.flush();
+  assert.equal(ui.optionalRequests[3].src,'/second.js');
+  ui.finish(ui.optionalRequests[3]);await Promise.all([files,retry]);
+});
+
 test('a slow lazy script is not duplicated when the caller retries after its waiting limit',async()=>{
   const ui=fixture({features:[{url:'/source.js',group:'files'}]});
   const first=ui.window.BridgeFeatures.load('files'),rejected=assert.rejects(first);await ui.tick(45000);await rejected;

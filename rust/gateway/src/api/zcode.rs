@@ -98,7 +98,15 @@ pub(super) async fn list(
     {
         Ok(listing) => {
             let mut value = json!(listing);
-            for item in value["sessions"].as_array_mut().unwrap() {
+            let rows = value["sessions"].as_array_mut().unwrap();
+            let scope = super::pins::scope(super::pins::Provider::Zcode, &entry.identity);
+            if let Err(response) = super::pins::decorate(&service, scope, rows).await {
+                return response;
+            }
+            if !service.zcode.active(entry.generation) {
+                return disabled();
+            }
+            for item in rows {
                 item["access"] = access();
             }
             Json(value).into_response()
@@ -141,6 +149,16 @@ pub(super) async fn detail(
         Ok(detail) => {
             let mut value = json!(detail);
             value["session"]["access"] = access();
+            let scope = super::pins::scope(super::pins::Provider::Zcode, &entry.identity);
+            if let Err(response) =
+                super::pins::decorate(&service, scope, std::slice::from_mut(&mut value["session"]))
+                    .await
+            {
+                return response;
+            }
+            if !service.zcode.active(entry.generation) {
+                return disabled();
+            }
             Json(value).into_response()
         }
         Err(reason) => unavailable(reason),

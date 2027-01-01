@@ -7,28 +7,28 @@ const path=require('node:path');
 const root=path.resolve(__dirname,'../..');
 const ready='CMB_TRANSFER_READY ';
 
-// An explicit historical checkout still exercises that exact gateway.
-// A Rust startup error must always fail the test.
-function transferTest({provider='codex',legacy=false,watch=false,images=false,smallRecentBudget=false}={}){
-  const rust=images||!(legacy&&process.env.CMB_LEGACY_GATEWAY_SOURCE);
+function transferTest({provider='codex',legacy=false,watch=false,images=false,review=false,smallRecentBudget=false,terminalSsh=false}={}){
   return base.extend({
     transfer:[async({page},use)=>{
       const env={...process.env};
       let command,args;
-      if(rust){
-        env.CMB_BROWSER_FIXTURE=provider==='codex'?'transfer':'transfer-'+provider;
-        if(watch)env.CMB_BROWSER_FIXTURE='transfer-watch';
-        if(images)env.CMB_BROWSER_FIXTURE='transfer-images';
-        if(smallRecentBudget)env.CMB_TEST_SMALL_RECENT='1';
-        command='cargo';
-        args=['test','--locked','--quiet','-p','bridge-gateway','--lib','--',
-          '--ignored','--exact','api::tests::transfer_browser::serve','--nocapture'];
-      }else{
-        command=process.platform==='win32'?'python':'python3';
-        args=['-B','tests/browser/session-transfer-http-fixture.py','--provider',provider];
-        if(legacy){
-          args.push('--legacy');
-          if(env.CMB_LEGACY_GATEWAY_SOURCE)env.CMB_FIXTURE_GATEWAY_SOURCE=env.CMB_LEGACY_GATEWAY_SOURCE;
+      env.CMB_BROWSER_FIXTURE=provider==='codex'?'transfer':'transfer-'+provider;
+      if(watch)env.CMB_BROWSER_FIXTURE='transfer-watch';
+      if(images)env.CMB_BROWSER_FIXTURE='transfer-images';
+      if(review && provider==='codex')env.CMB_BROWSER_FIXTURE='transfer-review';
+      if(review==='edits'||review==='context')env.CMB_TEST_RECORDED_EDITS=review;
+      if(smallRecentBudget)env.CMB_TEST_SMALL_RECENT='1';
+      command='cargo';
+      args=['test','--locked','--quiet','-p','bridge-gateway','--lib','--',
+        '--ignored','--exact','api::tests::transfer_browser::serve','--nocapture'];
+      if(terminalSsh){
+        env.CMB_SSH_TERMINAL_BROWSER='1';
+        args[args.indexOf('api::tests::transfer_browser::serve')]='api::tests::remote_terminal::serve';
+        if(process.platform==='win32'){
+          const source=root.replace(/^([a-z]):/i,(_,drive)=>'/mnt/'+drive.toLowerCase()).replaceAll('\\','/');
+          command='wsl.exe';
+          args=['-d',env.CMB_TEST_WSL_DISTRIBUTION||'Debian','--','env','CMB_SSH_TERMINAL_BROWSER=1',
+            'bash',source+'/scripts/cargo-linux.sh',...args];
         }
       }
       const server=spawn(command,args,{cwd:root,env,windowsHide:true});
@@ -42,13 +42,13 @@ function transferTest({provider='codex',legacy=false,watch=false,images=false,sm
           server.once('error',reject);
           exited.then(code=>reject(Error('Transfer gateway exited before readiness ('+code+'). '+errors)));
           lines.on('line',line=>{
-            if(rust&&!line.startsWith(ready))return;
-            try{resolve(rust?JSON.parse(line.slice(ready.length)):{origin:line});}
+            if(!line.startsWith(ready))return;
+            try{resolve(JSON.parse(line.slice(ready.length)));}
             catch(error){reject(error);}
           });
         });
         expect(fixture.origin).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+$/);
-        if(rust&&legacy){
+        if(legacy){
           // Negotiate the original timeline while keeping the production
           // authentication, detail and image routes on the same gateway.
           await page.route(fixture.origin+'/api/auth',async route=>{
@@ -61,13 +61,8 @@ function transferTest({provider='codex',legacy=false,watch=false,images=false,sm
         await use(fixture);
       }finally{
         lines.close();
-        if(rust){
-          server.stdin.end();
-          expect(await exited,errors).toBe(0);
-        }else{
-          server.kill('SIGINT');
-          await exited;
-        }
+        server.stdin.end();
+        expect(await exited,errors).toBe(0);
       }
     },{timeout:300000}],
   });

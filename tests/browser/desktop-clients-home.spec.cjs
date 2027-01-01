@@ -17,14 +17,14 @@ test.beforeEach(async ({context,baseURL}) => {
   await context.route('**/*', route => new URL(route.request().url()).origin === baseURL ? route.continue() : route.abort());
 });
 
-async function openClients(page, browserName) {
+async function openClients(page, browserName, cliOnly=false) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => {
     if (message.type() === 'error' && !(browserName === 'webkit' && message.text().startsWith('Refused to apply a stylesheet'))) errors.push(message.text());
   });
   await page.emulateMedia({colorScheme:'light', reducedMotion:'reduce'});
-  await page.addInitScript(({wslId,savedWslId}) => {
+  await page.addInitScript(({wslId,savedWslId,cliOnly}) => {
     document.addEventListener('securitypolicyviolation', event => fixture.csp.push(event.sample));
     const baseClient = {installed:true, configured:true, enabled:true, connected:true, running:true};
     const clients = [
@@ -60,6 +60,7 @@ async function openClients(page, browserName) {
       pushClients: () => publish({clients:true}),
     };
     window.bridgeDesktop = {
+      desktopServiceMode:cliOnly?'cli-only':undefined,
       platform:'win32',
       open:async url=>fixture.opened.push(url),
       onEvents: callback => { publish = callback; return () => {}; },
@@ -132,6 +133,11 @@ async function openClients(page, browserName) {
           if(request.operation==='applications')return {applications:structuredClone(fixture.applications)};
           if(request.operation==='set-application'){
             if(fixture.running)throw Error('原程序仍在运行，请在正常退出后再更换程序路径');
+            if(cliOnly)fixture.applications[0].application=request.application;
+            return {saved:true};
+          }
+          if(request.operation==='scan-codex'){
+            fixture.applications[0].application='';
             return {saved:true};
           }
           if(request.operation==='list'){
@@ -168,7 +174,13 @@ async function openClients(page, browserName) {
         return {};
       },
     };
-  }, {wslId,savedWslId});
+    if(cliOnly){
+      snapshot.runtime.running=false;
+      for(const client of clients.slice(0,4))Object.assign(client,{kind:'desktop',enabled:false,connected:false,running:false});
+      fixture.accountState={readOnlySnapshot:true,canManageDesktop:false};
+      fixture.applications=[{family:'codex',surface:'',application:'',detected:'C:/Auto/Codex.exe'}];
+    }
+  }, {wslId,savedWslId,cliOnly});
   await page.route(/\/(?:desktop|web)\//, route => {
     const filename = path.resolve(root, '.' + new URL(route.request().url()).pathname);
     if (!filename.startsWith(root+path.sep) || !fs.existsSync(filename)) return route.abort();
@@ -249,6 +261,37 @@ test('application paths stay local, respect previous versions and retain the dra
   expect(await page.evaluate(()=>fixture.calls.profile.at(-1))).toEqual({...message,family:'antigravity',
     surface:'ide',application:'D:\\Antigravity\\Antigravity IDE.exe',previous:''});
   expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await done();
+});
+
+test('Windows local Codex program pane checks the displayed pin without issuing an account write',async({page,browserName})=>{
+  const done=await openClients(page,browserName,true);
+  await row(page,'codex').locator('[data-manage-client]').click();
+  const tab=key=>page.locator('[data-client-tab="'+key+'"]').click();
+  expect(await page.evaluate(()=>fixture.calls.profile)).toEqual([]);
+  await tab('program');
+  const input=page.getByLabel('桌面程序路径',{exact:true});
+  const save=page.getByRole('button',{name:'保存程序路径',exact:true});
+  await expect(input).toHaveValue('C:/Auto/Codex.exe');
+  await input.fill('D:/Manual/Codex.exe');
+  await tab('quota');await tab('program');
+  await expect(input).toHaveValue('D:/Manual/Codex.exe');
+  await page.evaluate(()=>fixture.running=true);
+  await save.click();await expect(save).toBeEnabled();
+  await expect(input).toHaveValue('D:/Manual/Codex.exe');
+  await page.evaluate(()=>fixture.running=false);
+  await save.click();await expect(input).toBeEnabled();await expect(save).toBeDisabled();
+  await page.getByRole('button',{name:'扫描桌面程序',exact:true}).click();
+  await expect(input).toHaveValue('C:/Auto/Codex.exe');
+  const calls=await page.evaluate(()=>fixture.calls);
+  const write={action:'client-profiles',operation:'set-application',family:'codex',surface:'',previous:'',application:'D:/Manual/Codex.exe'};
+  expect(calls.profile.filter(row=>row.operation!=='applications')).toEqual([write,write,
+    {action:'client-profiles',operation:'scan-codex',previous:write.application}]);
+  expect(calls.accounts.some(row=>['scanDesktop','configure'].includes(row.action))).toBe(false);
+  expect(calls.toggle).toEqual([]);
+  await page.locator('.client-config-back').click();
+  await row(page,'deepseek').locator('[data-manage-client]').click();
+  await expect(page.locator('[data-client-tab="manual"]')).toBeVisible();
   await done();
 });
 
@@ -465,6 +508,71 @@ test('idle home stays quiet but scanning, failures and desktop restrictions rema
   await done();
 });
 
+for(const width of [1280,760])test('Tauri local Codex initializes with the original confirmation while Gateway stays stopped at '+width,async({page,browserName})=>{
+  await page.setViewportSize({width,height:900});
+  const done=await openClients(page,browserName,true);
+  await page.evaluate(()=>{
+    fixture.snapshot.runtime.running=false;
+    Object.assign(fixture.clients.find(client=>client.id==='codex'),{
+      localDesktop:true,enabled:false,configured:false,selectable:true,connected:false,running:false,
+      canQuitDesktop:false,canInitializeDesktop:true,setupStatus:'needs-initialization',connectionState:'needs-initialization',
+    });
+    fixture.pushClients();
+  });
+  const codex=row(page,'codex');
+  await expect(codex.getByRole('switch')).toBeEnabled();
+  await codex.getByRole('switch').click();
+  const confirmation=page.locator('dialog.client-disable-dialog[open]');
+  await expect(confirmation).toContainText('初始化连接');
+  await confirmation.getByRole('button',{name:'取消',exact:true}).click();
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(request=>request.action==='initializeDesktopRuntime'))).toEqual([]);
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  await codex.getByRole('button',{name:'初始化连接',exact:true}).click();
+  await confirmation.getByRole('button',{name:'开始初始化',exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>fixture.calls.accounts.filter(request=>request.action==='initializeDesktopRuntime').length)).toBe(1);
+  const [request]=await page.evaluate(()=>fixture.calls.accounts.filter(request=>request.action==='initializeDesktopRuntime'));
+  expect(request).toMatchObject({action:'initializeDesktopRuntime',confirmed:true,tasksConfirmed:true});
+  expect(request.requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(Object.keys(request).sort()).toEqual(['action','confirmed','requestId','tasksConfirmed']);
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  expect(await page.evaluate(()=>fixture.snapshot.runtime.running)).toBe(false);
+  await done();
+});
+
+for(const width of [1280,760])test('Tauri running Codex initialization preserves its bound quit confirmation at '+width,async({page,browserName})=>{
+  await page.setViewportSize({width,height:900});
+  const done=await openClients(page,browserName,true);
+  await page.evaluate(()=>{
+    Object.assign(fixture.clients.find(client=>client.id==='codex'),{localDesktop:true,enabled:false,configured:false,selectable:true,connected:false,running:null,canQuitDesktop:false,canInitializeDesktop:true,setupStatus:'needs-initialization',connectionState:'needs-initialization'});
+    const accounts=window.bridgeDesktop.accounts;
+    window.bridgeDesktop.accounts=async request=>{
+      const result=await accounts(request);
+      if(request.action==='initializeDesktopRuntime'&&!request.quitConfirmation){
+        result.desktopRuntime={supported:true,localDesktop:true,canManage:true,initializationSupported:true,initializationConfirmation:{token:'22222222-2222-4222-8222-222222222222',requestId:request.requestId,reason:'当前 App 全部任务无法核验，请检查并保存工作，再确认正常退出。'}};
+      }
+      return result;
+    };
+    fixture.pushClients();
+  });
+  const codex=row(page,'codex');
+  const start=async()=>{
+    await codex.getByRole('button',{name:'初始化连接',exact:true}).click();
+    await page.locator('dialog.client-disable-dialog[open]').getByRole('button',{name:'开始初始化',exact:true}).click();
+  };
+  page.once('dialog',async dialog=>{expect(dialog.message()).toContain('全部任务无法核验');await dialog.dismiss();});
+  await start();
+  await expect.poll(()=>page.evaluate(()=>fixture.calls.accounts.filter(r=>r.action==='initializeDesktopRuntime').length)).toBe(1);
+  await expect(codex.getByRole('button',{name:'初始化连接',exact:true})).toBeEnabled();
+  expect(await page.evaluate(()=>fixture.calls.accounts.filter(r=>r.action==='cancelDesktopRuntimeInitialization').length)).toBe(1);
+  page.once('dialog',async dialog=>{expect(dialog.message()).toContain('全部任务无法核验');await dialog.accept();});
+  await start();
+  await expect.poll(()=>page.evaluate(()=>fixture.calls.accounts.filter(r=>r.action==='initializeDesktopRuntime').length)).toBe(3);
+  const requests=await page.evaluate(()=>fixture.calls.accounts.filter(r=>r.action==='initializeDesktopRuntime'));
+  expect(requests[2]).toEqual({...requests[1],acknowledgeUnavailable:true,quitConfirmation:'22222222-2222-4222-8222-222222222222'});
+  expect(await page.evaluate(()=>fixture.calls.toggle)).toEqual([]);
+  expect(await page.evaluate(()=>fixture.snapshot.runtime.running)).toBe(false);
+  await done();
+});
 test('disabled clients keep settings and switches without initialization prompts', async ({page,browserName}) => {
   const done=await openClients(page,browserName);
   await page.evaluate(()=>{

@@ -12,7 +12,11 @@ Status: implemented
 
 快照返回 PID、创建时间 100ns tick、完整映像路径及 SID。它没有关闭、终止、重启、账号写入或任务空闲判断接口。调用者只能把错误当作身份未知；后续生命周期用例仍须单独读取任务和会话状态。非 Windows 平台返回 `Unsupported`，不降级为成功的空扫描。
 
+刚打开的进程可能在读取映像或用户令牌期间退出，查询先报告拒绝访问，退出信号稍后才可见。成功时前后两次存活查询均立即返回。查询出错后，Windows 只在同一同步句柄上等待至多 50 毫秒。只有内核确认该进程退出才舍弃这次观察。句柄仍存活、无法打开或等待失败都保留错误。Codex 和 Claude 的账号切换共用这项判断，禁止重开 PID、重扫后猜测退出或重放写入。
+
 在 Toolhelp 枚举前对目标映像调用 `FindFirstFileW`，核对长文件名与文件属性，同时读取该目录项的 8.3 别名。别名为空时只按长名找候选，名称查询失败时拒绝继续。候选进程报告短路径时，先把完整映像规范化再比对，仍须复核创建时间与 SID。WindowsApps 等受保护的上层目录可能拒绝逐级枚举，查询单个已知文件避免了整条路径转成短名的权限要求。
+
+对于[Hosted 连接](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md)已知的进程链，`verified_parents` 在一次 Toolhelp 枚举中查找全部目标 PID，逐项核对映像路径、长短文件名和父进程。枚举前后分别从系统获取每个目标的完整身份，整组核验发现缺项、重复、退出或代次漂移就失败。连接层另验同用户、同会话和父子创建顺序。该结果只在当次核验中使用。停止态盘点仍枚举全部同名候选。
 
 ## Alternatives considered
 
@@ -29,6 +33,8 @@ Status: implemented
 缺少 8.3 名称的安装不再阻止进程观察；完整映像、代次和 SID 的核验仍决定扫描结果能否用于后续操作。
 
 ## Verification
+
+- Windows 合成父子进程验证父子关系、创建时间、长短名和进程退出。`query_failure_is_settled_only_by_the_same_process_handle_exiting` 覆盖退出分支，活进程查询错误保留 Windows 错误 5。Claude 中断恢复在并行测试中曾遇到映像查询拒绝，定向重跑和加入同句柄等待后的四线程回归通过。
 
 - Windows `cargo test --locked -p bridge-platform process_snapshot` 覆盖 6 项，包含无别名匹配和多字节目录中通过短路径启动的子进程。受保护安装的实际调用由 [Claude Desktop 账号命令](../feature/2026-12-25-rust-tauri-claude-native-api.md)覆盖。
 

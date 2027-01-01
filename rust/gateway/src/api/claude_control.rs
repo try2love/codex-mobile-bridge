@@ -24,6 +24,7 @@ mod attachments;
 pub(super) use attachments::scoped_upload;
 mod creation;
 mod models;
+pub(crate) mod notices;
 mod prediction;
 
 #[derive(Default)]
@@ -631,13 +632,20 @@ async fn attach(service: &Shared, owner: Owner) {
                     if matches!(event, Err(broadcast::error::RecvError::Closed)) { break; }
                     let Some(service) = weak.upgrade() else { return };
                     service.updates.invalidate_claude(native, &login);
+                    service.mobile_events.notify_changed();
                 }
             }
             let Some(service) = weak.upgrade() else {
                 return;
             };
-            let sessions = service.claude_controls.sessions.read().await;
-            let Some(live) = sessions.get(&native) else {
+            let Some(live) = service
+                .claude_controls
+                .sessions
+                .read()
+                .await
+                .get(&native)
+                .cloned()
+            else {
                 return;
             };
             if live.runtime.owner_generation() != generation {
@@ -648,6 +656,7 @@ async fn attach(service: &Shared, owner: Owner) {
             {
                 break;
             }
+            crate::notifications::on_claude_requests(&service, native, generation).await;
         }
         let Some(service) = weak.upgrade() else {
             return;
@@ -661,6 +670,7 @@ async fn attach(service: &Shared, owner: Owner) {
             close(owner).await;
             controls.sessions.write().await.remove(&native);
             service.updates.invalidate_claude(native, &login);
+            service.mobile_events.notify_changed();
         }
     });
 }

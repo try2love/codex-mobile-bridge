@@ -115,9 +115,7 @@ impl HarnessProgram {
                 .context(INVALID)?;
         let metadata: serde_json::Value = serde_json::from_slice(&manifest).context(INVALID)?;
         ensure!(
-            metadata["name"] == "@deepseek-ai/dsh"
-                && metadata["bin"]["dsh"] == "lib/bin.js"
-                && metadata["version"] == super::CORE_VERSION,
+            metadata["name"] == "@deepseek-ai/dsh" && metadata["bin"]["dsh"] == "lib/bin.js",
             INVALID
         );
         let prefix = package.ancestors().nth(3).context(INVALID)?;
@@ -168,25 +166,12 @@ impl HarnessProgram {
     ) -> Result<(HarnessWebProcess, ChildStdout)> {
         let _host = self.host.pin()?;
         let _script = self.script.as_ref().map(Image::pin).transpose()?;
-        let (mut probe, output) = self.spawn(workspace, home, &["--version"])?;
-        super::verify_version(output, || Ok(probe.child.try_wait()?.is_some()))?;
-        ensure!(probe.child.wait()?.success(), CHANGED);
-        drop(probe);
-        self.spawn(workspace, home, super::WEB_ARGS)
-    }
-
-    fn spawn(
-        &self,
-        workspace: &Path,
-        home: &Path,
-        args: &[&str],
-    ) -> Result<(HarnessWebProcess, ChildStdout)> {
         let mut command = Command::new(self.host());
         if let Some(script) = &self.script {
             command.arg(&script.path);
         }
         command
-            .args(args)
+            .args(super::WEB_ARGS)
             .current_dir(workspace)
             .env("DSH_HOME", home)
             .env("NO_COLOR", "1")

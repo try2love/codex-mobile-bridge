@@ -98,7 +98,6 @@ user/assistant 事件。默认 20 条会读到文件开头，所以没有在这�
 运行：
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_native_history_prototype.py -v
 node --test tests/history-prototype.test.mjs
 ```
 

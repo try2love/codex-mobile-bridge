@@ -9,6 +9,7 @@ mod hook;
 mod interactions;
 mod native;
 mod quota;
+mod side_chat;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,7 @@ pub use commands::{Commands, MessageFiles, PreparedMessage, WorkMode, needs_comm
 pub use hook::{HookEvent, HookKind};
 pub use interactions::{Interaction, Observation};
 pub use native::NativeSession;
+pub use side_chat::{SideChat, SideQuestion};
 pub use transcript::ImageSource;
 
 use crate::workspace::{bounded_file_bytes, is_link_or_reparse, local_path};
@@ -45,6 +47,7 @@ const DATABASE: &str = "conversation_summaries.db";
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    side: Option<SideChat>,
 }
 
 pub struct Page {
@@ -53,6 +56,7 @@ pub struct Page {
     pub revision: String,
     pub before: Option<String>,
     pub images: Vec<(String, ImageSource)>,
+    pub edits: std::collections::HashMap<String, bridge_domain::recorded_edit::EditEvidence>,
     pub completion: Option<CompletionProbe>,
 }
 
@@ -155,6 +159,7 @@ impl Store {
     pub fn new(home: &Path) -> Self {
         Self {
             root: home.join(".gemini"),
+            side: None,
         }
     }
 
@@ -373,6 +378,9 @@ impl Store {
     }
 
     fn target(&self, id: &str) -> Result<Session> {
+        if let Some(side) = self.side.as_ref().filter(|side| side.id() == id) {
+            return side.session(self);
+        }
         let mut matches = self.sessions(Some(id))?;
         ensure!(matches.len() <= 1, "原生会话不唯一");
         matches.pop().context("找不到本机 Antigravity 会话")

@@ -422,13 +422,20 @@ impl Auth {
             request.headers_mut().remove(header::COOKIE);
             return result;
         };
+        #[cfg(any(target_os = "linux", test))]
+        let web = request
+            .extensions()
+            .get::<crate::cloud::WebRequest>()
+            .is_some();
+        #[cfg(not(any(target_os = "linux", test)))]
+        let web = false;
         let authorized = match &session.device_key {
             Some(expected) => !local && result.key.as_ref() == Some(expected),
             None => {
                 local
                     && peer.is_loopback()
                     && session.ip.is_loopback()
-                    && session.source == "direct"
+                    && session.source == if web { "cloud-web" } else { "direct" }
             }
         };
         if !authorized {

@@ -24,7 +24,7 @@ Claude App、CLI、SSH 与 WSL 复用原生命令检查。CLI、SSH 与 WSL 要�
 
 ### Rust 网关的 DeepSeek Harness
 
-原版工作台在[本次登录显式继续](2026-10-28-dsh-generic-plugin-binding.md)后才开放操作。手动压缩要求原生执行者空闲、目标允许发送、没有待确认请求，且修订 13 同时声明支持和当前可用。插件只执行无参数的内置命令。历史不足时内核可以直接结束，因此提交回执只说明插件接受，详情中的新用量来自原生压力投影。见 [Harness 压缩语义](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/compaction/command-compact/README.md)。
+原版工作台在[本次登录显式继续](2026-10-28-dsh-generic-plugin-binding.md)后才开放操作。手动压缩要求原生执行者空闲、目标允许发送、没有待确认请求，且修订 15 同时声明支持和当前可用。插件只执行无参数的内置命令。历史不足时内核可以直接结束，因此提交回执只说明插件接受，详情中的新用量来自原生压力投影。见 [Harness 压缩语义](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/compaction/command-compact/README.md)。
 
 任务面板按会话和任务类别派生公开编号。插件过滤其他会话的作业，网关拒绝重复编号。读取先核对登录绑定和执行者，再从同一端点取任务并复核会话版本。两次观察各占用一次有界读取名额。停止前重新读取当前任务，唯有仍运行且可取消的目标才能派发。插件用原会话作为作业调用者，或用父会话作为子任务中断权限。面板重读实际状态，保留其他作业。见 [Harness 后台作业](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/jobs.zh.md)。
 

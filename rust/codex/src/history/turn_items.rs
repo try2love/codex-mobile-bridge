@@ -17,14 +17,21 @@ enum Call {
     Tool { name: String, custom: bool },
 }
 
-#[derive(Default)]
 pub(super) struct TurnItems {
+    thread: Uuid,
     turn: Option<String>,
     // A second call with the same ID invalidates the pair, including non-shell calls.
     pending: HashMap<String, Option<Call>>,
 }
 
 impl TurnItems {
+    pub(super) fn new(thread: Uuid) -> Self {
+        Self {
+            thread,
+            turn: None,
+            pending: HashMap::new(),
+        }
+    }
     pub(super) fn observe(&mut self, record: &Value) -> Option<Value> {
         let payload = &record["payload"];
         let kind = payload["type"].as_str();
@@ -46,12 +53,22 @@ impl TurnItems {
             return None;
         }
         if record["type"] == "event_msg" && kind == Some("item_completed") {
-            let thread = Uuid::parse_str(payload["thread_id"].as_str()?).ok()?;
             let item = &payload["item"];
-            if payload["turn_id"] != turn
-                || check_thread(item, thread).is_err()
+            if payload.get("turn_id").is_some_and(|id| id != turn)
+                || check_thread(item, self.thread).is_err()
                 || item.get("turn_id").is_some_and(|id| id != turn)
             {
+                return None;
+            }
+            if matches!(item["type"].as_str(), Some("fileChange" | "FileChange")) {
+                let mut file = item.clone();
+                if file.get("status").is_none() {
+                    file["status"] = json!("completed");
+                }
+                return Some(file);
+            }
+            let thread = Uuid::parse_str(payload["thread_id"].as_str()?).ok()?;
+            if thread != self.thread || payload["turn_id"] != turn {
                 return None;
             }
             let projected = match item["type"].as_str()? {
@@ -142,7 +159,7 @@ pub(super) fn detail(
     let start = super::previous_turn_start(file, start, header_end)?.unwrap_or(start);
     file.seek(SeekFrom::Start(start))?;
     let mut reader = BufReader::new(file.take((offset - start).min(2 * WINDOW)));
-    let mut calls = TurnItems::default();
+    let mut calls = TurnItems::new(thread);
     let mut line = String::new();
     loop {
         line.clear();

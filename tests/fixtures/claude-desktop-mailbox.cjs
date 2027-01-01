@@ -97,7 +97,7 @@ const code = {
     assert.equal(id,session.sessionId);assert.equal(titleSource,'user');record('rename',title);session.title=title;
   },
   async getSupportedCommands({sessionId}){
-    assert.equal(sessionId,session.sessionId);return [{name:'compact',builtin:true}];
+    assert.equal(sessionId,session.sessionId);return [{name:'compact',builtin:true,userInvocable:true}];
   },
   async setModel(id,model){assert.equal(id,session.sessionId);record('model',model);session.model=model},
   async setEffort(id,effort){assert.equal(id,session.sessionId);record('effort',effort);session.effort=effort},

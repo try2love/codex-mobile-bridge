@@ -100,7 +100,8 @@ Windows / Linux 采用相同转发协议和各平台子进程启动方式，尚�
 ### 开发验证
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_harness.py -v
+cargo test --locked -p bridge-gateway deepseek
+cargo test --locked -p bridge-providers deepseek
 npm run test:desktop
 ```
 

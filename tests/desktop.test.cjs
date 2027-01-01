@@ -94,8 +94,8 @@ test('named Webhook edits reach the worker through the IPC allowlist',async()=>{
   assert.deepEqual(result,{action:'webhook-endpoint',payload});
 });
 test('unknown IPC action cannot become a command',async()=>{await assert.rejects(runWorker({executable:'unused',dataDir:'unused'},'shell'),/未知操作/);});
-test('development launch keeps script as its own argument',()=>{
-  const result=workerFor({packaged:false,root:'/source path',dataDir:'/data'});assert.deepEqual(result.prefix,['-B',path.join('/source path','desktop.py')]);
+test('development cannot launch a separate desktop worker',()=>{
+  assert.throws(()=>workerFor({packaged:false,root:'/source path',dataDir:'/data'}),/Rust desktop/);
 });
 
 function editorNodes(ui){return descendants(ui.nodes.get('connection-editor-host'));}
@@ -873,14 +873,13 @@ test('QR PNG decodes to the exact one-time fragment URL without exposing it in m
 });
 
 const cloudflared=require('../desktop/features/connections/cloudflared.cjs');
-test('Linux CI artifact selectors match electron-builder architecture names',()=>{
-  const fs=require('node:fs'),yaml=require('js-yaml'),{Arch,getArtifactArchName}=require('builder-util');
-  const job=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/desktop.yml'),'utf8')).jobs.linux;
-  for(const row of job.strategy.matrix.include){
-    for(const [stepName,extension] of [['Install and verify the Debian package','deb'],['Extract and launch the AppImage payload','AppImage']]){
-      const script=job.steps.find(step=>step.name===stepName).run.replace(/\$\{\{ matrix\.([\w-]+) \}\}/g,(_,key)=>row[key]);
-      assert.ok(script.includes(`*-Linux-${getArtifactArchName(Arch[row.arch],extension)}.${extension}`),`${row.arch} ${extension} selector`);
-    }
+test('Linux CI exports one desktop and one CLI package for each native architecture',()=>{
+  const fs=require('node:fs'),yaml=require('js-yaml');
+  const job=yaml.load(fs.readFileSync(path.join(__dirname,'../.github/workflows/desktop.yml'),'utf8')).jobs['rust-linux'];
+  assert.deepEqual(job.strategy.matrix.include.map(row=>row.arch),['x64','arm64']);
+  const artifacts=job.steps.find(step=>step.with?.name?.startsWith('bridge-desktop-linux-')).with.path;
+  for(const app of ['desktop','cli']){
+    assert.ok(artifacts.includes('bridge-'+app+'-linux-${{ matrix.arch }}.tar.gz'));
   }
 });
 test('Linux smoke cleanup does not stop an already stopped gateway',async()=>{
@@ -1607,7 +1606,7 @@ test('Windows login registration uses matching executable and arguments and read
   app.isPackaged=false;
   const fs=require('node:fs'),os=require('node:os');
   const devRoot=fs.mkdtempSync(path.join(__dirname,'../.tmp/bridge startup '));
-  const env={CMB_DATA_DIR:'D:/Project space/dev data',CMB_PYTHON:'D:/Project space/.venv/python.exe'};
+  const env={CMB_DATA_DIR:'D:/Project space/dev data'};
   const dev=createLoginStartup(app,{platform:'win32',executable:'D:/Project space/electron.exe',root:devRoot,env});
   assert.equal(dev.status().supported,true);dev.set(true);
   assert.deepEqual(writeOptions.args,[devRoot,'--login-startup']);
@@ -1617,7 +1616,7 @@ test('Windows login registration uses matching executable and arguments and read
 
   const {restoreDevelopmentEnvironment}=require('../desktop/login-startup.cjs');
   const restored={};restoreDevelopmentEnvironment(app,writeOptions.args,restored,'win32',devRoot);
-  assert.deepEqual(restored,{...env,PYTHONUTF8:'1'});
+  assert.deepEqual(restored,env);
   const manual={};restoreDevelopmentEnvironment(app,['D:/Project space'],manual,'win32');assert.deepEqual(manual,{});
   dev.set(false);assert.equal(dev.status().enabled,false);
   fs.rmSync(devRoot,{recursive:true,force:true});

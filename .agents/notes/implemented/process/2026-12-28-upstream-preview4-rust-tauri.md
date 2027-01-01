@@ -18,17 +18,24 @@ Windows 原版账号页保留[原生接入选择](../feature/2026-12-28-windows-
 
 ## 2.2.4 发布分支
 
+上游默认分支的站点文档提交 `74a2802f` 通过 `7f57e2f7` 合入当前迁移工作树，变更仅含站点产品介绍、连接指南和图片。该次同步没有覆盖未提交的 Rust/Tauri 迁移改动，合并后上游落后为零；运行链仍按各自源码和产物验证。
+
+
+当前迁移分支已合入发布线 `02d61f4d`，合并提交为 `6bc2dc33`。上游默认分支的正式版合并 `d4ed3754` 经 `452c9043` 合入；该次同步没有文件内容差异，现有未提交迁移改动保留。输入建议恢复、Tab 采用和中间回复的三个动作使用原版资源。Windows 本机程序路径、默认客户端页签和 Harness 状态按原页面契约补齐；Linux 订阅与正文窗口的 Rust 实现分别按会话代次及正文版本核验，不借用旧 Python 适配器。
+
+发布线新增、删除文件的完整正文修正由 Rust 的[已保存文件审阅](../../implemented/feature/2026-12-29-rust-codex-recorded-file-review.md)接入原版工作台。补丁来自已核验的原活动，不从工作区重建。上游历史与退出时钟的两组 Python 定向回归共 16 项通过；Rust 对等能力另验本机、HTTP 和独立助手。
+
 在 Preview 5 之后合并 release/v2.2.4 的 15 个提交到 94f86948。按文件核对暂存区与工作树，将已验证过的本地迁移作为独立父提交。原桌面、网页和移动资源沿用发布分支。Windows 可执行文件核验、组件状态、升级基线和会话事件需要逐项转到 Rust 入口。
 
 Windows 原生助手共用 executable-identity.cs。跨包目录联接检查运行映像时，Claude 继续核验同一桌面会话及进程启动时间。Rust 构建工具和 Tauri 内嵌助手使用同一编译参数。升级验收入口按 2.2.4 检查版本与提交，十三个基线包含 Preview 5 的安装器和 Windows ZIP。来源检查只增加上游明确列出的硬链接测试文件。
 
-上游手动插件允许按请求协商修订。迁移分支采用[当前协议](../simplification/2026-12-28-current-ai-protocols.md)，只允许协议 1 修订 13，安装和运行端都需要匹配，独立插件的退出操作由宿主负责。独立仓库的本地提交 cef2d14 同步到内置运行时，导出操作与切换档案分别处理。原生事件仅用于唤醒核验，读取仍要通过会话绑定和访问检查。
+上游手动插件允许按请求协商修订。迁移分支采用[当前协议](../simplification/2026-12-28-current-ai-protocols.md)，只允许协议 1 修订 15，安装和运行端都需要匹配，独立插件的退出操作由宿主负责。内置运行时按[独立插件来源](../architecture/2026-10-29-dsh-plugin-source-boundary.md)核对固定提交，导出操作与切换档案分别处理。原生事件仅用于唤醒核验，读取仍要通过会话绑定和访问检查。
 
 ## Preview 5
 
 发布线在 Preview 4 后经 41 个提交到达 `0af6ea8d`。迁移分支保留原版桌面、网页和移动资源，继续将旧 Direct CLI 写入口排除在分发之外。输入建议沿用[空草稿边界](../feature/2026-12-28-suggestion-draft-boundary.md)和[单次授权](../feature/2026-12-27-composer-suggestion-consent.md)。仅有历史读取权限的 Rust 适配器不能借用旧宿主发起采样，不能把普通发送当成建议请求。
 
-新版 Harness 报告修订 13。安装来源按[插件身份](../architecture/2026-12-09-dsh-installation-provenance.md)核验，避免把旧清单和新脚本拼接成可写包。历史包升级沿用[发布包验收](../testing/2026-11-18-published-package-upgrade.md)的同平台原始资产和摘要，验收工具识别 12 个历史版本。移动验收由 [Rust iOS 驱动](../testing/2026-12-24-rust-ios-test-drivers.md)组装生产 Swift 片段，并在回环接口上核验新版收件箱请求。
+当时的 Harness 报告修订 13。安装来源按[插件身份](../architecture/2026-12-09-dsh-installation-provenance.md)核验，避免把旧清单和新脚本拼接成可写包。历史包升级沿用[发布包验收](../testing/2026-11-18-published-package-upgrade.md)的同平台原始资产和摘要，验收工具识别 12 个历史版本。移动验收由 [Rust iOS 驱动](../testing/2026-12-24-rust-ios-test-drivers.md)组装生产 Swift 片段，并在回环接口上核验新版收件箱请求。
 
 后续提交 `0af6ea8d` 核对 Codex 初始化确认框里的优先恢复、任务保护和资料保留说明。差异核验只增加 `tests/browser/codex-initialization.browser.js` 这一个精确路径。Rust 工具保留对未登记夹具、产品代码和重命名来源的拒绝，避免沿用已移除的 Python 入口。
 

@@ -89,6 +89,16 @@ impl Writes {
 }
 
 impl Guard<'_> {
+    /// A stop can finish while the native side conversation is being created.
+    /// Its cancellation still applies to the pending first message.
+    pub(super) fn cancelled(&self) -> bool {
+        let entries = self.writes.0.lock().unwrap();
+        entries[self.session]
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.cancelled)
+    }
+
     pub(super) fn dispatch(&self) -> bool {
         if self.stop {
             return true;
@@ -152,6 +162,7 @@ mod tests {
         assert!(send.dispatch());
         assert!(writes.stop("session", owner, "idle", false).is_none());
         let stop = writes.stop("session", owner, "running", true).unwrap();
+        assert!(send.cancelled());
         assert!(writes.begin("other", None).is_some());
         drop(send);
         assert!(writes.begin("session", None).is_none());

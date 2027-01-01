@@ -15,6 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod fork;
 mod modes;
 mod permissions;
 mod prediction;
@@ -32,6 +33,9 @@ pub enum Operation {
     Goal(GoalChange),
     Compact,
     Rename(String),
+    Archive {
+        archived: bool,
+    },
     StopTask(Uuid),
     Settings(Selection),
     Access {
@@ -264,12 +268,16 @@ impl Pending {
     }
 }
 
+mod projects;
+pub use projects::WorkspaceMembership;
+
 pub struct ControlState {
     public_id: String,
     summary: Value,
     sid: String,
     pub owner: [u8; 32],
     pub version: [u8; 32],
+    pub archived: bool,
     pub ready: bool,
     pub active: bool,
     pub can_send: bool,
@@ -277,7 +285,11 @@ pub struct ControlState {
     pub can_stop: bool,
     pub can_choose_model: bool,
     pub catalog_identity: String,
+    account_identity: String,
     pub account_scope: [u8; 32],
+    // Excludes the membership itself and the transient connection generation.
+    // A project change must preserve this identity even across receipt recovery.
+    project_owner: [u8; 32],
     source: [u8; 32],
     permission: String,
     permission_label: Option<String>,
@@ -296,10 +308,14 @@ pub struct ControlState {
 
 impl Session {
     pub(super) fn project(&self) -> Result<(PathBuf, String)> {
+        ensure!(self.archived == Some(false), CHANGED);
+        self.verified_directory()
+    }
+
+    fn verified_directory(&self) -> Result<(PathBuf, String)> {
         let path = Path::new(&self.cwd);
         ensure!(
-            self.archived == Some(false)
-                && path.is_absolute()
+            path.is_absolute()
                 && path.parent().is_some()
                 && !self.cwd.chars().any(char::is_control),
             "项目目录不可用"
@@ -341,6 +357,7 @@ impl Session {
             && self.capabilities == other.capabilities
             && self.requests == other.requests
             && self.updated_at == other.updated_at
+            && self.open_turn_start_seq == other.open_turn_start_seq
             && self.connection_state == other.connection_state
             && self.status == other.status
             && other.runtime_known == true
@@ -359,7 +376,8 @@ impl Verified {
 
     async fn observe(&self, reader: &Reader<'_>, id: &str) -> Result<ControlState> {
         let row = reader.target(self.pinned.instance_id, id).await?;
-        let (project, directory) = row.project()?;
+        let archived = row.archived.context(CHANGED)?;
+        let (project, directory) = row.verified_directory()?;
         let mode = serde_json::from_value(row.collaboration_mode.clone())?;
         let goal = ExpectedGoal::read(&row.goal)?;
         let ready = row.connection_state == "ready";
@@ -376,7 +394,9 @@ impl Verified {
         );
         let requests = row.requests.as_array().context(INVALID)?;
         ensure!(
-            requests.len() <= 64 && (ready || requests.is_empty()),
+            requests.len() <= 64
+                && (ready || requests.is_empty())
+                && (!archived || (!active && requests.is_empty())),
             CHANGED
         );
         let mut ids = HashSet::new();
@@ -395,7 +415,8 @@ impl Verified {
                 .is_some_and(|(p, m)| p == provider && !m.trim().is_empty()),
             CHANGED
         );
-        let predictions = ready
+        let predictions = !archived
+            && ready
             && !active
             && requests.is_empty()
             && row.collaboration_mode == "default"
@@ -406,11 +427,11 @@ impl Verified {
             detail.connected
                 && row.matches_runtime(&detail.session)
                 && detail.records.len() <= 16384
-                && row.project()?.1 == directory,
+                && row.verified_directory()?.1 == directory,
             CHANGED
         );
         let mut latest = None;
-        let mut turn = None;
+        let mut boundary = None;
         for record in &detail.records {
             let event = &record["event"];
             let seq = event["seq"].as_u64().context(INVALID)?;
@@ -420,12 +441,16 @@ impl Verified {
             );
             latest = Some(seq);
             if matches!(event["type"].as_str(), Some("turn/start" | "turn/end")) {
-                turn = Some((seq, event["type"] == "turn/start"));
+                boundary = Some((seq, event["type"] == "turn/start"));
             }
         }
         // A resume or reload may change the endpoint. A send reservation must
         // still cover the same native history position after a reconnect.
         let step = digest(("deepseek", self.pinned.instance_id, id, &directory, latest))?;
+        let account_identity = account["modelCatalogIdentity"]
+            .as_str()
+            .context(CHANGED)?
+            .to_owned();
         let source = digest((
             self.pinned.identity()?,
             &self.plugin,
@@ -434,9 +459,20 @@ impl Verified {
             &row.cwd,
             &directory,
             &row.project_id,
-            &account["modelCatalogIdentity"],
+            &account_identity,
         ))?;
         let account_scope = digest((source, permission))?;
+        let project_owner = digest((
+            self.pinned.identity()?,
+            id,
+            &row.cwd,
+            &directory,
+            provider,
+            &account["accounts"],
+            model,
+            &row.effort,
+            permission,
+        ))?;
         let owner = digest((account_scope, model, &row.effort))?;
         let catalog_identity = hex::encode(digest((account_scope, &models))?);
         let version = digest((
@@ -445,19 +481,36 @@ impl Verified {
             step,
             &row.title,
             &row.updated_at,
+            archived,
             ready,
             active,
+            row.open_turn_start_seq,
             requests,
             mode,
             &row.goal,
             &row.capabilities,
         ))?;
-        let can_stop = active && turn.is_some_and(|(_, open)| open);
+        // The current turn may span more messages than this bounded page.
+        // An omitted start is valid only if it precedes the entire visible page.
+        let can_stop = active
+            && row.open_turn_start_seq.is_some_and(|start| match boundary {
+                Some((seq, open)) => open && start == seq,
+                None => {
+                    detail.history.has_more
+                        && detail
+                            .records
+                            .first()
+                            .and_then(|record| record["event"]["seq"].as_u64())
+                            .is_some_and(|first| start < first)
+                }
+            });
         let idle = !active
+            && row.open_turn_start_seq.is_none()
             && requests.is_empty()
-            && (turn.is_some_and(|(_, open)| !open)
+            && (boundary.is_some_and(|(_, open)| !open)
                 || (latest.is_none() && !detail.history.has_more));
-        let can_send = idle
+        let can_send = !archived
+            && idle
             && row.capabilities["queue"] == true
             && goal.as_ref().is_none_or(ExpectedGoal::allows_send);
         let prediction = if predictions && can_send {
@@ -475,14 +528,17 @@ impl Verified {
             sid: row.id,
             owner,
             version,
-            ready,
+            archived,
+            ready: ready && !archived,
             active,
             can_send,
             supports_images: row.capabilities["attachments"] == true,
             can_stop,
             can_choose_model: can_send && row.capabilities["models"] == true,
             catalog_identity,
+            account_identity,
             account_scope,
+            project_owner,
             source,
             permission: permission.to_owned(),
             permission_label: permissions::selection(&row.permission_label).map(str::to_owned),
@@ -491,7 +547,11 @@ impl Verified {
             project,
             directory,
             step,
-            turn: turn.map(|(seq, _)| seq),
+            turn: if active {
+                row.open_turn_start_seq
+            } else {
+                boundary.map(|(seq, _)| seq)
+            },
             pending: requests.iter().filter_map(Pending::parse).collect(),
         })
     }
@@ -510,11 +570,30 @@ impl ControlState {
         self.ready && self.idle && self.capabilities["rename"] == true
     }
 
+    fn can_archive(&self) -> bool {
+        self.ready
+            && (self.idle || self.can_stop)
+            && self.capabilities["archive"] == true
+            && self.capabilities["stopBeforeArchive"] == true
+    }
+
+    pub fn can_unarchive(&self) -> bool {
+        self.archived
+            && self.capabilities["unarchive"] == true
+            && self.capabilities["stopBeforeArchive"] == true
+    }
+
+    pub fn confirms_archive(&self, before: &Self, archived: bool) -> bool {
+        self.owner == before.owner && self.archived == archived && !self.active
+    }
+
     pub fn project_maintenance(&self, meta: &mut Value) {
         let capabilities = &mut meta["capabilities"];
         capabilities["compactSupported"] = json!(self.capabilities["compactSupported"] == true);
         capabilities["compact"] = json!(self.can_compact());
         capabilities["rename"] = json!(self.can_rename());
+        capabilities["archive"] = json!(self.can_archive());
+        capabilities["fork"] = json!(self.can_fork());
         capabilities["tasks"] = json!(self.supports_tasks());
     }
 
@@ -645,7 +724,24 @@ impl ControlState {
     }
 
     pub fn target(&self, binding: Uuid, operation: &Operation) -> Result<[u8; 32]> {
+        ensure!(
+            self.archived == matches!(operation, Operation::Archive { archived: false }),
+            CHANGED
+        );
         match operation {
+            Operation::Archive { archived } => {
+                ensure!(
+                    if *archived {
+                        self.can_archive()
+                    } else {
+                        self.can_unarchive()
+                    },
+                    CHANGED
+                );
+                // Stopping the agent may append events or replace the endpoint. A lost
+                // reply must still reserve this direction across a reconnect.
+                digest(("deepseek:archive", &self.public_id, archived))
+            }
             Operation::Resume => digest(("deepseek:resume", self.version)),
             Operation::Compact if self.can_compact() => digest(("deepseek:compact", self.step)),
             Operation::Rename(title) if self.can_rename() => {
@@ -715,6 +811,11 @@ impl ControlState {
                 action: "rename",
                 body: json!({"title":title}),
             },
+            Operation::Archive { archived } => Command {
+                action: "archive",
+                body: json!({"archived":archived,"disconnect":archived,
+                    "expectedTurnStartSeq":self.turn.filter(|_| self.active)}),
+            },
             Operation::StopTask(task) => self.stop_task(&reader, task).await?,
             Operation::Settings(selection) => Command {
                 action: "settings",
@@ -746,7 +847,7 @@ impl ControlState {
             }
             Operation::Stop => Command {
                 action: "stop",
-                body: json!({}),
+                body: json!({"expectedTurnStartSeq":self.turn.context(CHANGED)?}),
             },
             Operation::Respond {
                 request,

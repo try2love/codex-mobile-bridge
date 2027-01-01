@@ -726,10 +726,13 @@ class DesktopSessionsView {
         gateway:this.draftGateway||window.BridgeChatSyncCache?.owner?.gatewayId,account:value.draftAccountIdentity,canSend:this.canMutate()&&this.state.capabilities.send===true,title:this.state.title,
       }).catch(()=>{});
     }
-    this.title.textContent=this.state.title;this.setStatus(cached?(this.warmVisit()?'已连接':'正在连接…'):value.readOnly?(this.state.runtime==='ssh'?'只读':'本机历史（只读）'):!this.canMutate(true)?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');this.updateComposer();if(!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length))this.applyHistory(value,cached);
-    this.readFeedback?.contentChanged();
-    if(!cached&&!this.syncTimeline&&(value.loadingHistory||value.session.loadingHistory))this.readFeedback?.pending?.();
-    if(!cached&&!this.syncTimeline&&!value.loadingHistory&&!value.session.loadingHistory)this.readFeedback?.finish();
+    // Capture the old viewport before changing the header, composer or approvals.
+    // Restore it once the new controls and messages share their final layout.
+    const refreshHistory=!this.syncTimeline&&!(value.loadingHistory&&!value.messages?.length&&this.historyMessages?.length);
+    const compact=refreshHistory?this.measureMessageLayout():undefined;
+    this.title.textContent=this.state.title;
+    this.setStatus(cached?(this.warmVisit()?'已连接':'正在连接…'):value.readOnly?(this.state.runtime==='ssh'?'只读':'本机历史（只读）'):!this.canMutate(true)?(this.state.backend==='cli'?'历史记录':'尚未连接'):this.state.requests?.length?'等待回应':this.state.status==='active'?'运行中':'已连接');
+    this.updateComposer();
     const requests=this.canMutate()?this.state.requests||[]:[],stamp=JSON.stringify([requests,BridgeI18n.language()]);if(stamp!==this.requestStamp){this.renderRequests(requests);this.requestStamp=stamp;}
     const parent=this.state.sideChatParent?.id;
     this.label(this.back,parent?'返回主聊天':'返回聊天列表');
@@ -742,6 +745,12 @@ class DesktopSessionsView {
       active.capabilities={...active.capabilities,referenceDelivery:this.state.capabilities.referenceDelivery,tasks:this.state.capabilities.tasks===true,sideChat:!cached&&this.state.capabilities.sideChat===true};
     }
     this.detailNotice=value.notice||'';this.renderNotice();if(!cached)this.updateActivity([this.state]);this.renderIndicators();
+    if(refreshHistory)this.applyHistory(value,cached,compact);
+    this.readFeedback?.contentChanged();
+    if(!cached&&!this.syncTimeline){
+      if(value.loadingHistory||value.session.loadingHistory)this.readFeedback?.pending?.();
+      else this.readFeedback?.finish();
+    }
     if(!cached){
       const reads=window.BridgeOfflineReads,route=this.offlineRoute();
       if(reads?.active())void reads.load(route);
@@ -845,7 +854,9 @@ class DesktopSessionsView {
       this.notify(BridgeI18n.t('侧边问题仅支持纯文本，请先移除附件、引用和 Skill'));return false;
     }
     const scope=this.writeScope(),raw=this.input.value,active=session.active;
-    const result=await this.mutate('create-side-chat',{text:text.trim()});
+    const body={text:text.trim()};
+    if(this.state.access?.gateway==='rust')body.expectedState=this.state.sideChatTarget;
+    const result=await this.mutate('create-side-chat',body);
     if(!result?.sessionId||scope!==this.writeScope()||this.workbench.current!==session)return false;
     if(fromInput&&this.input.value===raw){this.input.value='';this.input.dispatchEvent(new Event('input',{bubbles:true}));}
     if(result.notice)this.notify(BridgeI18n.t(result.notice));
@@ -1017,13 +1028,13 @@ class DesktopSessionsView {
     const scope=JSON.stringify([this.provider,this.sid,this.contextAccount]);
     window.BridgeReadAloud?.fresh(this.messages,rows,scope,this.state,row=>this.syncMessageText(row));
   }
-  applyHistory(value,cached=false){
+  applyHistory(value,cached=false,compact){
     const incoming=value.messages||[],previous=this.historyMessages||[];
     if(!cached&&this.reading?.following===false&&previous.length&&incoming.length&&value.history?.hasMore&&
        !incoming.some(row=>previous.some(old=>old.id!=null&&old.id===row.id))){
       // A bounded recent page can outrun a reader's old window. Keep it until
       // the reader chooses latest; lack of overlap is not evidence of deletion.
-      this.deferredHistory=value;this.renderMessages(previous);return;
+      this.deferredHistory=value;this.renderMessages(previous,compact);return;
     }
     this.deferredHistory=null;
     const overlap=incoming.length?previous.findIndex(message=>message.id!=null&&message.id===incoming[0].id):-1;
@@ -1035,7 +1046,7 @@ class DesktopSessionsView {
     this.historyMessages=[...prefix,...incoming];
     this.sessionFiles=prefix.length?Array.from(new Map([...(this.sessionFiles||[]),...(value.files||[])].map(file=>[file.id,file])).values()):value.files||[];
     if(!prefix.length||!this.historyPage)this.historyPage=cached?null:value.history||null;
-    this.renderMessages(this.historyMessages);
+    this.renderMessages(this.historyMessages,compact);
     if(!cached&&!value.loadingHistory)this.observeReplies(incoming);
   }
   async loadOlderHistory(){
@@ -1190,8 +1201,12 @@ class DesktopSessionsView {
     }
     return node;
   }
-  renderMessages(messages){
-    this.rememberReading();this.lastMessages=messages;this.compact=(this.conversation.clientWidth||this.messages.clientWidth)<=720;const nodes=[],next=new Map();
+  measureMessageLayout(){
+    this.rememberReading();
+    return (this.conversation.clientWidth||this.messages.clientWidth)<=720;
+  }
+  renderMessages(messages,compact=this.measureMessageLayout()){
+    this.lastMessages=messages;this.compact=compact;const nodes=[],next=new Map();
     for(const [index,message] of messages.entries()){
       const hasMutableAction=!!(message.role==='assistant'&&message.forkMessageId&&this.state?.capabilities?.fork===true||message.role==='user'&&message.editMessageId&&this.state?.capabilities?.editMessage===true||message.role==='user'&&Number.isInteger(message.revertStepIndex)&&this.state?.capabilities?.revert===true);
       const key=String(message.id??index),stamp=JSON.stringify([message,BridgeI18n.language(),this.sessionFiles,message.role==='assistant'&&this.chatDocuments(),this.state?.capabilities?.fork,this.state?.capabilities?.editMessage,this.state?.capabilities?.revert,this.freshDetail,hasMutableAction&&this.canMutate(),hasMutableAction&&this.canChangeHistory(),this.syncTimeline?.cached,document.documentElement.dataset.showToolImages]);const prior=this.messageNodes.get(key);let node=prior?.stamp===stamp?prior.node:null;

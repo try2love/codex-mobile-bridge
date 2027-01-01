@@ -1,4 +1,6 @@
 #[cfg(target_os = "linux")]
+mod cloud;
+#[cfg(target_os = "linux")]
 mod console;
 #[cfg(target_os = "linux")]
 mod control;
@@ -28,7 +30,7 @@ fn main() -> anyhow::Result<()> {
         match arg.to_str() {
             Some("-V" | "--version") => println!("bridge-cli {}", env!("CARGO_PKG_VERSION")),
             Some("-h" | "--help") => println!(
-                "bridge-cli\n打开终端控制台。D 管理登录设备与配对。H 管理 SSH 助手。A 管理 Antigravity Hook。W 在当前工作目录管理 Harness 官方 Web。Ctrl+C 离开，网关继续运行。按 S 再按 Y 停止网关。首次运行在界面中设置登录密码。"
+                "bridge-cli\n打开终端控制台。D 管理登录设备与配对。C 管理云账号网页访问。H 管理 SSH 助手。A 管理 Antigravity Hook。W 在当前工作目录管理 Harness 官方 Web。Ctrl+C 离开，网关继续运行。按 S 再按 Y 停止网关。首次运行在界面中设置登录密码。"
             ),
             _ => bail!("请直接运行 bridge-cli"),
         }

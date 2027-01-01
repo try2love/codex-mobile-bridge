@@ -13,6 +13,8 @@ mod claude_control;
 mod claude_history;
 mod creation;
 mod cursor_key;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod write_receipts;
 #[cfg(target_os = "linux")]
 mod wsl_profile;
@@ -119,6 +121,12 @@ impl RemoteWriter for HelperWriter {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--terminal")) {
+        #[cfg(target_os = "linux")]
+        return terminal::serve().await;
+        #[cfg(not(target_os = "linux"))]
+        anyhow::bail!("terminal requires a Linux helper");
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--claude-control")) {
         #[cfg(target_os = "linux")]
         return claude_control::serve().await;

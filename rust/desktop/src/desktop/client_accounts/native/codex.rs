@@ -174,6 +174,9 @@ impl Reviews {
                 STOPPED => STOPPED,
                 UNKNOWN => UNKNOWN,
                 PENDING => PENDING,
+                bridge_platform::CODEX_DESKTOP_QUIT_PENDING => {
+                    bridge_platform::CODEX_DESKTOP_QUIT_PENDING
+                }
                 _ => MANAGED,
             };
             value["nativeSwitchBlocker"] = json!(message);
@@ -201,6 +204,7 @@ impl Reviews {
         }
         let dir = profiles.account_home(entry)?;
         let home = Path::new(&dir.canonical_path);
+        bridge_platform::check_codex_desktop_quit(home)?;
         let live = entry == "desktop" && bridge_codex::LocalRuntime::supports_live_session(home);
         if live {
             self.check_management(profiles, entry, receipts)?;

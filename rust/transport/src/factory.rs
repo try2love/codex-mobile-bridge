@@ -131,6 +131,7 @@ fn is_remote_application_error(error: &anyhow::Error) -> bool {
             | "remote subagents unavailable"
             | "remote history pagination unavailable"
             | "remote history details unavailable"
+            | "remote history file patches unavailable"
             | "remote model catalog unavailable"
             | "remote observation unavailable"
             | "remote active turn unavailable"
@@ -176,6 +177,15 @@ impl Library for BackoffRemoteLibrary {
         self.run(self.remote.history_detail(thread, key, version, offset))
             .await
     }
+
+    async fn history_file_patch(
+        &self,
+        thread: Uuid,
+        request: bridge_domain::HistoryFileRequest,
+    ) -> Result<bridge_domain::HistoryFilePatch> {
+        self.run(self.remote.history_file_patch(thread, request))
+            .await
+    }
 }
 
 #[async_trait::async_trait]
@@ -205,6 +215,17 @@ impl DiscoveryDiagnosticsReader for BackoffRemoteLibrary {
 
 #[async_trait::async_trait]
 impl RemoteLibraryFactory for SshRemoteLibraryFactory {
+    async fn terminal(
+        &self,
+        alias: &str,
+        thread: Uuid,
+    ) -> Result<Box<dyn bridge_app::RemoteTerminal>> {
+        Ok(Box::new(
+            Remote::ssh(alias, &self.artifact)?
+                .terminal_channel(thread)
+                .await?,
+        ))
+    }
     async fn claude_read(
         &self,
         alias: &str,

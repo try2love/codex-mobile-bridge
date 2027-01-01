@@ -65,7 +65,7 @@ enum Edit {
 enum Page {
     Devices,
     Edit(Edit, String),
-    Confirm(String, Operation),
+    Confirm(String, Box<Operation>),
     Origins,
     Pair { id: Uuid, link: String },
 }
@@ -261,7 +261,7 @@ impl Panel {
                             )
                         }
                     };
-                    self.page = Page::Confirm(message, operation);
+                    self.page = Page::Confirm(message, Box::new(operation));
                 }
                 _ => {}
             }
@@ -275,7 +275,7 @@ impl Panel {
                     else {
                         unreachable!()
                     };
-                    let reply = access::send(directory, instance, op).await?;
+                    let reply = access::send(directory, instance, *op).await?;
                     self.snapshot = serde_json::from_value(reply)?;
                     self.reset("设备状态已更新");
                 }
@@ -342,11 +342,11 @@ impl Panel {
                         'n' => Page::Edit(Edit::Rename(id), login.name.clone()),
                         'x' => Page::Confirm(
                             format!("确认撤销当前所选设备的登录（{ip}）？"),
-                            Operation::Devices(Devices::Revoke { id }),
+                            Box::new(Operation::Devices(Devices::Revoke { id })),
                         ),
                         _ => Page::Confirm(
                             format!("确认封禁 {ip} 并断开此地址的全部登录？"),
-                            Operation::Devices(Devices::Block { id }),
+                            Box::new(Operation::Devices(Devices::Block { id })),
                         ),
                     };
                 } else if key == 'b'
@@ -357,7 +357,7 @@ impl Panel {
                 {
                     self.page = Page::Confirm(
                         format!("确认解除 {ip} 的封禁？"),
-                        Operation::Devices(Devices::Unblock { ip }),
+                        Box::new(Operation::Devices(Devices::Unblock { ip })),
                     );
                 }
             }

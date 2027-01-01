@@ -96,6 +96,19 @@ test('an older client status reply cannot undo a later provider choice',async()=
   assert.equal(nav.provider,'deepseek');assert.equal(applied,0);
 });
 
+test('selecting an app during initial discovery reads its name without applying the stale list',async()=>{
+  const {nav}=fixture();nav.clients=[];
+  const reads=[];nav.request=()=>new Promise(resolve=>reads.push(resolve));
+  const reading=nav.refresh();
+  await nav.choose('antigravity');
+  reads[0]({clients:[{id:'codex',enabled:true}]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nav.provider,'antigravity');assert.equal(reads.length,2);
+  reads[1]({clients:[{id:'antigravity',name:'Antigravity',enabled:true}]});
+  await reading;
+  assert.equal(nav.clients[0].name,'Antigravity');assert.equal(nav.provider,'antigravity');
+});
+
 test('clicking the selected provider does not reset its view or issue another read',async()=>{
  const {nav}=fixture();let calls=0;nav.view.choose=async()=>{calls++;};await nav.choose('claude');assert.equal(calls,0);
 });

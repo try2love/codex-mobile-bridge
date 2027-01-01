@@ -211,13 +211,6 @@ where
                 || path.ends_with(".test.mjs"))
         {
             selected.set(Check::Frontend);
-        } else if path.starts_with("tests/test_mobile")
-            || path.starts_with("tests/test_ios")
-            || path.starts_with("tests/test_android")
-        {
-            selected.set_all();
-        } else if path.starts_with("tests/") && path.ends_with(".py") {
-            selected.set(Check::Backend);
         } else {
             selected.set_all(); // CI, dependencies, scripts, contracts, unknowns.
         }
@@ -396,7 +389,10 @@ mod tests {
         assert!(!checks.ios);
         assert!(!checks.backend);
 
-        let checks = select_checks(["mobile/ios/App.swift", "bridge/api/httpd.py"], false);
+        let checks = select_checks(
+            ["mobile/ios/App.swift", "bridge/clients/deepseek/host.mjs"],
+            false,
+        );
         assert!(checks.ios);
         assert!(checks.backend);
         assert!(checks.browser);
@@ -404,7 +400,7 @@ mod tests {
         assert!(checks.mobile_update);
         assert!(!checks.android);
 
-        let platform_only = select_checks(["bridge/platforms/windows/wsl.py"], false);
+        let platform_only = select_checks(["bridge/platforms/windows/claude-helper.cs"], false);
         assert!(platform_only.backend);
         assert!(!platform_only.frontend);
         assert!(!platform_only.browser);
@@ -443,12 +439,6 @@ mod tests {
 
         let node_test = select_checks(["tests/layouts.test.cjs"], false);
         assert!(node_test.frontend && !node_test.backend && !node_test.browser);
-
-        let py_test = select_checks(["tests/test_store.py"], false);
-        assert!(py_test.backend && !py_test.frontend && !py_test.browser);
-
-        let mobile_py_test = select_checks(["tests/test_mobile_ios_build.py"], false);
-        assert_eq!(mobile_py_test, CheckScope::all());
     }
 
     #[test]
@@ -457,7 +447,7 @@ mod tests {
             "new-source/file.xyz",
             "package-lock.json",
             ".github/workflows/tests.yml",
-            "scripts/ci-test-scope.py",
+            "scripts/check-rust-boundaries.cjs",
             "docs/architecture/dependency-exceptions.json",
             "new-source/template.md",
             "web/assets.json",
@@ -635,9 +625,12 @@ mod tests {
         ));
         assert!(backend.contains("os: [windows-latest, ubuntu-24.04]"));
         assert!(backend.contains(
-            "name: test (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }}, ${{ matrix.python }})"
+            "name: test (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }}, ${{ matrix.check }})"
         ));
-        assert!(backend.contains("python: ['3.9', '3.13']"));
+        assert!(backend.contains("check: ['3.9', '3.13']"));
+        assert!(backend.contains("cargo test --locked --workspace --all-targets"));
+        assert!(backend.contains("python-residual -- --strict"));
+        assert!(!backend.contains("setup-python"));
 
         let steps_section = backend
             .split("    steps:\n")

@@ -69,6 +69,8 @@ Windows 与 Linux 的 Tauri 主窗口从「客户端与接入」打开 Antigravi
 
 Linux CLI 网关的原版账号按钮使用 accounts 和 account 两个只读请求。网关限定已登录的本机管理入口，按登记的来源集合核对目录身份，复用桌面账号投影。切换登录或重新启用后重建额度缓存，同一时刻仅执行一项账号查询。回包前再次核对登录。直接复用桌面自动发现会让尚未登记的本机来源也出现在网页上。[Harness 绑定](2026-10-28-dsh-generic-plugin-binding.md)复用相同的路由和认证。
 
+`rust/desktop/src/client_inventory.rs` 为默认 Antigravity 返回 `kind: desktop`。原版“管理 Antigravity”入口分别显示“账号与额度”和“会话设置”。使用独立配置的夹具会隐藏后一页，并额外发送 `entry`。`tests/browser/desktop-overview.spec.cjs` 按实际清单验证两页、账号切换后清空旧模型、按来源显示额度与账号只读边界，Windows Chromium 和 WebKit 宽窄视口共 4 项通过，见 `.tmp/rust-release-validation/r6-ag.log`。
+
 ## Linux CLI 的 Hook、排队与工具审批
 
 控制台按 A 后确认安装或停用。插件只调用安装时的可执行文件和私有资料目录。CLI 核验目录归属、文件权限、既有清单、实例与进程身份，复用[本机控制文件](../architecture/2026-12-19-rust-desktop-exit-and-socketless-cli-service.md)。同名插件归属冲突时拒绝覆盖。回调必须以会话日志或产物目录证明 App、IDE、CLI 来源。只有最近显式继续这条会话的有效登录可以使用 Hook。

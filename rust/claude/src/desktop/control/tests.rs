@@ -186,8 +186,16 @@ fn changed_approval_input_and_shadowed_command_cannot_be_dispatched() -> Result<
     let (mut app, mut library, owner) = connected()?;
     let identity = json!({"id":owner["id"],"ownerGeneration":owner["ownerGeneration"]});
     let compact = json!({"id":owner["id"],"ownerGeneration":owner["ownerGeneration"],"operationId":Uuid::new_v4(),"sessionGuard":owner["sessionGuard"]});
+    let current = json!({"name":"compact","userInvocable":true,"builtin":true});
+    assert!(has_compact(&json!([current])));
     for commands in [
         json!([{"name":"compact"}]),
+        json!([{"name":"compact","userInvocable":true,
+            "description":"Free up context by summarizing the conversation so far",
+            "argumentHint":"<optional custom summarization instructions>"}]),
+        json!([{"name":"compact","userInvocable":true,"user_invocable":true,"builtin":true}]),
+        json!([current, {"name":" COMPACT "}]),
+        json!([current, "compact"]),
         json!([{"name":"compact","userInvocable":true,"builtin":false}]),
         json!([{"name":"compact","userInvocable":true,"builtin":true},{"name":"compact"}]),
     ] {

@@ -15,13 +15,7 @@ resumed, or switched by cloud notification observation.
 
 ## Desktop setup and approval
 
-Source desktop runs require the Python dependencies in `requirements-desktop.txt`,
-including `aiohttp`, `noiseprotocol` (imported as `noise`) and `keyring`. Install
-them in the interpreter used by `CMB_PYTHON` or the desktop's `python` executable,
-then restart the gateway. Desktop builds include these dependencies and fail
-early if they are missing in the build environment. A `cloud_dependencies_missing`
-status means the local connector could not import its runtime dependencies, not
-that the official cloud endpoint failed.
+For the Rust gateway, use the [Linux CLI](linux-rust.md) and its [account Web controls](cloud-web.md). The following desktop workflow documents the earlier release and its mobile authorization contract.
 
 After cloud IPC or Python-controller source updates, restart both the desktop
 application and gateway. Reloading only the renderer does not replace cached
@@ -321,15 +315,12 @@ full common/asms deinitialization. Ordinary direct functionality stays available
 
 ## Local validation
 
-Use an isolated Python environment containing `requirements-desktop.txt` (including
-`requirements-relay.txt`), never a production data directory. The test runner does
-not install missing dependencies; cloud encryption tests need `noiseprotocol`.
+Use a dedicated loopback fixture for the [account Web matrix](cloud-web.md).
 
 ```sh
-python -B scripts/test-backend.py --source-only -p 'test_cloud_*.py'
-python -B scripts/test-backend.py --source-only -p 'test_mobile_push.py'
+cargo test --locked -p bridge-gateway -p bridge-relay
 node --test tests/cloud-desktop.test.cjs tests/cloud-i18n.test.cjs tests/cloud-panel-ui.test.cjs
-python -B scripts/test-backend.py --source-only
+node tests/browser/cloud-transport.cjs
 npm run test:desktop
 ```
 

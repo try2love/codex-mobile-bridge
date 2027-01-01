@@ -20,25 +20,20 @@ function authorizationRequest(value,provider){
     if(redirect.origin!==ORIGIN||redirect.protocol!=='https:'||redirect.username||redirect.password||redirect.hash)return null;
     if(provider){
       if(provider!==(zai?'zai':'bigmodel')||redirect.pathname!=='/api/v1/oauth/cli/callback/'+provider||redirect.search)return null;
-    }else if(!['/remote/v4','/web-remote/callback','/api/v1/oauth/cli/callback/zai','/api/v1/oauth/cli/callback/zai_cn'].includes(redirect.pathname))return null;
+    }else{
+      parseLink(redirect.href);
+    }
     return {url:url.href,state,redirect:redirect.href};
   }catch{return null;}
 }
 function readBrowserLogin(providers){
-  // Runs inside the official page. A primary record supersedes legacy keys;
-  // an incomplete new session must never resurrect an earlier account.
-  const primary=localStorage.getItem('oauth:browser_session');
   try{
-    if(primary!==null){
-      const session=JSON.parse(primary),user=session?.userInfo;
-      if(!providers.includes(session?.provider)||typeof session.revision!=='string'||!session.revision.trim()||
-        typeof user?.id!=='string'||!user.id.trim()||user.id==='unknown')return null;
-      return {jwt:session.zcodeJwtToken,provider:session.provider,name:user.displayName||user.username||user.name||''};
-    }
-    const provider=localStorage.getItem('oauth:active_provider'),jwt=localStorage.getItem('zcodejwttoken');
-    if(!jwt||!providers.includes(provider))return null;
-    const user=JSON.parse(localStorage.getItem('oauth:'+provider+':user_info')||'{}');
-    return {jwt,provider,name:user.name||user.displayName||''};
+    const session=JSON.parse(localStorage.getItem('oauth:browser_session'));
+    if(session?.version!==1||!providers.includes(session.provider)||typeof session.revision!=='string'||!session.revision.trim())return null;
+    const user=session.userInfo;
+    if(typeof user?.id!=='string'||!user.id.trim()||user.id.trim()==='unknown'||
+      typeof user.username!=='string'||typeof user.displayName!=='string')return null;
+    return {jwt:session.zcodeJwtToken,provider:session.provider,name:user.displayName||user.username};
   }catch{return null;}
 }
 class OfficialRemote {
@@ -326,22 +321,28 @@ class OfficialRemote {
       });
     };
     guard(win);
+    const loginPage=new URL(parsed.url);
+    const name=loginPage.searchParams.get('name');
+    loginPage.search='';
+    loginPage.searchParams.set('app_version','4.2.0');
+    loginPage.searchParams.set('sid',parsed.sid);
+    loginPage.searchParams.set('mid',parsed.mid);
+    if(name!==null)loginPage.searchParams.set('name',name);
+    const currentPage=()=>this.loginWindow===win&&!win.isDestroyed()&&win.webContents.getURL()===loginPage.href;
     let capturing=false,encrypting=null;
     const capture=async()=>{
-      if(capturing||encrypting||win.isDestroyed())return;
-      let url;try{url=new URL(win.webContents.getURL());}catch{return;}
-      if(url.origin!==ORIGIN||url.pathname!=='/remote/v4')return;
+      if(capturing||encrypting||!currentPage())return;
       capturing=true;
       try{
         const data=await win.webContents.executeJavaScript(`(${readBrowserLogin.toString()})(${JSON.stringify(LOGIN_PROVIDERS)})`);
-        if(!data||this.loginWindow!==win||win.isDestroyed()||!this.authCurrent(generation,authIdentity,settingsIdentity))return;
+        if(!data||!currentPage()||!this.authCurrent(generation,authIdentity,settingsIdentity))return;
         if(typeof data.jwt!=='string'||!data.jwt||data.jwt.length>16384||/\s/.test(data.jwt)||!LOGIN_PROVIDERS.includes(data.provider))throw Error('Invalid token');
         // Close the official web terminal before the gateway claims its own terminal.
         const auth={...data,link:parsed.url};
         const task=Promise.resolve().then(()=>this.credentialStorage().encryptStringAsync(JSON.stringify(auth)));
         encrypting=task;const settled=()=>{if(encrypting===task)encrypting=null;};task.then(settled,settled);
         const encrypted=this.encrypted(await this.waitStorage(task));
-        if(this.loginWindow!==win||win.isDestroyed()||!this.authCurrent(generation,authIdentity,settingsIdentity)||this.targetLink()!==parsed.url)return;
+        if(!currentPage()||!this.authCurrent(generation,authIdentity,settingsIdentity)||this.targetLink()!==parsed.url)return;
         this.writeAuth(encrypted,fs.existsSync(this.authFile)?fs.readFileSync(this.authFile):null,authIdentity,settingsIdentity);
         this.auth=auth;this.reason='官方登录已保存，点击“连接官方远控”继续。';
         clearInterval(timer);this.loginWindow=null;win.destroy();
@@ -351,7 +352,7 @@ class OfficialRemote {
     const timer=setInterval(capture,1200);timer.unref();
     win.on('closed',()=>{clearInterval(timer);for(const popup of [...popups])if(!popup.isDestroyed())popup.destroy();if(this.loginWindow===win||!this.loginWindow){this.pendingAuthorization=null;}if(this.loginWindow===win){this.loginWindow=null;this.authGeneration++;}});
     win.webContents.on('did-finish-load',capture);
-    await win.loadURL(parsed.url);return this.status();
+    await win.loadURL(loginPage.href);return this.status();
   }
   async forget(){this.authGeneration++;this.loginWindow?.destroy();this.loginWindow=null;await this.disconnect();this.auth=null;for(const file of [this.authFile,this.legacyAuthFile])try{fs.unlinkSync(file);}catch(error){if(error.code!=='ENOENT')throw error;}this.legacyLoginSaved=false;return this.status();}
   dispose(){this.disposed=true;this.enrollments?.dispose();this.authGeneration++;this.serviceAvailable=false;this.disconnect();this.loginWindow?.destroy();this.stopServer?.();}

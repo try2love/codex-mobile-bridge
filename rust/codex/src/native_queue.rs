@@ -1,15 +1,9 @@
 //! Display only: neither source is a Bridge submission receipt.
+use super::global_state::{open_read_only, read_setting};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    collections::HashSet,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::HashSet, path::Path, time::Duration};
 use uuid::Uuid;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -21,21 +15,6 @@ pub struct NativeQueueRow {
     text: String,
     attachments: Vec<String>,
     at: Option<f64>,
-}
-
-fn source(home: &Path, name: &str) -> Result<Option<PathBuf>> {
-    let path = home.join(name);
-    match path.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        meta => {
-            let meta = meta?;
-            ensure!(
-                meta.is_file() && !meta.is_symlink() && path.canonicalize()? == path,
-                "invalid native queue source"
-            );
-            Ok(Some(path))
-        }
-    }
 }
 
 fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value]> {
@@ -89,16 +68,7 @@ pub(crate) fn read(home: &Path, thread: Uuid) -> Result<Vec<NativeQueueRow>> {
     let thread = thread.to_string();
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(path) = source(&home, "queue_1.sqlite")? {
-        for suffix in ["-wal", "-shm", "-journal"] {
-            source(&home, &format!("queue_1.sqlite{suffix}"))?;
-        }
-        let db = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        db.busy_timeout(Duration::from_millis(100))?;
-        db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
+    if let Some(db) = open_read_only(&home, "queue_1.sqlite", Duration::from_millis(100))? {
         let mut query = db.prepare("SELECT id, payload_json, created_at_ms FROM queued_items WHERE thread_id=?1 ORDER BY queue_order,id LIMIT ?2")?;
         let mut cursor = query.query(rusqlite::params![thread, (MAX_ROWS + 1) as i64])?;
         let mut remaining = MAX_BYTES;
@@ -139,67 +109,58 @@ pub(crate) fn read(home: &Path, thread: Uuid) -> Result<Vec<NativeQueueRow>> {
             }
         }
     }
-    if let Some(path) = source(&home, ".codex-global-state.json")? {
-        let mut bytes = Vec::new();
-        fs::File::open(path)?
-            .take(MAX_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= MAX_BYTES, "state too large");
-        let state: Value = serde_json::from_slice(&bytes)?;
-        ensure!(state.is_object(), "invalid state");
-        if let Some(queue) = state.get("queued-follow-ups") {
-            ensure!(queue.is_object(), "invalid queue");
-            for item in list(queue, &thread)? {
-                let id = item.get("id").context("missing id")?;
-                let Some(id) = id.as_str().filter(|id| !id.is_empty()) else {
-                    continue;
-                };
-                let Some(text) = item.get("text").map_or(Some(""), Value::as_str) else {
-                    continue;
-                };
-                let submission = &item["submission"];
-                ensure!(
-                    submission.is_null() || submission.is_object(),
-                    "invalid submission"
-                );
-                if seen.contains(id)
-                    || item["clientUserMessageId"]
-                        .as_str()
-                        .is_some_and(|client| seen.contains(client))
-                    || submission.get("hostId").is_some_and(|host| host != "local")
-                    || matches!(
-                        submission["status"].as_str(),
-                        Some("sending" | "outcome-unknown")
-                    )
+    if let Some(queue) = read_setting(&home, "queued-follow-ups")? {
+        ensure!(queue.is_object(), "invalid queue");
+        for item in list(&queue, &thread)? {
+            let id = item.get("id").context("missing id")?;
+            let Some(id) = id.as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            let Some(text) = item.get("text").map_or(Some(""), Value::as_str) else {
+                continue;
+            };
+            let submission = &item["submission"];
+            ensure!(
+                submission.is_null() || submission.is_object(),
+                "invalid submission"
+            );
+            if seen.contains(id)
+                || item["clientUserMessageId"]
+                    .as_str()
+                    .is_some_and(|client| seen.contains(client))
+                || submission.get("hostId").is_some_and(|host| host != "local")
+                || matches!(
+                    submission["status"].as_str(),
+                    Some("sending" | "outcome-unknown")
+                )
+            {
+                continue;
+            }
+            ensure!(rows.len() < MAX_ROWS, "queue too large");
+            let ctx = &item["context"];
+            ensure!(ctx.is_null() || ctx.is_object(), "invalid context");
+            let mut files = Vec::new();
+            for file in list(ctx, "fileAttachments")? {
+                ensure!(file.is_object(), "invalid file");
+                if let Some(name) = file["name"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| file["path"].as_str())
                 {
-                    continue;
+                    files.push(name);
                 }
-                ensure!(rows.len() < MAX_ROWS, "queue too large");
-                let ctx = &item["context"];
-                ensure!(ctx.is_null() || ctx.is_object(), "invalid context");
-                let mut files = Vec::new();
-                for file in list(ctx, "fileAttachments")? {
-                    ensure!(file.is_object(), "invalid file");
-                    if let Some(name) = file["name"]
+            }
+            for image in list(ctx, "imageAttachments")? {
+                ensure!(image.is_object(), "invalid image");
+                files.push(
+                    image["localPath"]
                         .as_str()
                         .filter(|s| !s.is_empty())
-                        .or_else(|| file["path"].as_str())
-                    {
-                        files.push(name);
-                    }
-                }
-                for image in list(ctx, "imageAttachments")? {
-                    ensure!(image.is_object(), "invalid image");
-                    files.push(
-                        image["localPath"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("图片"),
-                    );
-                }
-                rows.push(row(id, text, files, item["createdAt"].as_i64())?);
-                seen.insert(id.to_owned());
+                        .unwrap_or("图片"),
+                );
             }
+            rows.push(row(id, text, files, item["createdAt"].as_i64())?);
+            seen.insert(id.to_owned());
         }
     }
     Ok(rows)
@@ -208,7 +169,9 @@ pub(crate) fn read(home: &Path, thread: Uuid) -> Result<Vec<NativeQueueRow>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
     use serde_json::json;
+    use std::fs;
 
     #[test]
     fn durable_then_desktop_in_native_order_no_remote_unknown_duplicates_or_paths() -> Result<()> {
@@ -232,14 +195,23 @@ mod tests {
         }
         drop(db);
         let original = fs::read(&db_path)?;
-        let state = home.path().join(".codex-global-state.json");
-        fs::write(&state,json!({"queued-follow-ups":{(thread.to_string()):[
+        let state_path = home.path().join(".codex-global-state.sqlite");
+        let state = Connection::open(&state_path)?;
+        state.execute_batch(
+            "CREATE TABLE settings(scope TEXT, key TEXT, value TEXT, PRIMARY KEY(scope,key))",
+        )?;
+        let pending = json!({(thread.to_string()):[
             {"id":"b"},{"id":"dup","clientUserMessageId":"cid-a"},
             {"id":"late","text":"first","createdAt":2000},
             {"id":"early","text":"# Files pasted by the user:\n## file: /private/file.pdf\n## My request:\nsecond","context":{"fileAttachments":[{"path":"C:/private/file.pdf"}],"imageAttachments":[{"localPath":"/private/image.png"}]}},
             {"id":"early"},{"id":"sending","submission":{"status":"sending"}},
             {"id":"unknown","submission":{"status":"outcome-unknown"}},
-            {"id":"remote","submission":{"hostId":"remote:other"}}]}}).to_string())?;
+            {"id":"remote","submission":{"hostId":"remote:other"}}]});
+        state.execute(
+            "INSERT INTO settings VALUES('global','queued-follow-ups',?1)",
+            [pending.to_string()],
+        )?;
+        let state_original = fs::read(&state_path)?;
         let rows = serde_json::to_value(read(home.path(), thread)?)?;
         assert_eq!(
             rows,
@@ -250,7 +222,8 @@ mod tests {
             {"id":"early","text":"second","attachments":["file.pdf","image.png"],"at":null}])
         );
         assert_eq!(fs::read(db_path)?, original);
-        fs::write(&state, "{")?;
+        assert_eq!(fs::read(state_path)?, state_original);
+        state.execute("UPDATE settings SET value='{'", [])?;
         assert!(read(home.path(), thread).is_err());
         Ok(())
     }
@@ -262,9 +235,12 @@ mod tests {
         let path = home.path();
         assert!(read(path, id)?.is_empty());
         assert_eq!(fs::read_dir(path)?.count(), 0);
-        fs::create_dir(path.join(".codex-global-state.json"))?;
+        let old = json!({"queued-follow-ups":{(id.to_string()):[{"id":"stale","text":"old"}]}});
+        fs::write(path.join(".codex-global-state.json"), old.to_string())?;
+        assert!(read(path, id)?.is_empty());
+        fs::create_dir(path.join(".codex-global-state.sqlite"))?;
         assert!(read(path, id).is_err());
-        fs::remove_dir(path.join(".codex-global-state.json"))?;
+        fs::remove_dir(path.join(".codex-global-state.sqlite"))?;
         fs::write(path.join("queue_1.sqlite"), "invalid")?;
         assert!(read(path, id).is_err());
         Ok(())

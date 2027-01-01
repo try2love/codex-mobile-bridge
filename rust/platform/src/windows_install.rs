@@ -1,6 +1,8 @@
 //! The per-user NSIS registration is the only source of an installation path.
 //! Check all components again when reading an interrupted directory exchange.
-use crate::verified_path::{directory_identity, file_identity, is_reparse, read_verified_file};
+use crate::verified_path::{
+    directory_identity, directory_metadata, file_identity, is_reparse, read_verified_file,
+};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -24,13 +26,15 @@ use winreg::{
 pub const PRODUCT_GUID: &str = "36883bea-4af2-555e-ace9-54ede116018b";
 pub const EXECUTABLE: &str = "Codex Mobile Bridge.exe";
 pub const UNINSTALLER: &str = "Uninstall Codex Mobile Bridge.exe";
-pub const FILES: [&str; 6] = [
+pub const FILES: [&str; 8] = [
     EXECUTABLE,
     "LICENSE",
     "NOTICE",
     "README.md",
     "resources/remote/bridge-remote-linux-x64/bridge-remote",
     "resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json",
+    "resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe",
+    "resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json",
 ];
 const MARKER: &str = "BridgeRustInstallV1";
 const CHANGED: &str = "Windows 安装目录或登记已变化";
@@ -58,11 +62,12 @@ fn file_digest(root: &Path, name: &str) -> Result<[u8; 32]> {
 impl Build {
     pub fn inspect(root: &Path, version: &str) -> Result<Self> {
         let identity = directory_identity(root)?;
-        // The six payload files plus the uninstaller and their three parents
-        // are the complete tree. Refuse to displace any user-owned additions.
+        // Preserve the exact earlier Rust install for rollback. The new layout
+        // adds only the two Hosted files; user-owned additions still reject.
+        let hosted = directory_metadata(&root.join("resources/codex"))?.is_some();
         for (directory, expected) in [
             ("", 6),
-            ("resources", 1),
+            ("resources", if hosted { 2 } else { 1 }),
             ("resources/remote", 1),
             ("resources/remote/bridge-remote-linux-x64", 2),
         ] {
@@ -71,8 +76,20 @@ impl Build {
             let entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
             ensure!(entries.len() == expected, CHANGED);
         }
+        if hosted {
+            for (directory, expected) in [
+                ("resources/codex", 1),
+                ("resources/codex/bridge-codex-hosted-windows-x64", 2),
+            ] {
+                let path = root.join(directory);
+                directory_identity(&path)?;
+                let entries = fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
+                ensure!(entries.len() == expected, CHANGED);
+            }
+        }
         let mut payload = Sha256::new();
-        for name in FILES {
+        let files = if hosted { &FILES[..] } else { &FILES[..6] };
+        for name in files {
             payload.update(file_digest(root, name)?);
         }
         let uninstaller = file_digest(root, UNINSTALLER)?;
@@ -308,5 +325,49 @@ impl Registration {
         self.writer()?.delete_value(MARKER)?;
         self.receipt = None;
         self.recheck()
+    }
+}
+
+#[cfg(test)]
+mod payload_tests {
+    use super::*;
+
+    fn populate(root: &Path, files: &[&str]) -> Result<()> {
+        for name in files.iter().copied().chain([UNINSTALLER]) {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().context(CHANGED)?)?;
+            fs::write(path, name.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_and_current_rust_installs_keep_exact_distinct_payloads() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let earlier = temp.path().join("earlier");
+        let current = temp.path().join("current");
+        populate(&earlier, &FILES[..6])?;
+        populate(&current, &FILES)?;
+        let old = Build::inspect(&earlier, "2.2.4")?;
+        let new = Build::inspect(&current, "2.2.4")?;
+        old.check(&earlier)?;
+        new.check(&current)?;
+        assert_ne!(old.payload, new.payload);
+        assert!(old.check(&current).is_err());
+        fs::write(current.join(FILES[6]), b"changed")?;
+        assert!(new.check(&current).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn partial_hosted_payloads_and_user_additions_are_not_displaced() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        populate(temp.path(), &FILES)?;
+        fs::remove_file(temp.path().join(FILES[7]))?;
+        assert!(Build::inspect(temp.path(), "2.2.4").is_err());
+        fs::write(temp.path().join(FILES[7]), b"restored")?;
+        fs::create_dir(temp.path().join("resources/user-data"))?;
+        assert!(Build::inspect(temp.path(), "2.2.4").is_err());
+        Ok(())
     }
 }

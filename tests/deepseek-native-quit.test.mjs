@@ -8,7 +8,7 @@ const folder=await mkdtemp(join('.tmp','dsh-native-quit-'));
 const endpoint=join(folder,'endpoint.json'),configPath=join(folder,'connection.json');
 await writeFile(configPath,JSON.stringify({token:'fixture-secret',endpoint}));
 const services={},exits=[],disposers=[];
-const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},modelController:{catalog:async()=>({groups:[]})},sessionController:{
+const ctx={profileContext:{runtimeVersion:'0.4.0-rc.2'},modelController:{catalog:async()=>({groups:[]})},sessionController:{
   list:async()=>({items:[{sessionId:'session-one',cwd:folder,running:false}]}),
   prompt:async()=>({accepted:true})},agents:{list:()=>[]},
   get:name=>services[name],on:()=>{},effect:setup=>disposers.push(setup())};
@@ -16,7 +16,7 @@ await apply(ctx,{configPath});
 const {port,pid,generation}=JSON.parse(await readFile(endpoint,'utf8'));
 const request=(action,body={})=>fetch(`http://127.0.0.1:${port}/mobile`,{method:'POST',
   headers:{Authorization:'Bearer fixture-secret','Content-Type':'application/json'},
-  body:JSON.stringify({action,sid:'session-one',body})});
+  body:JSON.stringify({action,sid:'session-one',body:{revision:15,...body}})});
 const approved={expectedPid:pid,expectedGeneration:generation};
 try{
   assert.equal((await(await request('status')).json()).nativeQuit,false);

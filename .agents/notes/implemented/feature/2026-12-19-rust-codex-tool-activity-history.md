@@ -8,7 +8,7 @@ Rust 历史读取此前只投影用户、助手和 reasoning 摘要。Codex roll
 
 ## Decision
 
-`bridge-codex` 在读取 JSONL rollout 时只识别已列入白名单的 `commandExecution`、`fileChange`/`FileChange`、`mcpToolCall` 和 `dynamicToolCall`。命令活动仅保留受界限的 command、aggregated output、exit code、有限状态和 command action 类型；文件活动仅保留路径、added/removed 统计及有限的文件活动类型；工具调用仅保留 server/tool 名称和有限状态。所有原始 diff、metadata、参数、结果正文和未知字段都不进入 domain 或 wire。
+`bridge-codex` 在读取 JSONL rollout 时只识别已列入白名单的 `commandExecution`、`fileChange`/`FileChange`、`mcpToolCall` 和 `dynamicToolCall`。命令活动仅保留受界限的 command、aggregated output、exit code、有限状态和 command action 类型；文件活动仅保留路径、added/removed 统计及有限的文件活动类型；工具调用仅保留 server/tool 名称和有限状态。普通历史不包含原始 diff、metadata、参数、结果正文或未知字段。[已保存文件审阅](../../implemented/feature/2026-12-29-rust-codex-recorded-file-review.md)单独规定显式选中文件后的有界补丁读取，部分取代本篇原先不提供文件正文的范围。
 
 完整 history、`timeline` 分页和 `detail` 共用同一投影规则。命令正文使用有限字符预览，详情读取继续要求签名 cursor 与版本匹配，并以 input/output 偏移返回有限分块；文件和工具活动没有原始正文详情。行数、单行大小、单页字节数、文件数量、路径长度和 action 数量均有固定上限，状态异常的文件变更不展示文件列表。
 
@@ -26,6 +26,6 @@ Gateway timeline 将活动映射为现有 `role: activity`、`kind: commandExecu
 
 ## Consequences
 
-Windows Rust 预览的本机历史和分页现在可安全显示命令、文件和工具活动，完整历史与分页不会因为投影路径不同而泄露更多字段；现有网页无需新增兼容层。代价是未知或没有白名单字段的原生活动被隐藏，文件详情不能查看原始 diff，超出固定上限的正文只能通过后续有限详情继续读取。该切片仍是只读历史能力，不提供实时 timeline delta、event replay、审批写入或远端 Direct Codex 写接线。
+Windows Rust 预览的本机历史和分页现在可安全显示命令、文件和工具活动，完整历史与分页不会因为投影路径不同而泄露更多字段；现有网页无需新增兼容层。代价是未知或没有白名单字段的原生活动被隐藏，超出固定上限的正文只能通过后续有限详情继续读取。文件补丁按独立审阅契约读取，不能由活动路径取得工作区访问权。该切片仍是只读历史能力，不提供实时 timeline delta、event replay、审批写入或远端 Direct Codex 写接线。
 
 验证包括 `bridge-codex` rollout fixture 的命令/文件边界、详情版本核验、数量和长度上限，`bridge-gateway` wire projection 测试，以及工作区 Clippy、边界检查和笔记校验。测试只使用合成 JSONL/SQLite，不连接真实 Codex daemon 或发送用户消息；真实 Windows 活动渲染仍需安装包回归。

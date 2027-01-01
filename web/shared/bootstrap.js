@@ -61,6 +61,11 @@
 // Optional renderers are shared across tabs, but never gate the chat list.
 (function () {
   var resources = new Map(), groups = new Map(), resourceNodes = new Map(), backgroundGroups = new Map(), prefetchScheduled = false;
+  var activeCloudAssets = 0, waitingCloudAssets = [];
+  function releaseCloudAsset() {
+    activeCloudAssets--;
+    if (waitingCloudAssets.length) waitingCloudAssets.shift()();
+  }
   function unavailable(slow) {
     var zh = slow ? '组件加载时间较长，请重试' : '组件暂不可用，请重试';
     return new Error(typeof BridgeI18n !== 'undefined' ? BridgeI18n.t(zh) : slow ? 'Component is taking too long to load. Please retry.' : 'Component unavailable. Please retry.');
@@ -105,17 +110,52 @@
         var nodes = Array.from(document.querySelectorAll('[data-bridge-feature]')).filter(function (node) { return node.dataset.bridgeFeature === name; });
         var scripts = nodes.filter(function (node) { return node.tagName === 'SCRIPT'; });
         var styles = nodes.filter(function (node) { return node.tagName === 'LINK'; });
-        // Fetch dependencies concurrently, but retain ordered execution and
-        // stop at a failed dependency. Slow links otherwise pay an RTT per file.
-        var downloads = scripts.map(function (node) {
-          var link = document.createElement('link');link.rel = 'preload';link.as = 'script';
-          link.href = node.getAttribute('data-bridge-src');link.fetchPriority = backgroundGroups.get(name) ? 'low' : 'auto';
-          document.head.appendChild(link);return link;
+        var cloud = window.BridgeCloudWeb === true, downloads = [];
+        function preload(node) {
+          var link = document.createElement('link');
+          if (cloud) {
+            if (!link.relList || !link.relList.supports || !link.relList.supports('preload')) return;
+            activeCloudAssets++;
+            link.onload = link.onerror = function () {
+              link.onload = link.onerror = null;
+              releaseCloudAsset();
+            };
+          }
+          link.rel = 'preload'; link.as = 'script';
+          link.href = node.getAttribute('data-bridge-src');
+          link.fetchPriority = backgroundGroups.get(name) ? 'low' : 'auto';
+          downloads.push(link);
+          document.head.appendChild(link);
+        }
+        function loadAsset(node, next) {
+          if (!cloud) return resource(node, backgroundGroups.get(name));
+          // The eight Web streams also carry updates, activity and the list refresh.
+          // Share two downloads across optional groups, including speculative hints.
+          return new Promise(function (resolve) {
+            function start() {
+              activeCloudAssets++;
+              var request = resource(node, backgroundGroups.get(name));
+              request.then(releaseCloudAsset, releaseCloudAsset);
+              resolve(request);
+              if (next && activeCloudAssets < 2 && !resources.has(next)) preload(next);
+            }
+            if (activeCloudAssets < 2) start();
+            else waitingCloudAssets.push(start);
+          });
+        }
+        if (!cloud) scripts.forEach(preload);
+        var task = Promise.all(styles.map(function (node) { return loadAsset(node); })).then(function () {
+          return scripts.reduce(function (previous, node, index) {
+            return previous.then(function () { return loadAsset(node, scripts[index + 1]); });
+          }, Promise.resolve());
         });
-        var task = Promise.all(styles.map(function (node) { return resource(node, backgroundGroups.get(name)); })).then(function () {
-          return scripts.reduce(function (previous, node) { return previous.then(function () { return resource(node, backgroundGroups.get(name)); }); }, Promise.resolve());
-        });
-        task.then(function () { downloads.forEach(function (node) { node.remove(); }); }, function () { downloads.forEach(function (node) { node.remove(); }); });
+        function cleanup() {
+          downloads.forEach(function (link) {
+            if (link.onload) link.onload();
+            link.remove();
+          });
+        }
+        task.then(cleanup, cleanup);
         groups.set(name, task);
         task.catch(function () { groups.delete(name); });
       }

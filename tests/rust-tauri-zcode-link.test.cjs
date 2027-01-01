@@ -8,6 +8,24 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '..');
 
+test('only the remote login window may submit the scoped ZCode completion command', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(root, 'rust/desktop/tauri.conf.json'), 'utf8'));
+  const capabilities = config.app.security.capabilities;
+  const login = capabilities.filter(capability => capability.permissions.includes('allow-zcode-login-complete'));
+  assert.deepEqual(login.map(({platforms,remote})=>[platforms,remote.urls]), [
+    [['macOS'], ['https://zcode.z.ai/remote/v4*']],
+    [['windows','linux'], ['https://zcode.z.ai/']],
+  ]);
+  for (const capability of login) {
+    assert.deepEqual(capability.windows, ['zcode-login']);
+    assert.equal(capability.local, false);
+    assert.deepEqual(capability.permissions, ['allow-zcode-login-complete']);
+  }
+  for (const capability of capabilities.filter(capability => !login.includes(capability))) {
+    assert.equal(capability.remote, undefined);
+  }
+});
+
 test('Tauri exposes ZCode link parsing as a local typed command', async () => {
   const calls = [];
   const context = vm.createContext({

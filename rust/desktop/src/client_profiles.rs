@@ -57,6 +57,19 @@ impl ClientProfiles {
 
     pub fn handle(&self, mut value: Value, _zcode_busy: bool) -> Result<Value> {
         #[cfg(windows)]
+        if matches!(
+            value["operation"].as_str(),
+            Some("applications" | "set-application" | "scan-codex")
+        ) {
+            return client_inventory::paths::handle(
+                &self.directory,
+                self.legacy.as_deref(),
+                value,
+                _zcode_busy,
+                bridge_platform::client_install_snapshot,
+            );
+        }
+        #[cfg(windows)]
         if value["kind"] == "default-application" {
             return client_inventory::profiles(
                 &self.directory,

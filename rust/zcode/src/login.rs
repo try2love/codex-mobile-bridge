@@ -9,15 +9,7 @@ use zeroize::Zeroizing;
 
 const LOGIN_TTL: Duration = Duration::from_secs(10 * 60);
 const OFFICIAL_ORIGIN: &str = "https://zcode.z.ai";
-const CALLBACK_PATHS: [&str; 4] = [
-    "/remote/v4",
-    "/web-remote/callback",
-    "/api/v1/oauth/cli/callback/zai",
-    "/api/v1/oauth/cli/callback/zai_cn",
-];
 const MAX_URL_BYTES: usize = 16_384;
-const MAX_ORIGIN_BYTES: usize = 512;
-const MAX_PATH_BYTES: usize = 512;
 const MAX_PROVIDER_BYTES: usize = 32;
 const MAX_STATE_BYTES: usize = 8_192;
 const MAX_CODE_BYTES: usize = MAX_URL_BYTES;
@@ -60,6 +52,35 @@ impl fmt::Display for LoginError {
 }
 
 impl std::error::Error for LoginError {}
+
+/// Only the fields needed by the login window cross the IPC boundary.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BrowserSession {
+    version: u8,
+    revision: String,
+    provider: String,
+    user_id: String,
+    name: String,
+    zcode_jwt_token: Zeroizing<String>,
+}
+
+impl BrowserSession {
+    pub fn into_login(self) -> Result<(crate::OfficialJwt, String, String), LoginError> {
+        validate_provider(&self.provider)?;
+        if self.version != 1
+            || self.revision.trim().is_empty()
+            || matches!(self.user_id.trim(), "" | "unknown")
+            || self.name.len() > 512
+            || self.name.chars().any(char::is_control)
+        {
+            return Err(LoginError::InvalidCallback);
+        }
+        let jwt = crate::OfficialJwt::from_secret(self.zcode_jwt_token)
+            .map_err(|_| LoginError::InvalidCallback)?;
+        Ok((jwt, self.provider, self.name))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AuthorizationService {
@@ -344,7 +365,7 @@ impl LoginFlowGuard {
             provider: "embedded".into(),
             flow_id: Uuid::new_v4(),
             redirect_origin: OFFICIAL_ORIGIN.into(),
-            redirect_path: CALLBACK_PATHS[0].into(),
+            redirect_path: crate::link::REMOTE_PATH.into(),
             redirect_query: BTreeMap::new(),
             link_generation,
             state: Zeroizing::new(String::new()),
@@ -538,39 +559,18 @@ fn validate_redirect(value: &str) -> Result<ValidatedRedirect, LoginError> {
     if value.is_empty() || value.len() > MAX_URL_BYTES || value.chars().any(char::is_control) {
         return Err(LoginError::InvalidRedirect);
     }
-    let url = Url::parse(value).map_err(|_| LoginError::InvalidRedirect)?;
-    if url.scheme() != "https"
-        || has_user_info(value)
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.origin().ascii_serialization() != OFFICIAL_ORIGIN
-        || !CALLBACK_PATHS.contains(&url.path())
+    let (url, _, _) =
+        crate::link::parse_remote_url(value).map_err(|_| LoginError::InvalidRedirect)?;
+    if url
+        .query_pairs()
+        .any(|(_, value)| value.chars().any(char::is_control))
     {
         return Err(LoginError::InvalidRedirect);
     }
-    let origin = url.origin().ascii_serialization();
-    if origin.len() > MAX_ORIGIN_BYTES {
-        return Err(LoginError::InvalidRedirect);
-    }
-    let path = validate_path(url.path())?;
-    let query = query_map(&url);
-    for (key, values) in &query {
-        if key.is_empty()
-            || key.chars().any(char::is_control)
-            || values
-                .iter()
-                .any(|value| value.chars().any(char::is_control))
-            || matches!(key.as_str(), "state" | "code" | "authCode")
-        {
-            return Err(LoginError::InvalidRedirect);
-        }
-    }
     Ok(ValidatedRedirect {
-        origin,
-        path,
-        query,
+        origin: url.origin().ascii_serialization(),
+        path: url.path().to_owned(),
+        query: query_map(&url),
     })
 }
 
@@ -600,20 +600,6 @@ fn query_map(url: &Url) -> BTreeMap<String, Vec<String>> {
     query
 }
 
-fn validate_path(value: &str) -> Result<String, LoginError> {
-    if value.is_empty()
-        || value.len() > MAX_PATH_BYTES
-        || !value.starts_with('/')
-        || value.starts_with("//")
-        || value
-            .chars()
-            .any(|character| character.is_control() || character == '?' || character == '#')
-    {
-        return Err(LoginError::InvalidRedirect);
-    }
-    Ok(value.to_owned())
-}
-
 fn validate_state(value: &str) -> Result<(), LoginError> {
     if value.is_empty() || value.len() > MAX_STATE_BYTES || value.chars().any(char::is_control) {
         return Err(LoginError::InvalidCallback);
@@ -639,12 +625,11 @@ mod tests {
     use uuid::Uuid;
 
     const ORIGIN: &str = "https://zcode.z.ai";
-    const PATH: &str = "/api/v1/oauth/cli/callback/zai";
+    const PATH: &str = "/remote/v4";
     const STATE: &str = "state-fixture-123";
     const CODE: &str = "code-fixture-456";
-    const FIXED_QUERY: &str = "client=bridge&mode=desktop";
-    const REDIRECT_URI: &str =
-        "https://zcode.z.ai/api/v1/oauth/cli/callback/zai?client=bridge&mode=desktop";
+    const FIXED_QUERY: &str = "sid=bridge&mid=desktop";
+    const REDIRECT_URI: &str = "https://zcode.z.ai/remote/v4?sid=bridge&mid=desktop";
 
     fn authorization_url(
         endpoint: &str,
@@ -735,7 +720,7 @@ mod tests {
         );
 
         let (mut second_guard, _) = guard(now);
-        let value = format!("{ORIGIN}{PATH}?mode=desktop&client=bridge&state={STATE}&code={CODE}");
+        let value = format!("{ORIGIN}{PATH}?mid=desktop&sid=bridge&state={STATE}&code={CODE}");
         let mut receipt = second_guard.consume_callback(&value, now).unwrap();
         assert_eq!(
             receipt.take_callback_url_for_completion().unwrap().as_str(),
@@ -747,9 +732,9 @@ mod tests {
     fn callback_rejects_changed_or_missing_fixed_query_and_ambiguous_codes() {
         let now = Instant::now();
         for value in [
-            format!("{ORIGIN}{PATH}?client=bridge&state={STATE}&code={CODE}"),
-            format!("{ORIGIN}{PATH}?client=other&mode=desktop&state={STATE}&code={CODE}"),
-            format!("{ORIGIN}{PATH}?client=bridge&mode=desktop&extra=x&state={STATE}&code={CODE}"),
+            format!("{ORIGIN}{PATH}?sid=bridge&state={STATE}&code={CODE}"),
+            format!("{ORIGIN}{PATH}?sid=other&mid=desktop&state={STATE}&code={CODE}"),
+            format!("{ORIGIN}{PATH}?sid=bridge&mid=desktop&extra=x&state={STATE}&code={CODE}"),
             format!("{ORIGIN}{PATH}?{FIXED_QUERY}&state={STATE}&code={CODE}&authCode=second"),
             format!("{ORIGIN}{PATH}?{FIXED_QUERY}&state={STATE}&authCode=first&authCode=second"),
             format!("{ORIGIN}{PATH}?{FIXED_QUERY}&state={STATE}&code=%20%20"),
@@ -763,7 +748,7 @@ mod tests {
         let (mut missing_guard, _) = guard(now);
         assert!(matches!(
             missing_guard.consume_callback(
-                &format!("{ORIGIN}{PATH}?client=bridge&state={STATE}&code={CODE}"),
+                &format!("{ORIGIN}{PATH}?sid=bridge&state={STATE}&code={CODE}"),
                 now
             ),
             Err(LoginError::RedirectQueryMismatch)
@@ -898,7 +883,42 @@ mod tests {
     }
 
     #[test]
-    fn authorization_request_validates_legacy_official_entry_points_and_state() {
+    fn browser_session_requires_the_current_projection() {
+        use serde_json::{Value, json};
+        let current = json!({"version":1,"revision":"r1","provider":"zai_cn","userId":"u1",
+                             "name":"Fixture","zcodeJwtToken":"fixture.jwt"});
+        let decode = |value| {
+            serde_json::from_value::<super::BrowserSession>(value)
+                .ok()
+                .and_then(|session| session.into_login().ok())
+        };
+        let (jwt, provider, name) = decode(current.clone()).unwrap();
+        assert!(jwt.with_secret(|value| value == "fixture.jwt"));
+        assert_eq!(provider, "zai_cn");
+        assert_eq!(name, "Fixture");
+        for field in current.as_object().unwrap().keys() {
+            let mut incomplete = current.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            assert!(decode(incomplete).is_none(), "missing {field}");
+        }
+        for (key, bad) in [
+            ("version", json!(0)),
+            ("version", json!(2)),
+            ("version", json!("1")),
+            ("userId", json!("unknown")),
+            ("revision", json!(" ")),
+            ("provider", json!("other")),
+            ("zcodeJwtToken", Value::Null),
+            ("jwt", json!("old.jwt")),
+        ] {
+            let mut invalid = current.clone();
+            invalid[key] = bad;
+            assert!(decode(invalid).is_none(), "invalid {key}");
+        }
+    }
+
+    #[test]
+    fn authorization_request_validates_official_entry_points_and_state() {
         let now = Instant::now();
         for provider in ["zai", "zai_cn", "bigmodel"] {
             let request = authorization_request(provider, STATE, REDIRECT_URI);
@@ -967,6 +987,22 @@ mod tests {
                 AuthorizationRequest::parse(&value).is_err(),
                 "accepted {value}"
             );
+        }
+
+        for redirect in [
+            "https://zcode.z.ai/web-remote/callback?sid=s&mid=m",
+            "https://zcode.z.ai/api/v1/oauth/cli/callback/zai",
+            "https://zcode.z.ai/api/v1/oauth/cli/callback/zai_cn",
+            "https://zcode.z.ai/remote/v4?sid=s&mid=m&sid=duplicate",
+            "https://zcode.z.ai/remote/v4?sid=s&mid=m&legacy=1",
+        ] {
+            let request = authorization_url(
+                "https://chat.z.ai/api/oauth/authorize",
+                "redirect_uri",
+                STATE,
+                redirect,
+            );
+            assert!(AuthorizationRequest::parse(&request).is_err());
         }
 
         let long_state = "s".repeat(8_192);

@@ -49,6 +49,9 @@ pub(crate) struct Controls {
     selection: tokio::sync::RwLock<()>,
 }
 
+mod fork;
+pub(in crate::api) mod projects;
+
 impl Controls {
     pub(in crate::api) fn clear(&self) {
         self.sessions.lock().unwrap().clear();
@@ -118,6 +121,13 @@ impl Controls {
         current.updated = Instant::now();
         true
     }
+
+    fn detach_session(&self, generation: Uuid, session: &str) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .retain(|binding| binding.generation != generation || binding.session != session);
+    }
 }
 
 fn observe(
@@ -143,7 +153,7 @@ pub(in crate::api) async fn decorate(
     session: &str,
     meta: &mut Value,
 ) {
-    if !service.local_management || meta["archived"] != false {
+    if !service.local_management {
         return;
     }
     let _selection = service.deepseek_controls.selection.read().await;
@@ -172,6 +182,15 @@ pub(in crate::api) async fn decorate(
     let binding = service
         .deepseek_controls
         .binding(login, generation, session, &state, started);
+    if state.archived {
+        // Restoring membership is a registry operation. Never attach a writer
+        // or expose its workspace while displaying archived history.
+        if state.can_unarchive() {
+            meta["controlRevision"] = json!(revision(login, generation, None, &state));
+            meta["capabilities"]["unarchive"] = json!(true);
+        }
+        return;
+    }
     meta["access"]["workspaceScope"] = json!("project");
     meta["connected"] = json!(true);
     meta["controlRevision"] = json!(revision(login, generation, binding, &state));
@@ -396,6 +415,7 @@ async fn attached_read(
 #[derive(Clone, Copy)]
 enum Action {
     Resume,
+    Archive,
     Send,
     Compact,
     StopTask,
@@ -410,6 +430,7 @@ enum Action {
 pub(in crate::api) fn routes() -> Router<Shared> {
     let mut router = Router::new()
         .merge(super::creation::routes())
+        .route("/api/desktop-sessions/deepseek/fork", post(fork::create))
         .route("/api/desktop-sessions/deepseek/catalog", get(catalog))
         .route(
             "/api/desktop-sessions/deepseek/tasks",
@@ -429,6 +450,7 @@ pub(in crate::api) fn routes() -> Router<Shared> {
         ("compact", Action::Compact),
         ("stop-task", Action::StopTask),
         ("rename", Action::Rename),
+        ("archive", Action::Archive),
         ("goal", Action::Goal),
         ("settings", Action::Settings),
         ("access", Action::Access),
@@ -451,6 +473,8 @@ struct Request {
     expected_state: String,
     text: Option<String>,
     title: Option<String>,
+    archived: Option<bool>,
+    disconnect: Option<bool>,
     task_id: Option<Uuid>,
     mode: Option<String>,
     access_revision: Option<String>,
@@ -504,6 +528,13 @@ impl Request {
         let operation = match action {
             Action::Resume => Operation::Resume,
             Action::Rename => Operation::Rename(self.title.take()?),
+            Action::Archive => {
+                let archived = self.archived.take()?;
+                if self.disconnect.take().unwrap_or_default() != archived {
+                    return None;
+                }
+                Operation::Archive { archived }
+            }
             Action::Compact => Operation::Compact,
             Action::StopTask => Operation::StopTask(self.task_id.take()?),
             Action::Stop => Operation::Stop,
@@ -562,6 +593,8 @@ impl Request {
         };
         if self.text.is_some()
             || self.title.is_some()
+            || self.archived.is_some()
+            || self.disconnect.is_some()
             || self.task_id.is_some()
             || self.model.is_some()
             || self.effort.is_some()
@@ -634,11 +667,16 @@ async fn execute(
         return changed();
     };
     let resume = matches!(operation, Operation::Resume);
+    let archive = match &operation {
+        Operation::Archive { archived } => Some(*archived),
+        _ => None,
+    };
+    let restore = archive == Some(false);
     let expected = controls.attached(&login, generation, &session);
-    if !resume && expected.is_none() {
+    if !resume && !restore && expected.is_none() {
         return changed();
     }
-    let _selection = if matches!(action, Action::Settings | Action::Access) {
+    let _selection = if matches!(action, Action::Settings | Action::Access | Action::Archive) {
         Some(controls.selection.write().await)
     } else {
         None
@@ -652,19 +690,25 @@ async fn execute(
         return changed();
     };
     let binding = controls.binding(&login, generation, &session, &state, started);
-    let authorized = || {
+    let active_login = || {
         service.deepseek.active(generation)
             && service.auth.session_owner(&headers).as_ref() == Some(&login)
-            && controls.binding(&login, generation, &session, &state, started) == binding
     };
-    if (!resume && binding != expected)
-        || resume != binding.is_none()
+    let authorized = || {
+        active_login() && controls.binding(&login, generation, &session, &state, started) == binding
+    };
+    if state.archived != restore
+        || (!resume && !restore && binding != expected)
+        || (resume || restore) != binding.is_none()
         || !authorized()
         || revision(&login, generation, binding, &state) != input.expected_state
     {
         return changed();
     }
     let accepted = |status: &str| {
+        if let Some(archived) = archive {
+            return Json(json!({"status":"confirmed","archived":archived,"id":id})).into_response();
+        }
         if matches!(action, Action::Rename) {
             return Json(json!({"status":"confirmed","scope":"native","id":id})).into_response();
         }
@@ -736,8 +780,9 @@ async fn execute(
         Ok(Ok(Some(_))) => return unknown(),
         _ => return changed(),
     }
+    // prepare reads the same account catalog as the initial observation.
     let prepared = tokio::time::timeout(
-        Duration::from_secs(5),
+        super::PLUGIN_READ_TIMEOUT,
         state.prepare(&plugin, binding_id, id, operation),
     )
     .await;
@@ -752,14 +797,32 @@ async fn execute(
             return changed();
         }
     };
-    let Ok(status) = prepared.dispatch(authorized).await else {
+    // Native stop may release this agent even when the archive reply is lost.
+    // Retire all old bindings while dispatch and selection are exclusive.
+    if archive.is_some() {
+        controls.detach_session(generation, &session);
+    }
+    let still_authorized = || {
+        if archive.is_some() {
+            active_login()
+        } else {
+            authorized()
+        }
+    };
+    let Ok(status) = prepared.dispatch(still_authorized).await else {
         return unknown();
     };
-    if !authorized() {
+    if !still_authorized() {
         return unknown();
     }
     let mut selected_owner = None;
-    if resume || selection.is_some() || permission.is_some() || goal.is_some() || title.is_some() {
+    if resume
+        || selection.is_some()
+        || permission.is_some()
+        || goal.is_some()
+        || title.is_some()
+        || archive.is_some()
+    {
         let Ok((_, after)) = service
             .deepseek
             .read_waiting(generation, observe(&session))
@@ -767,10 +830,14 @@ async fn execute(
         else {
             return unknown();
         };
-        if !after.ready || !authorized() {
+        if !still_authorized() || (archive.is_none() && !after.ready) {
             return unknown();
         }
-        if let Some(requested) = &selection {
+        if let Some(archived) = archive {
+            if !after.confirms_archive(&state, archived) {
+                return unknown();
+            }
+        } else if let Some(requested) = &selection {
             if !after.confirms(&state, requested) {
                 return unknown();
             }
@@ -795,7 +862,7 @@ async fn execute(
     let journal = service.receipts.clone();
     if !matches!(
         tokio::task::spawn_blocking(move || {
-            if selected_owner.is_some() || goal.is_some() || title.is_some() {
+            if selected_owner.is_some() || goal.is_some() || title.is_some() || archive.is_some() {
                 journal.finish_native_setting(id, target, intent)
             } else {
                 journal.finish_native_step(id, target, intent)
@@ -803,7 +870,7 @@ async fn execute(
         })
         .await,
         Ok(Ok(()))
-    ) || !authorized()
+    ) || !still_authorized()
     {
         return unknown();
     }

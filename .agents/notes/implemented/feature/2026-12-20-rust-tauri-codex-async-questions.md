@@ -8,11 +8,11 @@ Tauri 已能显式恢复 live 会话、发送文本并处理 native approval，�
 
 ## Decision
 
-`bridge-desktop` 增加 `codexSessionQuestions` 与 `codexSessionAnswer` 两个后端 action。两者只接受 thread UUID，并要求已有[本机 live 连接](2026-12-20-rust-tauri-codex-live-control.md)；命令先调用 `LiveSession::owner`，核验 proxy generation、Codex 原生进程和数据目录，然后限制到 Windows x64 且 thread source 为 CLI/IDE。没有 live 连接不会自动恢复。
+`bridge-desktop` 的 `codexSessionQuestions`、`codexSessionSkipQuestion` 和 `codexSessionAnswer` 只访问已显式恢复的 Windows x64 本机 CLI/IDE。读取当前原生分页前后复核 owner、线程来源和连接实例。在账号写锁内完成跳过或答题。
 
-`codexSessionQuestions` 通过 `LiveCodexThread::pending_async_questions` 读取已投影请求，返回 thread、`ownerVerified` 和 `questions`，不读取额外正文、不发送 RPC。`codexSessionAnswer` 只接受 `{thread, requestId, answers}`，answers 使用问题 ID 到单元素字符串数组的严格映射；它从当前 pending request 提取问题顺序，调用 `bridge_codex::async_question_reply_text` 生成原生 `<send_user_message_question_reply>` 文本，再用 `async_question_submission_id` 生成确定性 submission UUID，最后经 `bridge_app::submit` 和 `Journal` 回执提交 `Operation::AnswerAsyncQuestion`。
+`codexSessionSkipQuestion` 只接收 `thread`、`requestId` 和 `questionId`，校验该题仍可见后写入本机 Journal，并发出原有 `bridge:codex-live` 刷新事件。查询与回答从同一份跳过记录筛选当前题目。`codexSessionAnswer` 只接受 `thread`、`requestId` 和每题单元素字符串数组组成的 `answers`。
 
-active turn 的 `turn/steer`、idle turn 的 `turn/start`、owner/generation 二次核验、提交 claim 和未知结果保留都复用 `LiveCodexThread::dispatch_async_question_answer`，Tauri 不复制这些规则。`accepted`、`rejected` 和 `unknown` 状态原样返回；`unknown` 不自动重试。两个 action 加入开发和打包 Tauri adapter allowlist，但本切片不增加 UI、skip、审批或事件订阅。
+[共用答题规则](2026-12-19-rust-codex-async-question-response.md)按原生顺序生成答复标记和提交标识，复用 `submit`、派发前复核与未知结果保护。活动回合只向当次回合追加输入，空闲时发起新回合。
 
 ## Alternatives considered
 
@@ -20,8 +20,8 @@ active turn 的 `turn/steer`、idle turn 的 `turn/start`、owner/generation 二
 
 ## Consequences
 
-Windows x64 本机 CLI/IDE live 会话现在具备安全的异步问题读取和回答后端，仍不依赖 Gateway、命名管道、Unix 套接字或 Python。非 Windows x64、Desktop/远端来源、未恢复线程、问题已过期、答案不完整和原生未知结果均 fail closed。UI、skip 持久化、实时事件和 Linux CLI 入口仍待独立切片，当前不能宣称完整异步问题工作台。
+桌面本机命令和 Linux 网关共用 `bridge-codex` 的题目筛选与答复生成。原版浏览器卡片由 Linux 网关提供，Windows 桌面专项通过 Tauri 命令分发验证。两端分别核验本机权限和资料归属。
 
 ## Testing
 
-Desktop Rust 单测覆盖未知字段/异步 skip 形状拒绝、未恢复时 questions/answer 不隐式恢复和严格 DTO；`bridge-codex` 既有异步问题测试覆盖投影、答案完整性、回复文本、确定性 submission ID 以及 active/idle steering。`cargo fmt --all`、`cargo check -p bridge-desktop --offline`、`cargo test -p bridge-desktop --offline`（25 passed）已通过；真实 Windows Codex app-server 的异步问题仍需原生验收。
+`codex_async_question_commands_are_strict_and_never_implicitly_resume` 覆盖未恢复和混入其他操作字段的拒绝。Windows x64 上的 `windows_provider_catalogs::questions::isolated_question_survives_native_edit` 使用独立临时目录、Codex 0.180.0 和回环模型。在另一条原生连接编辑末轮后，Tauri 读取空修订的原问题和选项。先漏答被拒绝，再跳过一题，重复跳过及夹带已跳过答案均被拒绝。原生历史仍为两轮。回答余题后新增一轮，问题清空，再次回答被拒绝。证据见 `.tmp/rust-release-validation/r2-win-native.log`。

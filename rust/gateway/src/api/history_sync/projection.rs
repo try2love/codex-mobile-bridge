@@ -10,8 +10,11 @@ use std::{
 const PAGE_BYTES: usize = 192 * 1024;
 
 pub(super) struct Row {
+    pub scope: String,
     pub data: Value,
     pub native: Option<Locator>,
+    pub edit: Option<bridge_domain::recorded_edit::EditEvidence>,
+    pub fork: Option<bridge_codex::live::fork::ForkPoint>,
     pub bytes: usize,
 }
 
@@ -23,6 +26,13 @@ impl Row {
         data["key"] = json!(key);
         data["detailCursor"] = json!(key);
         data.as_object_mut().unwrap().remove("output");
+        if native.is_none() && matches!(data["role"].as_str(), Some("user" | "assistant")) {
+            let text = data["text"].as_str().unwrap_or_default();
+            let chars = text.chars().count();
+            let hash = hex::encode(&Sha256::digest(text.as_bytes())[..12]);
+            data["bodyChars"] = json!(chars);
+            data["bodyHash"] = json!(hash);
+        }
         // A completed turn or corrected clock changes the index, not the saved body.
         let version = digest((
             &data["version"],
@@ -35,10 +45,21 @@ impl Row {
         data["version"] = json!(version);
         let bytes = serde_json::to_vec(&data).unwrap();
         Self {
+            scope: scope.to_owned(),
             data,
             native,
+            edit: None,
+            fork: None,
             bytes: bytes.len(),
         }
+    }
+
+    pub fn with_edit(mut self, edit: Option<bridge_domain::recorded_edit::EditEvidence>) -> Self {
+        if let Some(evidence) = edit {
+            self.bytes += serde_json::to_vec(&evidence).expect("recorded edit").len();
+            self.edit = Some(evidence);
+        }
+        self
     }
 
     pub fn key(&self) -> &str {
@@ -67,6 +88,7 @@ impl Row {
 }
 
 pub(super) struct View<'a> {
+    pub reviews: super::reviews::Reviews<'a>,
     rows: &'a [Row],
     recent_start: usize,
     conversation: Vec<Value>,
@@ -92,6 +114,9 @@ fn index_entry(row: &Value) -> Value {
         "timestamp",
         "originalQuestion",
         "phase",
+        "forkable",
+        "editable",
+        "forkMessageId",
         "order",
         "detailCursor",
         "processCursor",
@@ -101,6 +126,9 @@ fn index_entry(row: &Value) -> Value {
         "commandActions",
         "activityInputLength",
         "activityOutputOffset",
+        "bodyChars",
+        "bodyHash",
+        "fileSummary",
     ] {
         if let Some(value) = row.get(name) {
             index[name] = value.clone();
@@ -147,10 +175,12 @@ fn conditional(query: &Query, rows: Vec<Value>, mut page: Value) -> Value {
                     row["textRef"] = json!(hash);
                 }
             }
+            reused += super::body::prefix(&mut row, query);
             changed.push(row);
         }
     }
     page["version"] = json!(version);
+    page["bodySync"] = json!(1);
     page["notModified"] = json!(same);
     page["index"] = Value::Array(index);
     page["unchanged"] = json!(unchanged);
@@ -228,12 +258,33 @@ impl<'a> View<'a> {
                 "turnId":row.turn(),"order":row.data["order"],"title":"执行过程","text":"", "version":digest(versions)}));
             groups.insert(key, start..pos);
         }
+        let reviews = super::reviews::Reviews::new(rows, desktop);
+        let conversation = reviews.append(conversation);
         Self {
+            reviews,
             rows,
             recent_start: 0,
             conversation,
             groups,
             turn_metadata,
+        }
+    }
+
+    pub fn enable_message_actions(&mut self) {
+        let points: HashMap<_, _> = self
+            .rows
+            .iter()
+            .filter_map(|row| row.fork.as_ref().map(|point| (row.key(), point)))
+            .collect();
+        for row in &mut self.conversation {
+            let Some(point) = points.get(field(row, "key")) else {
+                continue;
+            };
+            if !point.is_input() {
+                row["forkable"] = json!(true);
+            } else if row["originalQuestion"] == true {
+                row["editable"] = json!(true);
+            }
         }
     }
 
@@ -314,7 +365,15 @@ impl<'a> View<'a> {
 
     pub fn needs_older(&self, query: &Query) -> bool {
         let first = match &query.mode {
-            Mode::Body { key, .. } => return !self.rows.iter().any(|row| row.key() == key),
+            Mode::Body { key, .. } => {
+                if let Some(review) = self.reviews.get(key) {
+                    return self
+                        .rows
+                        .first()
+                        .is_some_and(|row| row.turn() == review.turn);
+                }
+                return !self.rows.iter().any(|row| row.key() == key);
+            }
             Mode::Process { key, .. } => {
                 return self.groups.get(key).is_none_or(|range| range.start == 0);
             }
@@ -337,7 +396,24 @@ impl<'a> View<'a> {
 
     pub fn retain_prefix(&self, query: &Query) -> Option<usize> {
         let anchor = match &query.mode {
-            Mode::Body { .. } => return Some(0),
+            Mode::Body { key, file, .. } => {
+                if self.reviews.get(key).is_some() {
+                    return None;
+                }
+                // A receipt at the head may still need its invocation on the preceding page.
+                if file.is_some()
+                    && let Some(head) = self.rows.first()
+                    && super::reviews::summary_key(&head.scope, head.turn()) == *key
+                {
+                    return Some(
+                        self.rows
+                            .iter()
+                            .take_while(|row| row.turn() == head.turn())
+                            .count(),
+                    );
+                }
+                return Some(0);
+            }
             Mode::Older { before } => before,
             Mode::Range { end, .. } => end,
             Mode::Process { key, .. } => key,
@@ -355,7 +431,13 @@ impl<'a> View<'a> {
         )
     }
 
-    fn deleted(&self, query: &Query, exhaustive: bool, missing_range: bool) -> Vec<String> {
+    fn deleted(
+        &self,
+        query: &Query,
+        exhaustive: bool,
+        missing_range: bool,
+        active: Option<&str>,
+    ) -> Vec<String> {
         if !exhaustive {
             return vec![];
         }
@@ -367,6 +449,9 @@ impl<'a> View<'a> {
         keys.dedup();
         keys.into_iter()
             .filter(|key| {
+                if let Some(review) = self.reviews.get(key) {
+                    return active == Some(review.turn.as_str());
+                }
                 !self.groups.contains_key(*key)
                     && !self.rows.iter().any(|row| row.key() == key.as_str())
             })
@@ -451,7 +536,10 @@ impl<'a> View<'a> {
         }
         selected.drain(..start);
         let coverage = json!({"start":selected.first().map(|row| &row["key"]),"end":selected.last().map(|row| &row["key"]),"complete":complete});
-        selected.retain(|row| !query.omitted.contains(field(row, "turnId")));
+        selected.retain(|row| {
+            !query.omitted.contains(field(row, "turnId"))
+                && !(row["role"] == "fileChanges" && active == row["turnId"].as_str())
+        });
         let mut turns = Vec::<Value>::new();
         let mut positions = HashMap::new();
         for row in &mut selected {
@@ -484,7 +572,7 @@ impl<'a> View<'a> {
             }
         }
         let deleted = if complete || is_range && reset {
-            self.deleted(query, exhaustive, reset)
+            self.deleted(query, exhaustive, reset, active)
         } else {
             vec![]
         };
@@ -586,7 +674,7 @@ impl<'a> View<'a> {
             selected,
             json!({"previous":previous,"next":next,"hasEarlier":previous.is_some(),"hasMore":next.is_some()}),
         );
-        page["deleted"] = json!(self.deleted(query, exhaustive, false));
+        page["deleted"] = json!(self.deleted(query, exhaustive, false, active));
         Ok(page)
     }
 }

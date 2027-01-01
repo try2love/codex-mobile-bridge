@@ -8,7 +8,7 @@ const folder=await mkdtemp(join('.tmp','dsh-project-directory-'));
 const endpoint=join(folder,'endpoint.json'),configPath=join(folder,'config.json');
 await writeFile(configPath,JSON.stringify({token:'project-fixture',endpoint}));
 const calls=[],disposers=[],workspaces=[];
-const ctx={profileContext:{runtimeVersion:'0.4.0-rc.1'},
+const ctx={profileContext:{runtimeVersion:'0.4.0-rc.2'},
   sessionController:{list:async()=>({items:workspaces.flatMap(workspace=>workspace.sessionIds.map(sessionId=>({sessionId,cwd:workspace.directory,running:false})))}),
     create:async value=>{calls.push(value);const workspace=workspaces.find(row=>row.id===value.workspaceId);assert.ok(workspace,'Native project creation must include workspaceId');workspace.sessionIds.push(value.sessionId);return {sessionId:value.sessionId};},
     rename:async value=>calls.push(value),
@@ -24,7 +24,7 @@ await apply(ctx,{configPath});
 const {port}=JSON.parse(await readFile(endpoint,'utf8'));
 const request=async(action,body={})=>fetch(`http://127.0.0.1:${port}/mobile`,{
   method:'POST',headers:{Authorization:'Bearer project-fixture','Content-Type':'application/json'},
-  body:JSON.stringify({action,body}),
+  body:JSON.stringify({action,body:{revision:15,...body}}),
 });
 try{
   assert.deepEqual((await(await request('projects')).json()).projects,[]);

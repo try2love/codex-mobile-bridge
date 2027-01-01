@@ -76,9 +76,14 @@ async fn fetch_models_with_timeout(
         headers.insert(AUTHORIZATION, value);
     }
 
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
+        .timeout(timeout);
+    // Local provider credentials must only reach the configured loopback service.
+    if loopback {
+        builder = builder.no_proxy();
+    }
+    let client = builder
         .build()
         .map_err(|_| "无法连接上游，请检查 API 地址、网络和证书后重试".to_owned())?;
     let mut response = client
@@ -391,6 +396,27 @@ mod tests {
         assert_eq!(cc_switch.len(), 1);
         assert_eq!(cc_switch[0].id, "group/route");
         assert_eq!(cc_switch[0].efforts, ["low", "high"]);
+        Ok(())
+    }
+
+    #[test]
+    fn loopback_catalog_ignores_ambient_proxies() -> Result<()> {
+        // Keep process-wide proxy settings out of concurrent tests.
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "tests::sends_only_the_configured_catalog_request_and_never_follows_redirects",
+            ])
+            .env("HTTP_PROXY", "http://127.0.0.1:1")
+            .env("http_proxy", "http://127.0.0.1:1")
+            .env("NO_PROXY", "localhost")
+            .env("no_proxy", "localhost")
+            .output()?;
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
         Ok(())
     }
 
