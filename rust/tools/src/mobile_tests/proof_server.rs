@@ -98,7 +98,10 @@ fn handle(
     secret: &str,
     device: &str,
 ) -> Result<()> {
+    // On macOS the accepted socket inherits the listener's nonblocking mode.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut request = Vec::new();
     let mut buffer = [0_u8; 1024];
     loop {
@@ -206,9 +209,9 @@ fn write_response(stream: &mut TcpStream, status: u16, body: &[u8]) -> Result<()
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
     Ok(())
 }
 
@@ -224,7 +227,7 @@ mod tests {
         let raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra_headers}\r\n");
         stream.write_all(raw.as_bytes()).expect("write request");
         let mut response = String::new();
-        let _ = stream.read_to_string(&mut response);
+        stream.read_to_string(&mut response).expect("read response");
         response
     }
 

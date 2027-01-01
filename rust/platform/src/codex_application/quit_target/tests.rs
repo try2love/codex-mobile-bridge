@@ -2,6 +2,7 @@ use super::*;
 use crate::CodexDesktopLifecycle;
 use std::{
     env, fs,
+    io::Write,
     time::{Duration, Instant},
 };
 
@@ -16,12 +17,12 @@ fn exact_app_and_its_writer_share_a_persistent_single_dispatch_receipt() -> Resu
     let native = root.path().join("resources/codex.exe");
     fs::create_dir(native.parent().unwrap())?;
     fs::copy(system.join("cmd.exe"), &executable)?;
-    fs::copy(system.join("sort.exe"), &native)?;
+    fs::copy(system.join("cmd.exe"), &native)?;
     fs::write(root.path().join("resources/app.asar"), b"fixture")?;
     let application = CodexDesktopApplication::open(&executable)?;
     let mut child = Command::new(&executable)
-        .args(["/d", "/c"])
-        .arg(&native)
+        .current_dir(root.path())
+        .args(["/d", "/c", r"resources\codex.exe", "/d", "/q"])
         .env("CODEX_HOME", &home)
         .env("CODEX_SQLITE_HOME", &home)
         .stdin(Stdio::piped())
@@ -29,16 +30,21 @@ fn exact_app_and_its_writer_share_a_persistent_single_dispatch_receipt() -> Resu
         .stderr(Stdio::null())
         .spawn()?;
     let result = (|| {
+        // Both processes must finish startup before we inspect their launch environments.
+        let ready = root.path().join("writer.ready");
+        child
+            .stdin
+            .as_mut()
+            .context("synthetic writer stdin")?
+            .write_all(b"echo ready>writer.ready\r\n")?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        let target = loop {
-            if let Some(target) = application.quit_target(&home)?
-                && target.processes.len() == 2
-            {
-                break target;
-            }
+        while !ready.try_exists()? {
+            ensure!(child.try_wait()?.is_none(), "synthetic writer exited early");
             ensure!(Instant::now() < deadline, "synthetic writer did not start");
             std::thread::sleep(Duration::from_millis(20));
-        };
+        }
+        let target = application.quit_target(&home)?.context("synthetic App")?;
+        assert_eq!(target.processes.len(), 2);
         assert_eq!(target.main_process().pid, child.id());
         assert_eq!(application.quit_target(&home)?.as_ref(), Some(&target));
         assert!(!target.exited()?);

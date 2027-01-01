@@ -28,5 +28,6 @@ Rust 平台层需要一个针对 Windows Codex App 的普通退出原语，但�
 
 ## Verification
 
+- Windows CI 的合成进程刚被枚举到时，启动环境仍可能变化，曾在读取时返回错误 299。退出回执测试让内置 writer 先在隔离目录写入就绪标记，再核验父子进程和工作目录。夹具最多等 5 秒，提前退出或核验失败即报错。固定延时无法说明 writer 已经启动，重试核验又会掩盖真实的身份变化。Windows x64 连续 12 次通过单次提交、重复拒绝和退出后的回执检查，见 `.tmp/rust-368-quit-repeat.log`。
 - `cargo test -p bridge-platform --target x86_64-pc-windows-msvc`：26 项通过，其中包含该原语的跨平台纯判定单测；命令实际编译 Windows MSVC 目标。
 - [官方 App 隔离专项](../../proposed/architecture/2026-12-30-rust-codex-hosted-stdio.md)在 Windows x64 的独立签名副本上观察到合并标签 `Quit ChatGPT Ctrl+Q`，两次经同一正常退出原语关闭 App，逐一核实原进程代次退出、连接撤权和冷恢复。首次使用向导的处理只存在于测试夹具。
