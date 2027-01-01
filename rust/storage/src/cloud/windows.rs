@@ -59,11 +59,13 @@ impl Stored {
         if !bytes.contains(&0) {
             return Ok(Zeroizing::new(std::str::from_utf8(bytes)?.to_owned()));
         }
-        ensure!(size.is_multiple_of(2));
+        let (pairs, remainder) = bytes.as_chunks::<2>();
+        ensure!(remainder.is_empty());
         let text = Zeroizing::new(
-            bytes
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            pairs
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .collect::<Vec<_>>(),
         );
         Ok(Zeroizing::new(String::from_utf16(&text)?))
