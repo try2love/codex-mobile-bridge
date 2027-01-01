@@ -36,6 +36,10 @@
     const send=command=>selected?host('reading',{sessionId:selected,command}):Promise.reject(Error('No session'));
     window.BridgeOfflineReading={
       library:system=>send({op:'library',system}),
+      prime(voice,text){
+        if(!playback&&!document.hidden&&voice.startsWith('pack:user:')&&text)
+          void send({op:'prime',id:String(++serial),voice,text}).catch(()=>{});
+      },
       play(text,lang,rate,finish,clock,offset,voice,next,after){
         const id=String(++serial);
         playback={id,finish,clock};

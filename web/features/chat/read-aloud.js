@@ -146,9 +146,11 @@ const BridgeReadAloud = (() => {
     return grouped;
   }
 
+  const deviceReader = () => window.BridgeOfflineReading || window.BridgeDeviceReading;
+
   function speak(part, done, clock, offset, speed = rate, next = '', after = '') {
     const lang = part.lang || language(part.text);
-    const device = window.BridgeOfflineReading || window.BridgeDeviceReading;
+    const device = deviceReader();
     if (device) return device.play(part.text, lang, speed, done, clock, offset, part.voice || '', next, after);
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
@@ -633,7 +635,8 @@ const BridgeReadAloud = (() => {
   // Only the current, settled reply. Never fetch a body, scan history, start
   // playback or wake a reader for someone using the system voice.
   function prepareOpening(root, snapshot) {
-    if (!window.BridgeDeviceReading?.prime || active || !snapshot?.opening?.text) return;
+    const device = deviceReader();
+    if (!device?.prime || active || !snapshot?.opening?.text) return;
     const voice = window.BridgeReaderVoices?.resolve?.(root);
     if (!voice?.startsWith('pack:user:')) return;
     const opening = snapshot.opening;
@@ -645,7 +648,7 @@ const BridgeReadAloud = (() => {
       const box = message?.getBoundingClientRect();
       if (!box || box.bottom <= 0 || box.top >= innerHeight) return;
       const first = ReadAloudText.split(opening.text, true)[0];
-      if (first) window.BridgeDeviceReading.prime(voice, first.text);
+      if (first && device === deviceReader()) device.prime(voice, first.text);
     }, 450);
   }
 
@@ -659,8 +662,7 @@ const BridgeReadAloud = (() => {
     const root = container.closest?.('.timeline') || container;
     let prior = histories.get(root);
     if (prior && prior.scope !== scope) { reset(root); prior = null; }
-    if (!visible(root) || state?.loadingHistory || state?.preview ||
-        state?.requests?.length || window.OfflineChatReader?.enabled) return reset(root);
+    if (!visible(root) || state?.loadingHistory || state?.preview || state?.requests?.length) return reset(root);
     const latest = rows.findLast(item => item.role === 'user' || automaticReply(item));
     const user = key(rows.findLast(item => item.role === 'user'));
     const id = automaticReply(latest) && key(latest);
@@ -669,9 +671,9 @@ const BridgeReadAloud = (() => {
     // Backfills and first snapshots only establish a baseline. Never replay a saved answer.
     // Saved history is readable locally. It cannot establish an automatic
     // playback baseline or announce a new answer on the next connection.
-    const next = {scope, user, id, turn, running, observed:state?.connected !== false};
+    const next = {scope, user, id, turn, running, observed:!window.OfflineChatReader?.enabled && state?.connected !== false};
     histories.set(root, next);
-    if (id && !running && latest.text && window.BridgeDeviceReading?.prime &&
+    if (id && !running && latest.text && deviceReader()?.prime &&
         (!latest.turnStatus || ['completed','success'].includes(latest.turnStatus))) {
       const text = latest.text.slice(0,512);
       if (id === prior?.id && prior.opening?.text === text) next.opening = prior.opening;

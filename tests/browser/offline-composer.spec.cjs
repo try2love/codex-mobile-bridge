@@ -53,6 +53,36 @@ test('浏览器重开后同一 IndexedDB 草稿保留，两页同时恢复只投
   expect(after.draft.text).toBe('B'); expect(after.outbox).toHaveLength(0);
 });
 
+test('冷启动离线会话只在本机准备自选音色的首句，不播放历史',async({page,context})=>{
+  const commands=[],network=[],voice='pack:user:'+'a'.repeat(32);
+  await context.route('**/api/**',r=>{network.push(r.request().url());return r.abort();});
+  await context.route(url=>url.searchParams.has('offline-voice'),async route=>{
+    const response=await route.fetch();
+    await route.fulfill({response,body:(await response.text()).replace('<html ','<html data-bridge-offline ')});
+  });
+  await context.exposeFunction('readLocalHistory',event=>{
+    if(event.action==='list')return {lang:'zh',reading:{choices:{[archiveId]:voice}},
+      sessions:[{id:archiveId,title:'本机朗读',syncedAt:1795200000000}]};
+    if(event.action==='session')return {id:archiveId,before:null,turns:[{id:'turn',content:{messages:{
+      answer:{key:'answer',role:'assistant',order:1,text:'这是第一句。接下来还有第二句。',row:{turnStatus:'completed'}}
+    }}}]};
+    if(event.action==='reading')commands.push([event.sessionId,event.command]);
+    return {status:'queued'};
+  });
+  await page.addInitScript(()=>{
+    localStorage.setItem('bridge-reading:automatic','on');
+    window.OfflineChatHost={postMessage(raw){
+      const msg=JSON.parse(raw);
+      void window.readLocalHistory(msg).then(r=>OfflineChatReader.receive(msg.id,r));
+    }};
+  });
+  await page.goto('/?case=session-menu&offline-voice=1');
+  await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
+  await expect(page.locator('.message.assistant')).toContainText('接下来还有第二句');
+  await expect.poll(()=>commands).toEqual([[archiveId,{op:'prime',id:expect.any(String),voice,text:'这是第一句。'}]]);
+  expect(network).toEqual([]);
+});
+
 test('手机离线页面输入 A 并待发、B 留作草稿，冷重开与重连均保留 B',async ({page,context}) => {
   const table = new Map(), posted = await backend(context), closedWith = [];
   let resumeDraft, holdDraft = false;
