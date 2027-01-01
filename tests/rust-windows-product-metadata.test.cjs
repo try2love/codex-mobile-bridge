@@ -35,13 +35,14 @@ test('Windows Rust build scopes TAURI_CONFIG and restores the caller environment
   assert.match(buildScope[0], /finally\s*\{[\s\S]*if\s*\(\$hadTauriConfig\)[\s\S]*\$env:TAURI_CONFIG\s*=\s*\$previousTauriConfig[\s\S]*Remove-Item Env:TAURI_CONFIG/);
 });
 
-test('preview installer accepts v7 Hosted payloads and preserves v5/v6 recovery', () => {
+test('preview installer accepts v8 Hosted and VNT payloads and preserves v5/v6/v7 recovery', () => {
   const reader = installer.match(/function Read-PreviewManifest\([\s\S]*?\n\}\s*\n\nfunction Assert-NoRunningInstallProcesses/);
   assert.ok(reader, 'the preview manifest reader is available');
   assert.match(reader[0], /\$manifest\.formatVersion\s+-eq\s+5/);
   assert.match(reader[0], /\$helperVersion\s*=\s*\[string\]\$manifest\.version/);
-  assert.match(reader[0], /\$manifest\.formatVersion\s+-in\s+@\(6, 7\)/);
+  assert.match(reader[0], /\$manifest\.formatVersion\s+-in\s+@\(6, 7, 8\)/);
   assert.match(reader[0], /Assert-HostedComponentMetadata\s+\$Path\s+\$helperVersion/);
+  assert.match(reader[0], /Assert-VntComponent\s+\$Path/);
   assert.match(reader[0], /identifier',\s*'helperVersion'/);
   assert.match(reader[0], /\$helperVersion\s*=\s*\[string\]\$manifest\.helperVersion/);
   assert.match(reader[0], /Assert-RemoteHelperMetadata\s+\$Path\s+\$helperVersion/);
@@ -70,7 +71,7 @@ test('transaction recovery preserves v1 helper semantics and writes explicit v2 
   assert.doesNotMatch(writer[1], /previewVersion\s*=/);
 });
 
-test('isolated Windows tests cover v5/v6, legacy v1 transactions, and recovery crash points', () => {
+test('isolated Windows tests cover v5/v6/v7/v8, legacy v1 transactions, and recovery crash points', () => {
   const legacyManifest = transactionTests.match(/\$legacyManifest\s*=\s*\[ordered\]@\{([\s\S]*?)\n\}/);
   assert.ok(legacyManifest, 'a synthetic legacy v5 manifest is constructed');
   assert.match(legacyManifest[1], /formatVersion\s*=\s*5/);
@@ -82,7 +83,9 @@ test('isolated Windows tests cover v5/v6, legacy v1 transactions, and recovery c
   assert.match(v6Manifest[1], /version\s*=\s*\$syntheticProductVersion/);
   assert.match(v6Manifest[1], /identifier\s*=\s*\$syntheticIdentifier/);
   assert.match(v6Manifest[1], /helperVersion\s*=\s*\$helperVersion/);
-  assert.match(transactionTests, /synthetic v7 package must keep its product and helper versions distinct/);
+  assert.match(transactionTests, /synthetic current package must keep its product and helper versions distinct/);
+  assert.match(transactionTests, /\$v7Manifest\.formatVersion\s*=\s*7/);
+  assert.match(transactionTests, /\$currentManifest\.formatVersion\s*=\s*8/);
   assert.match(transactionTests, /\$legacyManifestRecordData\.formatVersion\s+-ne\s+2/);
   assert.match(transactionTests, /\$legacyManifestRecovery\s*=\s*Invoke-InstallRecovery/);
   assert.match(transactionTests, /\$legacyManifestRollback\s*=\s*Invoke-CapturedPowerShell/);

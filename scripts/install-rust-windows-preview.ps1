@@ -262,6 +262,29 @@ function Get-PayloadDirectories([object[]]$Files) {
     }) | Sort-Object -Unique -CaseSensitive
 }
 
+function Assert-VntComponent([string]$Path) {
+    $directory = Join-Path $Path 'resources\vnt'
+    $image = Join-Path $directory 'bridge-vnt.exe'
+    $digest = (Get-Content -LiteralPath (Join-Path $directory 'bridge-vnt.sha256') -Raw).Trim()
+    if ($digest -cnotmatch '^[0-9a-f]{64}$' -or $digest -cne (Get-Sha256Hex $image)) {
+        throw 'The VNT helper does not match its checksum sidecar.'
+    }
+    $bytes = [IO.File]::ReadAllBytes($image)
+    if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5A4D) {
+        throw 'The VNT helper is not a Windows executable.'
+    }
+    $header = [BitConverter]::ToUInt32($bytes, 0x3C)
+    if ($header -gt ($bytes.Length - 6) -or [BitConverter]::ToUInt32($bytes, $header) -ne 0x00004550 -or
+        [BitConverter]::ToUInt16($bytes, $header + 4) -ne 0x8664) {
+        throw 'The VNT helper is not a Windows x64 executable.'
+    }
+    foreach ($name in @('VNT-Apache-2.0.txt', 'Bridge-VNT-LICENSE.txt', 'bridge-vnt-source.tar.gz')) {
+        if ((Get-Item -LiteralPath (Join-Path $directory $name)).Length -eq 0) {
+            throw 'The VNT helper requires its licenses and source archive.'
+        }
+    }
+}
+
 function Read-PreviewManifest([string]$Path) {
     Assert-NoReparseTree $Path
     $manifestPath = Join-Path $Path 'preview-manifest.json'
@@ -272,7 +295,7 @@ function Read-PreviewManifest([string]$Path) {
         $helperVersion = [string]$manifest.version
         $productVersion = [string]$manifest.version
         $versionPattern = '^\d+\.\d+\.\d+$'
-    } elseif ($manifest.formatVersion -in @(6, 7)) {
+    } elseif ($manifest.formatVersion -in @(6, 7, 8)) {
         Assert-ExactProperties $manifest @('formatVersion', 'product', 'version', 'identifier', 'helperVersion', 'platform', 'architecture', 'executable', 'sha256', 'files') 'Windows preview manifest'
         $helperVersion = [string]$manifest.helperVersion
         $productVersion = [string]$manifest.version
@@ -289,7 +312,7 @@ function Read-PreviewManifest([string]$Path) {
         $manifest.platform -cne 'windows' -or $manifest.architecture -cne 'x64' -or
         $manifest.executable -cne 'Codex Mobile Bridge.exe' -or
         $productVersion -cnotmatch $versionPattern -or $helperVersion -cnotmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$' -or
-        $manifest.files.Count -ne $(if ($manifest.formatVersion -eq 7) { 8 } else { 6 }) -or
+        $manifest.files.Count -ne $(if ($manifest.formatVersion -eq 8) { 13 } elseif ($manifest.formatVersion -eq 7) { 8 } else { 6 }) -or
         [string]$manifest.sha256 -cnotmatch '^[0-9a-f]{64}$') {
         throw 'Unsupported Windows preview manifest.'
     }
@@ -301,10 +324,19 @@ function Read-PreviewManifest([string]$Path) {
         'resources/remote/bridge-remote-linux-x64/bridge-remote',
         'resources/remote/bridge-remote-linux-x64/bridge-remote.manifest.json'
     )
-    if ($manifest.formatVersion -eq 7) {
+    if ($manifest.formatVersion -in @(7, 8)) {
         $expectedNames += @(
             'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe',
             'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json'
+        )
+    }
+    if ($manifest.formatVersion -eq 8) {
+        $expectedNames += @(
+            'resources/vnt/bridge-vnt.exe',
+            'resources/vnt/bridge-vnt.sha256',
+            'resources/vnt/VNT-Apache-2.0.txt',
+            'resources/vnt/Bridge-VNT-LICENSE.txt',
+            'resources/vnt/bridge-vnt-source.tar.gz'
         )
     }
     $manifestNames = @($manifest.files | ForEach-Object { [string]$_.path } | Sort-Object)
@@ -316,7 +348,8 @@ function Read-PreviewManifest([string]$Path) {
     Assert-ExactDirectorySet $Path @(Get-PayloadDirectories @($manifest.files))
     Assert-FileManifest $Path @($manifest.files)
     Assert-RemoteHelperMetadata $Path $helperVersion
-    if ($manifest.formatVersion -eq 7) { Assert-HostedComponentMetadata $Path $helperVersion }
+    if ($manifest.formatVersion -in @(7, 8)) { Assert-HostedComponentMetadata $Path $helperVersion }
+    if ($manifest.formatVersion -eq 8) { Assert-VntComponent $Path }
     $executable = Join-Path $Path $manifest.executable
     $bytes = [IO.File]::ReadAllBytes($executable)
     if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5A4D) {
@@ -346,7 +379,7 @@ function Assert-NoRunningInstallProcesses([string]$Path) {
     )
     if ($matches.Count -gt 0) {
         $details = $matches | ForEach-Object { "$($_.Name) (PID $($_.ProcessId))" }
-        throw "Close the Bridge desktop window before replacement or rollback; the Rust/Tauri desktop has no background Gateway: $($details -join ', ')"
+        throw "Close the Bridge desktop window and wait for its Gateway to stop before replacement or rollback: $($details -join ', ')"
     }
 }
 
@@ -593,6 +626,9 @@ function Test-PreviewTree([string]$Path, [object]$Transaction) {
     }
     if (@($Transaction.previewFiles | Where-Object { $_.path -clike 'resources/codex/*' }).Count -gt 0) {
         try { Assert-HostedComponentMetadata $Path ([string]$Transaction.helperVersion) } catch { return $false }
+    }
+    if (@($Transaction.previewFiles | Where-Object { $_.path -clike 'resources/vnt/*' }).Count -gt 0) {
+        try { Assert-VntComponent $Path } catch { return $false }
     }
     return $true
 }

@@ -120,14 +120,17 @@ if (Test-Path -LiteralPath (Join-Path $package 'bridge-gatewayd.exe')) {
     throw 'The Windows desktop package must not include a separate Gateway worker.'
 }
 $previewManifest = Get-Content -LiteralPath (Join-Path $package 'preview-manifest.json') -Raw | ConvertFrom-Json
-if ($previewManifest.formatVersion -ne 7 -or $previewManifest.files.Count -ne 8) {
-    throw 'The Windows preview manifest does not describe the command host, Linux helper and Hosted component.'
+if ($previewManifest.formatVersion -ne 8 -or $previewManifest.files.Count -ne 13) {
+    throw 'The Windows preview manifest does not describe the command host, Linux helper, Hosted and VNT components.'
 }
 $expectedPackageFiles = @(
     'Codex Mobile Bridge.exe', 'LICENSE', 'NOTICE', 'README.md',
     $helperRelativePath.Replace('\', '/'), $helperManifestRelativePath.Replace('\', '/'),
     'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.exe',
     'resources/codex/bridge-codex-hosted-windows-x64/bridge-codex-hosted.manifest.json',
+    'resources/vnt/bridge-vnt.exe', 'resources/vnt/bridge-vnt.sha256',
+    'resources/vnt/VNT-Apache-2.0.txt', 'resources/vnt/Bridge-VNT-LICENSE.txt',
+    'resources/vnt/bridge-vnt-source.tar.gz',
     'preview-manifest.json'
 )
 $actualPackageFiles = @(
@@ -153,7 +156,7 @@ if ($packagedHelperManifest.version -cne $helperVersion -or
     $packagedHelperManifest.size -ne (Get-Item -LiteralPath $packagedHelperPath).Length) {
     throw 'The packaged Linux helper does not match its versioned manifest.'
 }
-if ($previewManifest.formatVersion -eq 7 -and
+if ($previewManifest.formatVersion -eq 8 -and
     ($previewManifest.version -cne $productMetadata.version -or
         $previewManifest.identifier -cne $productMetadata.build.appId -or
         $previewManifest.helperVersion -cne $packagedHelperManifest.version)) {
@@ -161,7 +164,9 @@ if ($previewManifest.formatVersion -eq 7 -and
 }
 
 $null = New-Item -ItemType Directory -Path $legacyPackage -Force
-$legacyFiles = @($previewManifest.files | Where-Object { $_.path -cnotlike 'resources/codex/*' })
+$legacyFiles = @($previewManifest.files | Where-Object {
+    $_.path -cnotlike 'resources/codex/*' -and $_.path -cnotlike 'resources/vnt/*'
+})
 foreach ($file in $legacyFiles) {
     $destination = Join-Path $legacyPackage $file.path
     $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
@@ -208,15 +213,31 @@ Copy-Item -Path (Join-Path $legacyPackage '*') -Destination $v6Package -Recurse 
 $v7Manifest = [ordered]@{}
 foreach ($property in $v6Manifest.GetEnumerator()) { $v7Manifest[$property.Key] = $property.Value }
 $v7Manifest.formatVersion = 7
-$v7Manifest.files = @($previewManifest.files)
+$v7Manifest.files = @($previewManifest.files | Where-Object { $_.path -cnotlike 'resources/vnt/*' })
+$v7Package = Join-Path $fixture 'legacy-v7-package'
+$null = [IO.Directory]::CreateDirectory($v7Package)
+foreach ($file in $v7Manifest.files) {
+    $destination = Join-Path $v7Package $file.path
+    $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+    Copy-Item -LiteralPath (Join-Path $package $file.path) -Destination $destination
+}
+[IO.File]::WriteAllText(
+    (Join-Path $v7Package 'preview-manifest.json'),
+    (($v7Manifest | ConvertTo-Json -Depth 8) + "`n"),
+    [Text.UTF8Encoding]::new($false)
+)
+$currentManifest = [ordered]@{}
+foreach ($property in $v6Manifest.GetEnumerator()) { $currentManifest[$property.Key] = $property.Value }
+$currentManifest.formatVersion = 8
+$currentManifest.files = @($previewManifest.files)
 [IO.File]::WriteAllText(
     (Join-Path $package 'preview-manifest.json'),
-    (($v7Manifest | ConvertTo-Json -Depth 8) + "`n"),
+    (($currentManifest | ConvertTo-Json -Depth 8) + "`n"),
     [Text.UTF8Encoding]::new($false)
 )
 $previewManifest = Get-Content -LiteralPath (Join-Path $package 'preview-manifest.json') -Raw | ConvertFrom-Json
 if ($previewManifest.version -ceq $previewManifest.helperVersion) {
-    throw 'The synthetic v7 package must keep its product and helper versions distinct.'
+    throw 'The synthetic current package must keep its product and helper versions distinct.'
 }
 
 $null = New-Item -ItemType Directory -Path $invalidTarget -Force
@@ -249,6 +270,30 @@ try {
     }
 } finally {
     [IO.File]::WriteAllBytes($packagedHelperPath, $originalHelperBytes)
+}
+
+$vntDigestPath = Join-Path $package 'resources\vnt\bridge-vnt.sha256'
+$originalVntDigest = [IO.File]::ReadAllBytes($vntDigestPath)
+$currentManifestPath = Join-Path $package 'preview-manifest.json'
+$originalCurrentManifest = [IO.File]::ReadAllBytes($currentManifestPath)
+try {
+    [IO.File]::WriteAllText($vntDigestPath, ('0' * 64) + "`n", [Text.UTF8Encoding]::new($false))
+    $badVntManifest = Get-Content -LiteralPath $currentManifestPath -Raw | ConvertFrom-Json
+    $sidecar = @($badVntManifest.files | Where-Object path -CEQ 'resources/vnt/bridge-vnt.sha256')[0]
+    $sidecar.sha256 = Get-Sha256Hex $vntDigestPath
+    $sidecar.size = (Get-Item -LiteralPath $vntDigestPath).Length
+    [IO.File]::WriteAllText($currentManifestPath, (($badVntManifest | ConvertTo-Json -Depth 8) + "`n"), [Text.UTF8Encoding]::new($false))
+    $vntTamperResult = Invoke-CapturedPowerShell (Join-Path $PSScriptRoot 'install-rust-windows-preview.ps1') @(
+        '-Action', 'Install', '-PackageDirectory', $package, '-InstallDirectory', $invalidTarget,
+        '-TransactionDirectory', $transactionRoot
+    )
+    if ($vntTamperResult.ExitCode -eq 0 -or [IO.File]::ReadAllText($invalidSentinel) -cne 'unmodified') {
+        $vntTamperResult.Output | Write-Output
+        throw 'The installer accepted a VNT checksum inconsistent with its executable.'
+    }
+} finally {
+    [IO.File]::WriteAllBytes($vntDigestPath, $originalVntDigest)
+    [IO.File]::WriteAllBytes($currentManifestPath, $originalCurrentManifest)
 }
 
 $null = New-Item -ItemType Directory -Path $invalidMetadataPackage -Force
@@ -339,6 +384,26 @@ $v6Rollback = Invoke-CapturedPowerShell $installer @(
 if ($v6Rollback.ExitCode -ne 0 -or (Test-Path -LiteralPath $v6Target)) {
     $v6Rollback.Output | Write-Output
     throw 'The earlier six-file v6 package did not roll back its first installation.'
+}
+
+$v7Target = Join-Path $fixture 'v7-installation\Codex Mobile Bridge'
+$v7Transactions = Join-Path $fixture 'v7-transactions'
+$v7Install = Invoke-CapturedPowerShell $installer @(
+    '-Action', 'Install', '-PackageDirectory', $v7Package, '-InstallDirectory', $v7Target,
+    '-TransactionDirectory', $v7Transactions
+)
+if ($v7Install.ExitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $v7Target 'Codex Mobile Bridge.exe'))) {
+    $v7Install.Output | Write-Output
+    throw 'The earlier eight-file v7 package was not accepted for installation.'
+}
+$v7Record = Get-OnlyTransactionRecord $v7Transactions
+$v7Rollback = Invoke-CapturedPowerShell $installer @(
+    '-Action', 'Rollback', '-Record', $v7Record, '-InstallDirectory', $v7Target,
+    '-TransactionDirectory', $v7Transactions
+)
+if ($v7Rollback.ExitCode -ne 0 -or (Test-Path -LiteralPath $v7Target)) {
+    $v7Rollback.Output | Write-Output
+    throw 'The earlier eight-file v7 package did not roll back its first installation.'
 }
 
 $null = New-Item -ItemType Directory -Path $target -Force

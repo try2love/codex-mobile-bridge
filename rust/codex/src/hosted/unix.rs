@@ -1,7 +1,7 @@
 //! Unix original-App provider. Only its existing stdio writer is shared.
 use super::{
     HostedIdentity, StdioHost,
-    arguments::{app_server_arguments, stdio_arguments},
+    arguments::{app_server_arguments, auxiliary_arguments, stdio_arguments},
     client::HostedClient,
     control::{PROTOCOL, serve_admitted},
 };
@@ -518,7 +518,7 @@ pub async fn run(home: &Path, arguments: Vec<OsString>) -> Result<i32> {
     let _adapter = files.verify_adapter(&settings.adapter.path)?;
     let adapter = UnixProcess::current()?;
     ensure!(settings.adapter.matches(&adapter), INVALID);
-    if app_server_arguments(&arguments).is_none() {
+    if app_server_arguments(&arguments).is_none() || auxiliary_arguments(&arguments) {
         let status = Command::new(&settings.native.path)
             .args(arguments)
             .env("CODEX_HOME", home)

@@ -171,7 +171,12 @@ async fn official_app_connects_to_its_bundled_writer() -> Result<()> {
         PathBuf::from(env::var_os("CMB_TEST_HOSTED_DESKTOP").context("package required")?);
     let component = HostedComponent::for_desktop(&desktop)?;
     let scratch = tempfile::tempdir()?;
-    let profile = scratch.path();
+    let profile_path = scratch.path().to_owned();
+    if env::var_os("CMB_TEST_KEEP_PROFILE").is_some() {
+        eprintln!("Isolated acceptance profile: {}", profile_path.display());
+        let _ = scratch.keep();
+    }
+    let profile = profile_path.as_path();
     let home = profile.join(".codex");
     let ui = profile.join("electron");
     let roaming = profile.join("roaming");
@@ -228,7 +233,9 @@ async fn official_app_connects_to_its_bundled_writer() -> Result<()> {
         .env("CODEX_ELECTRON_USER_DATA_PATH", &ui)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(fs::File::create(
+            profile.join("app-stderr.log"),
+        )?))
         .kill_on_drop(true);
     let mut prior = None;
     let mut thread_id = None;

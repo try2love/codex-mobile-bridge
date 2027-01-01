@@ -411,7 +411,14 @@ impl RunningGateway {
             .iter()
             .map(|entry| entry.origin.clone())
             .collect();
-        let mut entries = vec![entry(local_address, true)];
+        // Private worker operations must observe the exact controls admitted by
+        // the HTTP Continue action. A second loopback entry loses that binding.
+        let management = served_entries
+            .iter()
+            .find(|entry| entry.local_management)
+            .cloned()
+            .unwrap_or_else(|| entry(local_address, true));
+        let mut entries = vec![management];
         entries.extend(
             served_entries
                 .iter()

@@ -107,7 +107,7 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-rust-windows-preview-install.ps1
           if ($LASTEXITCODE -ne 0) { throw "Windows preview install test failed with exit code $LASTEXITCODE." }
       - if: runner.os == 'Linux'
-        name: Smoke desktop without Gateway listener
+        name: Smoke same-process Gateway lifecycle
         run: |
           bash scripts/package-rust-linux.sh desktop
           cd dist/rust-linux

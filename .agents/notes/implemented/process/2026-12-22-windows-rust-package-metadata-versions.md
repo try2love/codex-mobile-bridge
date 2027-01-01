@@ -14,7 +14,9 @@ Windows 候选打包从根 `package.json` 读取产品 `version` 与 `build.appI
 
 `rust/desktop/build.rs` 同样从根 `package.json` 读取产品版本并导出编译期 `BRIDGE_PRODUCT_VERSION`；桌面 `update.current` 快照使用该产品版本，而不把 `CARGO_PKG_VERSION` 当作桌面发行版版本。Cargo crate 与远端 helper 版本仍保持独立。该产品版本快照在所有桌面构建中使用统一 package metadata 来源，不意味着正式应用内更新已实现。
 
-新 Windows 预览包清单使用 format v6，字段 `version` 表示产品版本、`identifier` 表示 Tauri 产品身份、`helperVersion` 表示 helper/Cargo 版本。安装器按 format 解析：v5 保留原精确字段集，并把其 `version` 视作 helper 版本；v6 必须提供独立的 `helperVersion`，并以其校验 helper sidecar。
+Windows 预览包清单使用 format v8，字段 `version` 表示产品版本、`identifier` 表示 Tauri 产品身份、`helperVersion` 表示 helper/Cargo 版本。安装器按 format 解析：v5 保留原精确字段集，并把其 `version` 视作 helper 版本；v6 至 v8 提供独立的 `helperVersion`，并以其校验 helper sidecar。v5/v6 固定六项载荷，v7 增加 Hosted 的两项组件，v8 再增加 VNT 可执行文件、摘要、两份许可和源码归档，共十三项。每种格式各自核对精确文件与目录集合，不能通过增加可选文件模糊旧格式。
+
+v8 的 VNT 文件同时接受逐文件摘要、独立 checksum sidecar、PE x64 与非空许可源码核验；恢复和回滚重验同一组件。安装包与预览替换共用当前载荷边界，具体桌面生命周期见[桌面网关与原生会话](../../proposed/architecture/2027-01-01-rust-desktop-gateway.md)。
 
 新安装事务使用 format v2，分别保存 `productVersion` 和 `helperVersion`。v5 manifest 没有独立产品版本，因此从 v5 安装时 v2 的 `productVersion` 与 `helperVersion` 都记录唯一的旧 `version` 值；它不证明旧 EXE 的产品版本。format v1 历史记录继续保留原字段 `previewVersion`，读取时只把它用于旧 helper 版本校验，不改写成新 schema。恢复、回滚和崩溃恢复均使用事务格式对应的 helper 版本；包 manifest 不复制进安装目录。该候选格式不替代正式签名安装器、更新清单或旧 release workflow。
 
@@ -35,11 +37,13 @@ Windows 候选打包从根 `package.json` 读取产品 `version` 与 `build.appI
 ## Consequences
 
 - **收益**：候选 Tauri 产品身份、桌面产品版本快照与 helper 版本分别有明确来源；历史 v5/v1 记录仍可按旧语义核验和回滚。
-- **代价与已知上限**：安装器维护两代 package manifest 和 transaction schema；历史 v5 不包含独立产品身份/版本，无法从旧格式还原这类元数据。候选 ZIP 没有签名，不能接入正式更新器或正式发布。
+- **代价与已知上限**：安装器维护 v5 至 v8 的精确 package manifest 和两代 transaction schema；历史 v5 不包含独立产品身份/版本，无法从旧格式还原这类元数据。候选 ZIP 没有签名，不能接入正式更新器或正式发布。
 
 Windows 上 Tauri 优先尝试把 frontendDist 解析成 URL，普通盘符也能被当作协议名。生成目录使用 canonicalize 返回的扩展长度绝对路径，避免编译成功后启动时找不到内嵌页面。桌面测试从实际资源表核对原版页面和适配器，打包测试再通过 WebView2 控件核对窗口。
 
 ## Verification
+
+当前 v8 十三项载荷通过隔离预览安装、崩溃恢复、重复拒绝和回滚；v5/v6/v7 的合成历史包分别通过旧格式安装与回滚。VNT checksum sidecar 与主清单一致但与映像不一致时，目标哨兵文件保持原样，安装拒绝。产品元数据与 Hosted 打包合同共 7 项通过。此项不等于正式 NSIS 安装或已安装应用更新。
 
 脚本合同 `node --test tests/rust-windows-product-metadata.test.cjs` 为 5/5 通过；和 Windows 默认入口测试联合运行时为 7/7。PowerShell AST 解析通过；`powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-rust-windows-preview-install.ps1` 通过合成 v5/v6 包、v1/v2 事务、恢复、回滚与崩溃点测试。
 

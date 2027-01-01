@@ -10,7 +10,7 @@ if [[ ${CMB_TEST_DISPLAY:-} != "${DISPLAY:-}" || ! ${DISPLAY:-} =~ ^(:[1-9][0-9]
   exit 1
 fi
 if ! command -v ss >/dev/null 2>&1; then
-  echo 'The ss command from iproute2 is required to verify Gateway listener absence.' >&2
+  echo 'The ss command from iproute2 is required to verify Gateway listener ownership and release.' >&2
   exit 1
 fi
 desktop=$(realpath "$1")
@@ -51,10 +51,6 @@ assert_gateway_absent() {
     echo "The desktop started an unexpected HTTP listener on port $gateway_port" >&2
     return 1
   fi
-  if [[ -e $gateway_log ]]; then
-    echo "The desktop created an unexpected Gateway log: $gateway_log" >&2
-    return 1
-  fi
   if [[ -n ${desktop_pid:-} ]]; then
     listeners=$(ss -H -ltnp)
     if [[ $listeners == *"pid=$desktop_pid,"* ]]; then
@@ -63,21 +59,27 @@ assert_gateway_absent() {
     fi
   fi
 }
+assert_gateway_running() {
+  local listeners health
+  listeners=$(ss -H -ltnp "sport = :$gateway_port")
+  [[ $listeners == *"pid=$desktop_pid,"* ]] || return 1
+  health=$(curl --noproxy '*' --fail --silent --show-error --max-time 2 "http://127.0.0.1:$gateway_port/api/health") || return 1
+  [[ $health == *'"service":"codex-mobile-bridge"'* ]]
+}
 start_desktop() {
   "$desktop" &
   desktop_pid=$!
   window=''
   for attempt in {1..150}; do
     kill -0 "$desktop_pid"
-    assert_gateway_absent
     window=$(wmctrl -lp 2>/dev/null | awk -v pid="$desktop_pid" '$3 == pid {print $1; exit}' || true)
-    if [[ -n $window ]]; then
+    if [[ -n $window ]] && assert_gateway_running; then
       break
     fi
     sleep 0.2
   done
   [[ -n $window ]]
-  assert_gateway_absent
+  assert_gateway_running
 }
 close_desktop() {
   wmctrl -ic "$window"
@@ -101,7 +103,7 @@ done
 wmctrl -m
 start_desktop
 close_desktop
-echo 'Closing the desktop window exited the process without starting a Gateway'
+echo 'Saved auto-start opened the same-process Gateway; closing the desktop released its listener'
 start_desktop
 close_desktop
-echo 'Restarted desktop also exited cleanly without a Gateway listener or log'
+echo 'Restarted desktop restored its Gateway and exited cleanly with no remaining listener'

@@ -1,6 +1,6 @@
 //! App-owned Windows provider host. No Gateway or general management commands
 //! are exposed here; all control uses the original App's one native stdio child.
-use super::arguments::{app_server_arguments, stdio_arguments};
+use super::arguments::{app_server_arguments, auxiliary_arguments, stdio_arguments};
 use super::{
     HostedIdentity, StdioHost,
     client::HostedClient,
@@ -330,7 +330,7 @@ pub async fn run(home: &Path, arguments: Vec<OsString>) -> Result<i32> {
     .into_iter()
     .map(|path| pin_hosted_image(path))
     .collect::<Result<_>>()?;
-    if app_server_arguments(&arguments).is_none() {
+    if app_server_arguments(&arguments).is_none() || auxiliary_arguments(&arguments) {
         let status = Command::new(&settings.native)
             .args(arguments)
             .env("CODEX_HOME", home)
