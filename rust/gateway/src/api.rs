@@ -947,24 +947,27 @@ async fn terminal_read(
     if query.mode.as_deref() == Some("pty") {
         return terminal::read(service, id, query, request).await;
     }
-    let project_root =
-        match local_workspace_root(&service, id, query.host.as_deref(), query.scope.as_deref())
-            .await
-        {
-            Ok(root) => root,
-            Err(response) => return response,
-        };
+    if !crate::workspace::local_access(&service) {
+        return error(StatusCode::FORBIDDEN, "本机工作区仅可通过本机入口读取");
+    }
     if crate::updates::wants_websocket(request.headers()) {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let root = match terminal_directory(&project_root, directory) {
-        Ok(root) => root,
-        Err((status, message)) => return error(status, message),
-    };
     let Some(owner) = service.auth.session_owner(request.headers()) else {
         return error(StatusCode::UNAUTHORIZED, "请登录");
     };
     let Some(terminal_id) = query.id else {
+        let project_root =
+            match local_workspace_root(&service, id, query.host.as_deref(), query.scope.as_deref())
+                .await
+            {
+                Ok(root) => root,
+                Err(response) => return response,
+            };
+        let root = match terminal_directory(&project_root, directory) {
+            Ok(root) => root,
+            Err((status, message)) => return error(status, message),
+        };
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
         return Json(
             json!({"cwd":root,"host":"local","mode":"command","directory":directory,"shell":shell}),
@@ -1039,13 +1042,9 @@ async fn terminal_write(
         }
         _ => return error(StatusCode::BAD_REQUEST, "终端模式无效"),
     };
-    let project_root =
-        match local_workspace_root(&service, id, query.host.as_deref(), query.scope.as_deref())
-            .await
-        {
-            Ok(root) => root,
-            Err(response) => return response,
-        };
+    if !crate::workspace::local_access(&service) {
+        return error(StatusCode::FORBIDDEN, "本机工作区仅可通过本机入口读取");
+    }
     if !matches!(input.action.as_str(), "start" | "read" | "stop") {
         return error(StatusCode::BAD_REQUEST, "命令终端操作无效");
     }
@@ -1054,12 +1053,26 @@ async fn terminal_write(
         .as_deref()
         .or(query.directory.as_deref())
         .unwrap_or("project");
-    let root = match terminal_directory(&project_root, directory) {
-        Ok(root) => root,
-        Err((status, message)) => return error(status, message),
-    };
+    if !matches!(directory, "project" | "home") {
+        return error(StatusCode::BAD_REQUEST, "无效终端目录范围");
+    }
     let result = match input.action.as_str() {
         "start" => {
+            let project_root = match local_workspace_root(
+                &service,
+                id,
+                query.host.as_deref(),
+                query.scope.as_deref(),
+            )
+            .await
+            {
+                Ok(root) => root,
+                Err(response) => return response,
+            };
+            let root = match terminal_directory(&project_root, directory) {
+                Ok(root) => root,
+                Err((status, message)) => return error(status, message),
+            };
             let Some(command) = input.command.as_deref() else {
                 return error(StatusCode::BAD_REQUEST, "请输入有效命令");
             };
@@ -1085,7 +1098,12 @@ async fn terminal_write(
                 )
                 .await
         }
-        "stop" => service.terminals.stop(&owner, id, input.id).await,
+        "stop" => {
+            service
+                .terminals
+                .stop(&owner, id, input.id, input.after.unwrap_or(0))
+                .await
+        }
         _ => unreachable!(),
     };
     if !crate::terminals::permitted(&service, client, &owner) {
@@ -9831,6 +9849,187 @@ mod tests {
         )
         .await;
         assert_eq!(lan_status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn command_terminal_manages_existing_jobs_after_project_moves() {
+        let mut fixture = api_fixture(None);
+        let thread = Uuid::new_v4();
+        seed_codex_history(&fixture, thread);
+        let project = fixture._temp.path().join("command-project");
+        std::fs::create_dir(&project).unwrap();
+        rusqlite::Connection::open(
+            fixture
+                .service
+                .profile
+                .codex_home
+                .join("state_fixture.sqlite"),
+        )
+        .unwrap()
+        .execute(
+            "UPDATE threads SET cwd=?1 WHERE id=?2",
+            rusqlite::params![project.to_string_lossy(), thread.to_string()],
+        )
+        .unwrap();
+        let route = format!("/api/sessions/{thread}/terminal?mode=command");
+        let command = if cfg!(windows) {
+            "echo ready"
+        } else {
+            "printf ready; exec sleep 30"
+        };
+        let id = Uuid::new_v4();
+        let (status, value) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"start","id":id,"command":command}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (status, value) = api_request(
+                    &fixture,
+                    Method::GET,
+                    &format!("{route}&id={id}&after=0&waitMs=1000"),
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{value}");
+                // Windows keeps the process cwd open; Unix also covers a live job.
+                if value["output"].as_str().unwrap().contains("ready")
+                    && (!cfg!(windows) || value["running"] == false)
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::rename(&project, fixture._temp.path().join("moved-project")).unwrap();
+        let (status, _) = api_request(&fixture, Method::GET, &route, Value::Null).await;
+        assert!(matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+        ));
+        let (status, _) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"start","id":Uuid::new_v4(),"command":command}),
+        )
+        .await;
+        assert!(matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND
+        ));
+        let (status, value) = api_request(
+            &fixture,
+            Method::GET,
+            &format!("{route}&id={id}&after=0"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert!(value["output"].as_str().unwrap().contains("ready"));
+        let (status, value) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"read","id":id}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let (status, _) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"read","id":id,"directory":"outside"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, value) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"stop","id":id}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["running"], false);
+        let (status, _) = api_request(
+            &fixture,
+            Method::GET,
+            &format!("{route}&id={}", Uuid::new_v4()),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        Arc::get_mut(&mut fixture.service).unwrap().local_management = false;
+        for action in ["read", "stop"] {
+            let (status, _) = api_request(
+                &fixture,
+                Method::POST,
+                &route,
+                json!({"action":action,"id":id}),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn command_terminal_stop_returns_only_output_after_the_requested_cursor() {
+        let fixture = api_fixture(None);
+        let thread = Uuid::new_v4();
+        seed_codex_history(&fixture, thread);
+        let route = format!("/api/sessions/{thread}/terminal?mode=command");
+        let id = Uuid::new_v4();
+        let command = if cfg!(windows) {
+            "echo already-read"
+        } else {
+            "printf already-read"
+        };
+        let (status, value) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"start","id":id,"command":command}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let value = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (status, value) = api_request(
+                    &fixture,
+                    Method::GET,
+                    &format!("{route}&id={id}&after=0&waitMs=1000"),
+                    Value::Null,
+                )
+                .await;
+                assert_eq!(status, StatusCode::OK, "{value}");
+                if value["running"] == false {
+                    break value;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(value["output"].as_str().unwrap().contains("already-read"));
+        let cursor = value["cursor"].as_u64().unwrap();
+        assert!(cursor > 0);
+        let (status, value) = api_request(
+            &fixture,
+            Method::POST,
+            &route,
+            json!({"action":"stop","id":id,"after":cursor}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["running"], false);
+        assert_eq!(value["output"], "");
+        assert_eq!(value["cursor"], cursor);
+        assert_eq!(value["reset"], false);
     }
 
     #[tokio::test]

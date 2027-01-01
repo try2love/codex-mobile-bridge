@@ -90,8 +90,15 @@ impl TerminalManager {
         self.commands.read(owner, thread, id, after, wait_ms).await
     }
 
-    pub(crate) async fn stop(&self, owner: &str, thread: Uuid, id: Uuid) -> Result<Value> {
-        self.commands.stop(owner, thread, id).await
+    pub(crate) async fn stop(
+        &self,
+        owner: &str,
+        thread: Uuid,
+        id: Uuid,
+        after: u64,
+    ) -> Result<Value> {
+        self.commands.stop(owner, thread, id).await?;
+        self.commands.read(owner, thread, id, after, 0).await
     }
 
     pub(crate) async fn stop_all(&self, shutdown: bool) {
