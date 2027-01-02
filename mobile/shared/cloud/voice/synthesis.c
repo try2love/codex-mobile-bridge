@@ -74,7 +74,7 @@ static int reference_pcm(const float *audio, int n, int16_t *samples) {
 
 int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
         int speaker, const float *reference, int length, int rate,
-        const char *const *phones, const int32_t *counts,
+        const char *const *phones, const int32_t *counts, int steps,
         int16_t *samples, int capacity, int *sample_rate) {
     if (!reader || speaker < 0 || (speaker && speaker >= SherpaOnnxOfflineTtsNumSpeakers(reader)))
         return 0;
@@ -92,9 +92,8 @@ int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
         config.tokens = phones;
         config.tokens_lens = counts;
         config.tokens_num_sentences = 2;
+        config.num_steps = steps;
         // In token mode this threshold counts phones, not Chinese characters.
-        // Match the previous 15-character minimum without halving the steps.
-        config.num_steps = 2;
         config.extra = "{\"min_words_in_sentence\":30,\"guidance_scale\":2.0}";
     }
     const SherpaOnnxGeneratedAudio *audio =

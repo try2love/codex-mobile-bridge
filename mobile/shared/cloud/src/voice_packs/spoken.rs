@@ -3,6 +3,10 @@
 //! the original text and other engines keep their own normalization rules.
 use std::{collections::HashMap, ffi::CString, fs, io, path::Path};
 
+pub(super) fn is_han(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{9fff}')
+}
+
 // ZipVoice accepts phonemes directly. Index the verified text once instead
 // of building a second dictionary with one allocation per phoneme at startup.
 #[derive(Default)]
@@ -109,7 +113,7 @@ impl Lexicon {
                 // A change of language is a word boundary, not punctuation.
                 // Remember where a run of Latin words began in case it doesn't fit.
                 let left = &input[..input.len()-rest.len()];
-                if left.ends_with(|c: char| matches!(c, '㐀'..='鿿')) && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                if left.ends_with(is_han) && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
                     word_group = part.len();
                 }
                 part.push(CString::new(" ")?);
@@ -156,7 +160,7 @@ impl Lexicon {
     }
 
     pub(super) fn expand(&self, input: &str) -> String {
-        let zh = input.chars().any(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+        let zh = input.chars().any(is_han)
             || !input.bytes().any(|c| c.is_ascii_alphabetic());
         let mut text = String::new();
         let input = input.chars().map(|c| match c {

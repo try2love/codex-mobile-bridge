@@ -1,5 +1,6 @@
 //! ZipVoice processes the reference at every step. A pause can end a
 //! shorter prompt only if both the transcript and speaking rate agree.
+use super::spoken::is_han;
 use std::ffi::CString;
 
 pub(super) struct Prefix {
@@ -9,8 +10,12 @@ pub(super) struct Prefix {
 
 // English articulation suffers with shorter references, even in mixed text.
 pub(super) fn can_shorten(text: &str) -> bool {
-    let chinese = |c| matches!(c, '\u{3400}'..='\u{9fff}');
-    text.chars().any(chinese) && !text.chars().any(|c| c.is_alphabetic() && !chinese(c))
+    text.chars().any(is_han) && !text.chars().any(|c| c.is_alphabetic() && !is_han(c))
+}
+
+// Spend an extra decoder step only where the two dictionaries meet.
+pub(super) fn steps(text: &str) -> i32 {
+    if text.bytes().any(|b| b.is_ascii_alphabetic()) && text.chars().any(is_han) { 3 } else { 2 }
 }
 
 pub(super) fn aligned(audio: &[f32], rate: usize, phones: &[CString]) -> Option<Prefix> {
@@ -56,6 +61,14 @@ pub(super) fn aligned(audio: &[f32], rate: usize, phones: &[CString]) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_mixed_speech_uses_the_extra_step() {
+        assert_eq!(steps("检查 18.5% 的进度。"), 2);
+        assert_eq!(steps("Hello World 2027"), 2);
+        assert_eq!(steps("先打开Settings然后返回。"), 3);
+        assert_eq!(steps("Hello World 后继续。"), 3);
+    }
+
     #[test]
     fn keep_full_reference_for_foreign_and_mixed_speech() {
         assert!(can_shorten("请检查进度，已经完成 80%。"));

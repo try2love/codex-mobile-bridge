@@ -17,7 +17,7 @@ unsafe extern "C" {
     fn cmb_reader_create(kind: i32, model: *const c_char, tokens: *const c_char, lexicon: *const c_char,
         voices: *const c_char, rules: *const c_char, decoder: *const c_char, vocoder: *const c_char) -> *mut c_void;
     fn cmb_reader_phrase(reader: *mut c_void, text: *const c_char, speaker: i32, reference: *const f32,
-        length: i32, rate: i32, phones: *const *const c_char, counts: *const i32,
+        length: i32, rate: i32, phones: *const *const c_char, counts: *const i32, steps: i32,
         samples: *mut i16, capacity: i32, sample_rate: *mut i32) -> i32;
     fn cmb_reader_destroy(reader: *mut c_void);
 }
@@ -47,6 +47,7 @@ impl Voice {
         let mut phrase = text.to_owned();
         if phrase.ends_with(char::is_alphanumeric) { phrase.push('。'); }
         let short = self.prefix.as_ref().filter(|_| prompt::can_shorten(text));
+        let steps = prompt::steps(text);
         let count = short.map_or(self.clip.samples.len(), |p| p.samples);
         let prompt = short.map_or(&self.phones, |p| &p.phones);
         // The decoder estimates output frames from the reference cadence.
@@ -60,7 +61,7 @@ impl Voice {
             let out = &mut samples[len..];
             let n = unsafe {
                 cmb_reader_phrase(handle, c"tokens".as_ptr(), 0, self.clip.samples.as_ptr(),
-                    count as i32, self.clip.rate, phones.as_ptr(), counts.as_ptr(),
+                    count as i32, self.clip.rate, phones.as_ptr(), counts.as_ptr(), steps,
                     out.as_mut_ptr(), out.len() as i32, rate)
             };
             ensure!(n > 0);
@@ -210,7 +211,7 @@ impl Reader {
         } else {
             unsafe {
                 cmb_reader_phrase(self.handle, CString::new(text)?.as_ptr(), speaker, std::ptr::null(), 0, 0,
-                    std::ptr::null(), std::ptr::null(), samples.as_mut_ptr(), samples.len() as i32, &mut rate) as usize
+                    std::ptr::null(), std::ptr::null(), 0, samples.as_mut_ptr(), samples.len() as i32, &mut rate) as usize
             }
         };
         self.last_use = Instant::now();
