@@ -36,10 +36,13 @@ const ReadAloudText = (() => {
 
   // Prefer a nearby pause. Otherwise start a long opening at a word boundary,
   // keeping numbers, units and English identifiers in one piece.
-  function opening(chars, chinese, end) {
-    const goal = chinese ? 12 : 32;
+  function opening(chars, chinese, end, speed) {
+    const goal = (chinese ? 12 : 32) * speed;
     if (end <= goal * 1.5) return end;
     const head = chars.slice(0, end).join('');
+    // A separate model call after a foreign word restarts the intonation.
+    // Keep a mixed opening up to the first real pause or the phrase limit.
+    if (chinese && /[a-z]/i.test(head)) return end;
     const segments = globalThis.Intl?.Segmenter ?
       new Intl.Segmenter(chinese ? 'zh' : 'en', {granularity:'word'}).segment(head) : [];
     for (const {index} of segments) {
@@ -51,7 +54,7 @@ const ReadAloudText = (() => {
     return end;
   }
 
-  function split(text, pack = false) {
+  function split(text, pack = false, speed = 1) {
     const parts = [];
     for (const line of paragraphs(text)) {
       const sentences = line.replace(/\.(?=\s|$)/g, '.\n').match(/[^。！？!?\n]+(?:[。！？!?]+[”’"'」』）)】\]…]*)?/gu) || [];
@@ -62,17 +65,29 @@ const ReadAloudText = (() => {
         for (let start = 0; start < chars.length;) {
           let end = Math.min(start + limit, chars.length);
           // A natural first breath keeps latency down on long, comma-heavy answers.
-          const min = pack && !parts.length ? (chinese ? 6 : 26) : (chinese ? 12 : 48);
+          const first = pack && !parts.length;
+          const min = first ? Math.ceil((chinese ? 6 : 26) * Math.max(1, speed)) : (chinese ? 12 : 48);
           let pause = start + min - 1;
           while (pause < end && !/^(?:[，；]|[,;](?=\s))/.test(chars[pause] + (chars[pause + 1] || ''))) pause++;
           if (pause < end) end = pause + 1;
           else if (chars.length > end) {
             let pos = end - 1;
-            while (pos >= start && (!/[\s.,，;；:：、]/.test(chars[pos]) ||
-              /[\d０-９]/.test(chars[pos-1]) && /[\d０-９]/.test(chars[pos+1]))) pos--;
+            while (pos >= start) {
+              if (pack && chinese && /[\u3400-\u9fff]/.test(chars[pos]) && /[a-z]/i.test(chars[pos+1])) break;
+              const betweenDigits = /[\d０-９]/.test(chars[pos-1]) && /[\d０-９]/.test(chars[pos+1]);
+              if (/[\s.,，;；:：、]/.test(chars[pos]) && !betweenDigits &&
+                  !(pack && chinese && chars[pos] === ' ' && /[a-z]/i.test(chars[pos-1]))) break;
+              pos--;
+            }
             if (pos > start + limit / 3) end = pos + 1;
+            // A long English run may itself exceed the remaining budget.
+            else if (pack && chinese && /[a-z]/i.test(chars[end])) {
+              pos = end;
+              while (pos > start && /[a-z]/i.test(chars[pos-1])) pos--;
+              if (pos > start) end = pos;
+            }
           }
-          if (pack && !parts.length && !start) end = opening(chars, chinese, end);
+          if (first) end = opening(chars, chinese, end, Math.max(1, speed));
           // Prefer the whole number to a hard cut in its decimal part.
           if (pack && end < chars.length && /\d/.test(chars[end]) && /[\d.]/.test(chars[end-1])) {
             let pos = end;
@@ -111,8 +126,8 @@ const ReadAloudText = (() => {
     return result;
   }
 
-  function forVoice(text, voice, english) {
-    const parts = split(text, voice?.startsWith('pack:user:'));
+  function forVoice(text, voice, english, speed = 1) {
+    const parts = split(text, voice?.startsWith('pack:user:'), speed);
     if (voice?.startsWith('system:')) return parts.flatMap(byLanguage).map(part=>({...part,voice}));
     if (voice !== 'pack:chaowen') return parts.map(part => ({...part,voice}));
     return parts.flatMap(byLanguage).map(part => ({...part,voice:part.lang === 'en-US' ? english : voice}));
@@ -171,10 +186,10 @@ const BridgeReadAloud = (() => {
 
   const deviceReader = () => window.BridgeOfflineReading || window.BridgeDeviceReading;
 
-  function speak(part, done, clock, offset, speed = rate, next = '', after = '') {
+  function speak(part, done, clock, offset, speed = rate, next = '', after = '', upcoming = []) {
     const lang = part.lang || language(part.text);
     const device = deviceReader();
-    if (device) return device.play(part.text, lang, speed, done, clock, offset, part.voice || '', next, after);
+    if (device) return device.play(part.text, lang, speed, done, clock, offset, part.voice || '', next, after, upcoming);
     const synth = window.speechSynthesis;
     if (!synth || !window.SpeechSynthesisUtterance) { done('noVoice'); return; }
     let utterance, timer, stopped = false;
@@ -214,23 +229,24 @@ const BridgeReadAloud = (() => {
     };
   }
 
-  // Only queue contiguous phrases for this speaker. Work ahead by one
-  // player and one PCM phrase at most, regardless of the length of the reply.
-  function ahead(parts, start, part) {
-    if (!part.voice?.startsWith('pack:') || parts[start]?.voice !== part.voice) return ['', ''];
-    const second = parts[start+1];
-    return [parts[start].text, part.voice.startsWith('pack:user:') && second?.voice === part.voice ?
-      second.text : ''];
+  // Keep next/after for older bridges. Each faster quarter step gets one
+  // extra phrase, only while the same local voice continues.
+  function ahead(parts, start, part, speed) {
+    if (!part.voice?.startsWith('pack:')) return [];
+    const count = part.voice.startsWith('pack:user:') ? 2 + Math.max(0, Math.round((speed - 1) * 4)) : 1;
+    const queue = [];
+    for (let i = start; i < start + count && parts[i]?.voice === part.voice; i++) queue.push(parts[i].text);
+    return [queue[0], queue[1], queue.slice(2)];
   }
 
   function preview(voice, english, speed, finish, text) {
-    const parts = ReadAloudText.forVoice(text || '你好，现在是早上 8 点。 Hello, what would you like to talk about today?', voice, english);
+    const parts = ReadAloudText.forVoice(text || '你好，现在是早上 8 点。 Hello, what would you like to talk about today?', voice, english, speed);
     let cancel, stopped = false;
     function advance(status) {
       if (stopped) return;
       if (status !== 'end' || !parts.length) return finish(status);
       const part = parts.shift();
-      try { cancel = speak(part, value => queueMicrotask(() => advance(value)), null, 0, speed, ...ahead(parts,0,part)); }
+      try { cancel = speak(part, value => queueMicrotask(() => advance(value)), null, 0, speed, ...ahead(parts,0,part,speed)); }
       catch { finish('error'); }
     }
     advance('end');
@@ -447,7 +463,7 @@ const BridgeReadAloud = (() => {
       this.toggle.replaceChildren(window.BridgeUIIcons.create(this.paused ? 'readPlay' : 'readPause'));
     }
     setParts(selection = {}) {
-      this.parts = ReadAloudText.forVoice(this.text,selection.voice,selection.english);
+      this.parts = ReadAloudText.forVoice(this.text,selection.voice,selection.english,rate);
       this.total = this.parts.reduce((sum, part) => sum + part.seconds, 0);
       this.batched = !!selection.voice;
       this.measured = 0;
@@ -642,7 +658,7 @@ const BridgeReadAloud = (() => {
       try {
         const spoken = localFallback ? {...part,voice:''} : part;
         this.cancelSpeech = speak(spoken, result => queueMicrotask(() => finish(result)), clock, this.offset,
-          rate, ...ahead(this.parts, this.index+1, spoken));
+          rate, ...ahead(this.parts, this.index+1, spoken, rate));
         this.waiting = this.cancelSpeech?.waiting;
         if (this.waiting) this.progress();
         if (this.cancelSpeech?.control) {

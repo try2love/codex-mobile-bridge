@@ -105,7 +105,8 @@ final class SystemReader: NSObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDe
             timed = args["clock"] as? Bool == true
             speed = rate
             paused = false
-            let ahead = ["next", "after"].compactMap { args[$0] as? String }
+            let more = (args["upcoming"] as? [String] ?? []).prefix(4)
+            let ahead = (["next", "after"].map { args[$0] as? String ?? "" } + more)
                 .prefix { !$0.isEmpty && $0.utf16.count <= 280 }
             usedPack = true
             pack = (id, finish)

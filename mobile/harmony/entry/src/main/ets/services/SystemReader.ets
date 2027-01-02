@@ -11,6 +11,7 @@ interface ReadRequest {
   voice?: string;
   next?: string;
   after?: string;
+  upcoming?: string[];
   clock?: boolean;
   offset?: number;
 }
@@ -71,8 +72,10 @@ export class SystemReader {
       const report = (position: number, duration: number): void => {
         if (current()) { emit(request.id, 'time', position, duration); }
       };
+      const ahead: string[] = [request.next ?? '', request.after ?? ''];
+      if (Array.isArray(request.upcoming)) { ahead.push(...request.upcoming.slice(0, 4)); }
       this.pack.speak(context, request.voice, request.text, request.rate, current, finish,
-        [request.next ?? '', request.after ?? ''], offset, request.clock ? report : undefined)
+        ahead, offset, request.clock ? report : undefined)
         .catch(() => finish('error'));
     } else {
       this.play(request, current, finish).catch(() => finish('error'));

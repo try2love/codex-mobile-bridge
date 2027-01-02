@@ -35,8 +35,10 @@ final class SystemReader {
     private boolean queuedReady;
     private FileInputStream sample;
     private float rate;
-    private String pack, following, after;
+    private String pack, following;
+    private JSONArray upcoming;
     private static final java.util.concurrent.Executor RENDER = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.Executor PREFETCH = java.util.concurrent.Executors.newSingleThreadExecutor();
     private static volatile boolean usedPack;
 
     static void trim(Context owner) {
@@ -120,7 +122,10 @@ final class SystemReader {
             rate = (float)speed;
             pack = voice;
             following = args.optString("next");
-            after = args.optString("after");
+            upcoming = new JSONArray().put(args.optString("after"));
+            JSONArray more = args.optJSONArray("upcoming");
+            if (more != null) for (int i = 0; i < Math.min(4, more.length()); i++)
+                upcoming.put(more.opt(i));
             if (resume) {
                 player = queued;
                 queued = null;
@@ -281,7 +286,7 @@ final class SystemReader {
         usedPack = true;
         long ticket = ++sequence;
         String id = current;
-        String extra = ahead && voice.startsWith("pack:user:") ? after : "";
+        JSONArray extra = ahead && voice.startsWith("pack:user:") ? upcoming : null;
         RENDER.execute(() -> {
             if (ticket != sequence) return;
             try {
@@ -291,18 +296,25 @@ final class SystemReader {
                 main.post(() -> {
                     if (ticket == sequence && id.equals(current)) preparePlayer(null, audio, ahead);
                 });
-                // The next player can start on the main thread while the worker fills one more phrase.
-                if (ticket == sequence && !extra.isEmpty() && extra.length() <= 280) prepare("prepare", voice, extra);
+                // Never put a ready player behind a later inference.
+                if (extra != null) PREFETCH.execute(() -> {
+                    for (int i = 0; ticket == sequence && i < extra.length(); i++) {
+                        Object next = extra.opt(i);
+                        if (!(next instanceof String)) break;
+                        String value = (String) next;
+                        if (value.isEmpty() || value.length() > 280 || !prepare("prepare", voice, value)) break;
+                    }
+                });
             } catch (Exception | LinkageError failure) {
                 if (!ahead) main.post(() -> { if (ticket == sequence) complete(id,"noVoice"); });
             }
         });
     }
 
-    private void prepare(String op, String voice, String phrase) {
-        try { VoiceModel.call(context, new JSONObject().put("op",op)
-                .put("voice",voice).put("text",phrase)); }
-        catch (Exception | LinkageError ignored) {}
+    private boolean prepare(String op, String voice, String phrase) {
+        try { return "prepared".equals(VoiceModel.call(context, new JSONObject().put("op",op)
+                .put("voice",voice).put("text",phrase)).optString("state")); }
+        catch (Exception | LinkageError ignored) { return false; }
     }
 
     private static final class AudioSource extends MediaDataSource {
@@ -435,7 +447,8 @@ final class SystemReader {
         sequence++;
         cancel();
         dropQueued();
-        pack = following = after = null;
+        pack = following = null;
+        upcoming = null;
         main.removeCallbacks(idle);
         ready = false;
         selectedLanguage = null;

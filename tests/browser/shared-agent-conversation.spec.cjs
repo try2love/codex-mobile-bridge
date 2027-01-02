@@ -1633,6 +1633,44 @@ test('short openings keep new words and mixed numbers intact for a local reader'
   expect(groups.map(group=>group.join('').replace(/\s/g,''))).toEqual(original.map(s=>s.replace(/\s/g,'')));
 });
 
+test('mixed reading keeps the return to Chinese in the same breath',async({page})=>{
+  await openAgent(page,'codex',{completed:true});
+  const lines=['如果用户下载了 Hello World 然后继续阅读这行内容，会感觉如何？',
+    '如果你使用的是 GitHub 这个网站就可以直接下载。','你可以先阅读 README 然后打开这个项目。',
+    '把这个文件复制到 Desktop 目录里。','这次先检查本地的文件夹再从这里运行 Hello World 然后继续阅读这段很长的正文并确认内容。',
+    ...[25,26,31,32,38,43].map(n=>'读'.repeat(n)+'Hello World 然后继续阅读之前的内容。')];
+  const parts=await page.evaluate(input=>input.map(line=>ReadAloudText.forVoice(line,'pack:user:'+'5'.repeat(32)).map(p=>p.text)),lines);
+  expect(parts[0]).toEqual(['如果用户下载了 Hello World 然后继续阅读这行内容，','会感觉如何？']);
+  for (let i=1;i<=3;i++) expect(parts[i]).toEqual([lines[i]]);
+  for (const group of parts.slice(4)) {
+    expect(group.some(p=>p.includes('Hello World 然后'))).toBeTruthy();
+    expect(group.every(p=>Array.from(p).length<=38)).toBeTruthy();
+  }
+  expect(parts.map(p=>p.join('').replace(/\s/g,''))).toEqual(lines.map(s=>s.replace(/\s/g,'')));
+});
+
+test('fast local reading keeps the first breath and bounds work to the same speaker',async({page})=>{
+  await openAgent(page,'codex',{completed:true});
+  const calls=await page.evaluate(()=>{
+    const calls=[];
+    window.BridgeDeviceReading={play(text,lang,speed,finish,clock,offset,voice,next,after,upcoming){
+      calls.push({text,next,after,upcoming});
+      return ()=>{};
+    }};
+    const article='从这里出发，大家开始讨论下一站的安排。第二句。第三句。第四句。第五句。第六句。第七句。第八句。';
+    const custom='pack:user:'+'5'.repeat(32);
+    for (const speed of [1,1.5,2]) BridgeReadAloud.preview(custom,'',speed,()=>{},article)();
+    BridgeReadAloud.preview('pack:chaowen','pack:kokoro:1',2,()=>{},'先读中文。Hello. 继续中文。')();
+    return calls;
+  });
+  expect(calls[0].text).toBe('从这里出发，');
+  expect(calls[0].upcoming).toEqual([]);
+  expect(calls[1].upcoming).toEqual(['第四句。','第五句。']);
+  expect(calls[2]).toEqual({text:'从这里出发，大家开始讨论下一站的安排。',next:'第二句。',after:'第三句。',
+    upcoming:['第四句。','第五句。','第六句。','第七句。']});
+  expect(calls[3]).toEqual({text:'先读中文。',next:'',after:'',upcoming:[]});
+});
+
 test('reading keeps a rejected phrase until explicit local fallback and then returns to the selected voice',async({page})=>{
   await openAgent(page,'deepseek',{completed:true});
   const voice='pack:user:'+'a'.repeat(32);

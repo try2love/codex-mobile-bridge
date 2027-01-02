@@ -40,7 +40,7 @@
         if(!playback&&!document.hidden&&voice.startsWith('pack:user:'))
           void send({op:'prime',id:String(++serial),voice,text:''}).catch(()=>{});
       },
-      play(text,lang,rate,finish,clock,offset,voice,next,after){
+      play(text,lang,rate,finish,clock,offset,voice,next,after,upcoming){
         const id=String(++serial);
         playback={id,finish,clock};
         const cancel=()=>{
@@ -49,7 +49,7 @@
           void send({op:'cancel',id}).catch(()=>{});
         };
         cancel.waiting=!!clock;
-        send({op:'play',id,text,lang,rate,voice,next,after,clock:!!clock,offset}).then(result=>{
+        send({op:'play',id,text,lang,rate,voice,next,after,upcoming,clock:!!clock,offset}).then(result=>{
           if(playback?.id!==id)return;
           if(result.status==='timed'){
             cancel.control=(op,value)=>{
