@@ -90,6 +90,7 @@ impl Lexicon {
         let mut parts = Vec::new();
         let mut part = Vec::new();
         let mut pause = 0;
+        let mut word_group = 0;
         while let Some(c) = rest.chars().next() {
             let mut consumed = c.len_utf8();
             let punct = match c {
@@ -105,30 +106,29 @@ impl Lexicon {
                 part.push(CString::new(punct)?);
                 pause = part.len();
             } else if word_spaces && c == ' ' && pause != part.len() {
-                // Keep one utterance, with a short pause at a language change.
-                // Never change the timing of the reference or split acronyms.
+                // A change of language is a word boundary, not punctuation.
+                // Remember where a run of Latin words began in case it doesn't fit.
                 let left = &input[..input.len()-rest.len()];
-                let right = &rest[1..];
-                let han = |c: char| matches!(c, '㐀'..='鿿');
-                let latin = |c: char| c.is_ascii_alphabetic();
-                if limit != usize::MAX && (left.ends_with(han) && right.starts_with(latin)
-                    || left.ends_with(latin) && right.starts_with(han)) {
-                    part.push(CString::new(",")?);
-                    pause = part.len();
-                } else {
-                    part.push(CString::new(" ")?);
+                if left.ends_with(|c: char| matches!(c, '㐀'..='鿿')) && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                    word_group = part.len();
                 }
+                part.push(CString::new(" ")?);
             } else if c.is_alphanumeric() && let Some((bytes, phones)) = self.lookup(rest) {
                 consumed = bytes;
                 let before = part.len();
                 Self::append(&mut part, phones)?;
                 // The native token API has no word cap, including for expanded numbers.
                 if part.len() > limit && before != 0 {
-                    let cut = if pause >= limit.div_ceil(2) { pause } else { before };
-                    let tail = part.split_off(cut);
+                    // Prefer a real pause. Otherwise leave the foreign phrase
+                    // with the words that follow it, within the same phone budget.
+                    let cut = [pause, word_group].into_iter()
+                        .find(|&at| at >= limit.div_ceil(2) && part.len()-at <= limit).unwrap_or(before);
+                    let mut tail = part.split_off(cut);
+                    if tail.first().is_some_and(|p| p.as_bytes() == b" ") { tail.remove(0); }
                     if part.last().is_some_and(|p| p.as_bytes() == b" ") { part.pop(); }
                     parts.push(std::mem::replace(&mut part, tail));
                     pause = 0;
+                    word_group = 0;
                 }
             }
             rest = &rest[consumed..];
@@ -286,14 +286,19 @@ mod tests {
         assert_eq!(tokens, [vec!["h0","ang2","zh0","ang3",","], vec!["a","ɪ","æ","m"," ","æ","n"], vec!["æ","t","ə","m","."]]);
     }
     #[test]
-    fn separate_languages_without_changing_a_recording_or_splitting_an_acronym() {
+    fn mixed_words_do_not_add_pauses_or_split_an_acronym() {
         let mut words = Lexicon::default();
         words.add("读 d0 u2\n完 w0 an2", " ");
         words.add("a || a\nb || b", " || ");
         let tokens = |limit| words.phones("读 AB 完", limit).unwrap().into_iter().flatten()
             .map(|s|s.into_string().unwrap()).collect::<Vec<_>>();
-        assert_eq!(tokens(72), ["d0","u2",",","a"," ","b",",","w0","an2"]);
+        assert_eq!(tokens(72), tokens(usize::MAX));
         assert_eq!(tokens(usize::MAX), ["d0","u2"," ","a"," ","b"," ","w0","an2"]);
+        let pieces = |text, limit| words.phones(text, limit).unwrap().into_iter().map(|part|
+            part.into_iter().map(|p|p.into_string().unwrap()).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(pieces("读AB完", 72), ["d0u2 a b w0an2"]);
+        assert_eq!(pieces("读 AB，完", 72), ["d0u2 a b,w0an2"]);
+        assert_eq!(pieces("读读读读AB完", 10), ["d0u2d0u2d0u2d0u2", "a b w0an2"]);
     }
 
     #[test]
