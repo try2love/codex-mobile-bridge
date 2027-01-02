@@ -8,9 +8,12 @@ pub(super) struct Prefix {
     pub phones: Vec<CString>,
 }
 
-// English articulation suffers with shorter references, even in mixed text.
-pub(super) fn can_shorten(text: &str) -> bool {
-    text.chars().any(is_han) && !text.chars().any(|c| c.is_alphabetic() && !is_han(c))
+// A long reference can cost more than the new phrase itself. In mixed
+// speech only take a substantial saving. Keep full context for English.
+pub(super) fn can_shorten(text: &str, samples: usize, full: usize) -> bool {
+    if !text.chars().any(is_han) { return false; }
+    let allow_latin = samples * 5 <= full * 3;
+    text.chars().all(|c| !c.is_alphabetic() || is_han(c) || (allow_latin && c.is_ascii_alphabetic()))
 }
 
 // Spend an extra decoder step only where the two dictionaries meet.
@@ -54,11 +57,12 @@ pub(super) fn prepare(audio: &mut Vec<f32>, rate: usize, phones: &[CString]) -> 
     }
     if stops.len() != pauses.len() { return None; }
     for (count, (start, end)) in stops.into_iter().zip(pauses) {
-        // Preserve samples per phone. Leave a margin on both sides of
-        // the cut, and keep at least two seconds of the original speaker.
-        let samples = audio.len() * count / phones.len();
+        // Allow up to 5% cadence variation, but never cut outside a real
+        // pause or within 50 ms of a word. Keep two seconds of the voice.
+        let predicted = audio.len() * count / phones.len();
+        let samples = predicted.clamp((start + 5) * frame, (end - 5) * frame);
         if (2*rate..=7*rate/2).contains(&samples)
-            && samples <= audio.len()*3/4 && ((start+5)*frame..=(end-5)*frame).contains(&samples) {
+            && samples <= audio.len()*3/4 && samples.abs_diff(predicted) <= predicted / 20 {
             phones.truncate(count);
             return Some(Prefix { samples, phones });
         }
@@ -78,10 +82,12 @@ mod tests {
     }
 
     #[test]
-    fn keep_full_reference_for_foreign_and_mixed_speech() {
-        assert!(can_shorten("请检查进度，已经完成 80%。"));
-        for text in ["hello", "请打开 App。", "点击 α 进入", "2027"] {
-            assert!(!can_shorten(text));
+    fn mixed_speech_requires_a_substantial_aligned_cut() {
+        assert!(can_shorten("请检查进度，已经完成 80%。", 7, 10));
+        assert!(can_shorten("请打开 App。", 6, 10));
+        assert!(!can_shorten("请打开 App。", 7, 10));
+        for text in ["hello", "点击 α 进入", "点击 α App 进入", "2027"] {
+            assert!(!can_shorten(text, 4, 10));
         }
     }
 
@@ -96,6 +102,17 @@ mod tests {
         let mut short = original[..32000].to_vec();
         assert!(prepare(&mut short, 16000, &[]).is_none());
         assert_eq!(short, original[..32000]);
+    }
+
+    #[test]
+    fn a_nearby_pause_can_absorb_small_timing_errors_without_cutting_speech() {
+        let phones = ["a", ",", "b", "."].map(|s| CString::new(s).unwrap());
+        let mut audio = vec![0.2; 80_000];
+        audio[40_800..45_600].fill(0.0);
+        let prefix = prepare(&mut audio, 16000, &phones).unwrap();
+        assert_eq!((prefix.samples, prefix.phones.len()), (41_600, 2));
+        audio[40_800..41_600].fill(0.2);
+        assert!(prepare(&mut audio, 16000, &phones).is_none());
     }
 
     #[test]

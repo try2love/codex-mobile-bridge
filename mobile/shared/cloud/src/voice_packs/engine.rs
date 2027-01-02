@@ -46,7 +46,7 @@ impl Voice {
     fn render(&self, handle: *mut c_void, words: &Lexicon, text: &str, samples: &mut [i16], rate: &mut i32) -> Result<usize> {
         let mut phrase = text.to_owned();
         if phrase.ends_with(char::is_alphanumeric) { phrase.push('。'); }
-        let short = self.prefix.as_ref().filter(|_| prompt::can_shorten(text));
+        let short = self.prefix.as_ref().filter(|p| prompt::can_shorten(text, p.samples, self.clip.samples.len()));
         let steps = prompt::steps(text);
         let count = short.map_or(self.clip.samples.len(), |p| p.samples);
         let prompt = short.map_or(&self.phones, |p| &p.phones);
@@ -76,6 +76,7 @@ struct Reader {
     key: PathBuf,
     reference: Option<(Lexicon, Voice)>,
     last_use: Instant,
+    last_playback: Option<Instant>,
 }
 
 // All use and destruction are serialized by CACHE. No pointers escape a call.
@@ -93,6 +94,9 @@ static CACHE: Mutex<Option<Reader>> = Mutex::new(None);
 static READY: Mutex<VecDeque<Arc<Prepared>>> = Mutex::new(VecDeque::new());
 static EPOCH: AtomicUsize = AtomicUsize::new(0);
 const TTL: Duration = Duration::from_secs(40);
+// Only an actual reference-voice playback earns extra time for the graph.
+// Discard phrase audio at its original deadline, even between articles.
+const MODEL_TTL: Duration = Duration::from_secs(90);
 // At most 4 MiB of PCM per warm reader. Retain neither text nor audio on disk.
 const SAMPLE_BUDGET: usize = 4 * 1024 * 1024 / size_of::<i16>();
 
@@ -115,16 +119,24 @@ pub(super) fn standby() {
     if let Ok(mut slot) = CACHE.lock() { *slot = None; }
 }
 
+fn next_expiry(idle: Duration, since_playback: Option<Duration>) -> Duration {
+    if idle < TTL { return TTL - idle; }
+    // New audio may arrive during this wait. Do not sleep past its deadline.
+    since_playback.map_or(Duration::ZERO, |age| MODEL_TTL.saturating_sub(age).min(TTL))
+}
+
 fn expire() {
     loop {
         let wait = {
             let Ok(mut slot) = CACHE.lock() else { return };
             let Some(reader) = slot.as_ref() else { return };
-            let left = TTL.saturating_sub(reader.last_use.elapsed());
+            let idle = reader.last_use.elapsed();
+            let left = next_expiry(idle, reader.last_playback.map(|at| at.elapsed()));
             if left.is_zero() {
                 *slot = None;
                 return;
             }
+            if idle >= TTL && let Ok(mut ready) = READY.lock() { ready.clear(); }
             left
         };
         std::thread::sleep(wait);
@@ -137,6 +149,11 @@ impl Drop for TemporaryFile {
 }
 
 impl Reader {
+    fn played(&mut self) {
+        self.last_use = Instant::now();
+        self.last_playback = self.reference.is_some().then_some(self.last_use);
+    }
+
     fn open(root: &Path, key: PathBuf, base: &str, profile: Option<Profile>) -> Result<Self> {
         let dir = root.join(base);
         BASES[base].verify(&dir)?;
@@ -191,7 +208,7 @@ impl Reader {
             };
             drop(temporary);
             ensure!(!handle.is_null());
-            let mut reader = Self { handle, key, reference: None, last_use: Instant::now() };
+            let mut reader = Self { handle, key, reference: None, last_use: Instant::now(), last_playback: None };
             if let Some(task) = dictionary {
                 reader.reference = Some(task.join().map_err(|_| anyhow::anyhow!("dictionary"))??);
             }
@@ -284,6 +301,7 @@ fn load(cache: &mut Option<Reader>, root: &Path, id: &str) -> Result<i32> {
     {
         *voice = Voice::open(words, &p.verify(&key)?, &p.words)?;
         reader.key = key;
+        reader.last_playback = None;
         READY.lock().map_err(|_| anyhow::anyhow!("engine"))?.clear();
         reader.last_use = Instant::now();
         return Ok(sid);
@@ -319,14 +337,17 @@ pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) 
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
     let phrase = if let Some(hit) = prepared(&digest) {
         if let Ok(mut cache) = CACHE.try_lock() && let Some(reader) = cache.as_mut() {
-            reader.last_use = Instant::now();
+            reader.played();
         }
         hit
     } else {
         let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
         ensure!(epoch == EPOCH.load(Ordering::SeqCst));
         let sid = load(&mut cache, root, id)?;
-        cache.as_mut().unwrap().phrase(digest, sid, text)?
+        let reader = cache.as_mut().unwrap();
+        let phrase = reader.phrase(digest, sid, text)?;
+        reader.played();
+        phrase
     };
     ensure!(epoch == EPOCH.load(Ordering::SeqCst));
     super::tempo::wave(&phrase.samples, phrase.rate, speed, pitch)
@@ -335,6 +356,16 @@ pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_played_reference_models_outlast_the_audio_cache() {
+        assert_eq!(next_expiry(TTL, None), Duration::ZERO);
+        assert_eq!(next_expiry(TTL, Some(TTL)), TTL.min(MODEL_TTL - TTL));
+        let minute = Duration::from_secs(60);
+        assert_eq!(next_expiry(minute, Some(minute)), MODEL_TTL - minute);
+        assert_eq!(next_expiry(MODEL_TTL, Some(MODEL_TTL)), Duration::ZERO);
+        assert_eq!(next_expiry(Duration::ZERO, Some(minute)), TTL);
+    }
 
     #[test]
     fn playback_can_read_its_own_pcm_while_the_model_is_busy() -> Result<()> {
