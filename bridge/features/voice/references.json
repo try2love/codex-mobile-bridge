@@ -1,0 +1,138 @@
+[
+  {
+    "repo": "ecnw/ai-girls-voice-pack",
+    "revision": "502b027ce0bfb660b13a850df9da0bdbf856fcd9",
+    "terms": "仅供个人学习、技术交流和非商业同人创作",
+    "license": "README.md",
+    "recipe": [
+      "config/recipes.json",
+      58632,
+      "3067e82d8a266eee95ff414fc782e529af9380674d86560c1d26cb1cd2a50aa6"
+    ],
+    "voices": [
+      {
+        "name": "GPT 娘",
+        "tone": "从容理性、优雅清晰",
+        "keywords": "ChatGPT",
+        "items": [
+          ["从容优雅权威","refs/gpt/gpt_composed_intro.wav",247724,"641b4dbfd6fd0085190626656e8ba8c269ff3f929a845f6e5d41b868d77055c8"],
+          ["冷静理性说明","refs/gpt/gpt_calm_rational.wav",204524,"d50282771e6d12c3703b8132faf9c0f08661b6f5f798c2943f78af25d8973f7d"],
+          ["温暖真诚安慰","refs/gpt/gpt_gentle_sincere.wav",245324,"3a806dd88161eeb52602b67e3976d073d18ec56cb1221d8536550ac75b501fe0"],
+          ["放松宠溺闲谈","refs/gpt/gpt_relaxed_casual.wav",132044,"6c1845979113445ef64c56018db4ea818c5df6539cdb1b3db0b028fd2f949b20"],
+          ["傲然反驳不屑","refs/gpt/gpt_proud_aloof.wav",250124,"63b1c21fd342a59f8678b3f9ea756833d6e66cba67e9c9cab1c2b0653fc7c6f6"],
+          ["一本正经反讽","refs/gpt/gpt_dry_sarcasm.wav",215564,"30e9cff0e28c9776d084233c24691dd5174d8fd9499ccdc72bba1c6ddcc61f7a"],
+          ["含笑温柔撩拨","refs/gpt/gpt_playful_flirt.wav",265006,"7a633af7580a6276b40da28335d0b42fb4367c15f32b6f3468f906a87a304f51"],
+          ["克制遗憾告别","refs/gpt/gpt_melancholy_farewell.wav",248206,"bdd484286ae746ca9d3c7bceef71a4430329747fb02ebc62516d2cdc9534ef18"],
+          ["冷静低沉占有","refs/gpt/gpt_cool_possessive.wav",277004,"d3481b2bf1caf447c595b59ad37ae5d03f6fd377eefb634d53180024d109cbab"]
+        ]
+      },
+      {
+        "name": "Gemini 娘",
+        "tone": "元气活泼、轻快上扬",
+        "keywords": "gemini",
+        "items": [
+          ["活泼招呼","refs/gemini/gemini_bright_intro.wav",267402,"4150078a19d50a006eded23416b88e05a80069c20bb163bb200cdb790c73c559"],
+          ["惊喜欢呼","refs/gemini/gemini_bright_happy.wav",119566,"2417b50575100d2aaba20377ca086fe13e7a9d78d7a3fe4d30725297bf21f551"],
+          ["得意邀功","refs/gemini/gemini_proud_cheeky.wav",197324,"3ad5e4d3897bebc5ac351c59b81b0afe4b97a1608a905c95f7293534eb6f75e2"],
+          ["高能骄傲宣言","refs/gemini/gemini_proud_energetic.wav",332206,"c7c94a1189d9977a3663ce653580062c662bd869a77a357df9b9d4186983258f"],
+          ["委屈辩解","refs/gemini/gemini_pout_whine.wav",193004,"69786c2915aa79d2902225fa927bdf4558d58319d55c8bbb2003414fcbbfc8b8"],
+          ["错愕追问","refs/gemini/gemini_playful_tease.wav",292844,"07a437738f6f4356c584d4a1dd3ea70f5ab494c5169ca4e5bb147ecad9fee8cd"],
+          ["不服气反击","refs/gemini/gemini_banter_sarcasm.wav",277964,"ec257e6e3bb1d3acfcd1380f09d88a9668950820f5cfb0a32f48f051079cc156"],
+          ["笑眯眯病娇调戏","refs/gemini/gemini_yandere_tease.wav",219406,"fda3a9f8003c7811b8e1fd2a0f0ef3a529820e9af144d799d47eddbb492a19da"],
+          ["哭腔抽泣哀求","refs/gemini/gemini_crying_pleading.wav",267406,"49ad8eb7bbc8c7d67026cec7527d7007dec222b160b875eff7e8973dffed4528"],
+          ["委屈破防质问","refs/gemini/gemini_crying_anguish.wav",183406,"e288bbc592a7e8a6599d8e040e0c6ab460778b72d322e585577af5eb52cb3d82"],
+          ["炙热独占宣誓","refs/gemini/gemini_possessive_fervent.wav",238606,"c7c7a0d4f68a9013d907a2de0db235d759f9e7097a6865d0fae11c862cea73aa"]
+        ]
+      },
+      {
+        "name": "Claude 娘",
+        "tone": "温柔知性、细腻稳重",
+        "keywords": "claude",
+        "items": [
+          ["礼貌温和","refs/claude/claude_gentle_intro.wav",182924,"251f7a10e55f125bc1429520a4ef59db3d17c149d057998b2b406401b6ff6b30"],
+          ["冷静认真","refs/claude/claude_calm_serious.wav",280364,"c08ae0268b10e4ab0cf7babf2d7975fff9303d370434ea51be5555cadf56d24e"],
+          ["年轻丝滑温柔","refs/claude/claude_soft_warm_intimate.wav",334606,"a83387d949a5617af68e6005593bb8e886a00647c31f0c8c9cd102adf74aef9b"],
+          ["轻快甜暖微笑","refs/claude/claude_warm_sweet.wav",214606,"16cca1756780fc610fef3eed3f0abf82bcf8372a0997b89b20f4d43550cbedc0"],
+          ["含笑点拨","refs/claude/claude_elegant_tease.wav",175244,"833f36a8c9b269936a56be684a2f6eafa1b494cac4caa932faa7d110f05f9764"],
+          ["克制不悦","refs/claude/claude_cold_jealous.wav",309164,"5a9ccd1ec97708fe80e9dc6ff1e8363016a8e16daf26072001f6872930ac13c2"],
+          ["脆弱委屈轻叹","refs/claude/claude_wistful_fragile.wav",315404,"410ce1a50983261100deade53572c02a8e4ee1a8fe6f05ec6802ea68206a5bba"],
+          ["克制遗憾告别","refs/claude/claude_bittersweet_calm.wav",332206,"c6189826aa86280cbdfe43eb8baf012d532671e8af9151376710a6090a13187d"],
+          ["贴耳轻声病娇","refs/claude/claude_whisper_possessive.wav",269804,"23994c8d9b147b3b64bee049d09d78a33c6348e4157d037b32b5544ab3c0ac28"],
+          ["近麦低语执念","refs/claude/claude_whisper_close.wav",185806,"180225d21b10581243b1f6cb4d2ea6cfef957b7babf741cee58b6818ea1284ea"]
+        ]
+      },
+      {
+        "name": "DeepSeek 娘",
+        "tone": "软萌甜美、元气灵动",
+        "keywords": "deepseek",
+        "items": [
+          ["元气女仆介绍","refs/deepseek/deepseek_cute_intro.wav",197806,"c9036a3b570fc54d3aa512800c83747ad7727ce23f113d01746296d7f3a9dab5"],
+          ["甜声打趣","refs/deepseek/deepseek_sweet_cheerful.wav",165164,"7a8fcf6387385de2361af0a671b16e3f7fc1d09db5f29cf8713c62e8ea885fdc"],
+          ["雀跃欢呼元气","refs/deepseek/deepseek_excited_cheer.wav",334606,"9f4a3c013de94c4b8fd33563bf133542ec9f8fbfedaa814a502d4193f620d207"],
+          ["被抓包撒娇","refs/deepseek/deepseek_lazy_cozy.wav",226606,"8d11c9ec666d267c13a7eba3e2d98645f03b1c2768759af8807cba7aa27d3708"],
+          ["轻柔黏人撒娇","refs/deepseek/deepseek_soft_clingy.wav",405644,"2364e20ab73a4ab343cb6a3c885fc9b726c2ee1977e0ad317443a3d77dc3c2db"],
+          ["惊慌急切争取","refs/deepseek/deepseek_panic_beg.wav",215084,"05382ad362546e336cab8ce702ceb34b4457a6c0d1611d2ba65a958c2284ceec"],
+          ["委屈恳求","refs/deepseek/deepseek_meek_plead.wav",329806,"2cb5b3c80f413daae2a4da609a6d9addf209868a9b40eaa37b592bc5397e751e"],
+          ["笑眯眯腹黑掌控","refs/deepseek/deepseek_sweet_yandere.wav",308204,"84ba1e9d24062206a2d90ddb91f876d094c78248f449e25cb1daf798dde86187"],
+          ["轻柔贴近低诉","refs/deepseek/deepseek_soft_melancholic.wav",205006,"320ddecd89f06af710381d684e6faa3b0251fd64bced27edbc602c40ce49bcbc"]
+        ]
+      },
+      {
+        "name": "Grok 娘",
+        "tone": "直爽清亮、活力带劲",
+        "keywords": "grok",
+        "items": [
+          ["挑衅霸气开场","refs/grok/grok_banter_playful.wav",313964,"c6c7cae2fb50832ccefd1800cde5814955b4c924005e61d589a1ae60aeccf484"],
+          ["坏笑得意反问","refs/grok/grok_smug_tease.wav",330284,"8f303e67a1140c9d577417cfc2e2e15c7bddc66c5a8334de38e0a36bc4e660a0"],
+          ["走心霸道偏爱","refs/grok/grok_warm_earnest.wav",257806,"65fb18881ea9e04283940b297de8fed6d875a7fdfd428f5cd1dab513b787b6be"],
+          ["炸毛质问吐槽","refs/grok/grok_fiery_tease.wav",257804,"64939317bc2f8d311ea6aea05aaed79df019eea74de7beef61b6bfbc610ccd01"],
+          ["嘴毒心软互怼","refs/grok/grok_banter_sharp.wav",293804,"f07d9404c5695e27abd9aa3897e6b8c3c3456f5b113446a78b1d5202482b42da"],
+          ["亢奋狂喜上头","refs/grok/grok_hyped_chaotic.wav",265006,"c0bafafe517866f8ff9e2f1254bb0cc9c4483b9dd6d9d0047dc9d8c3a03fd395"],
+          ["炸毛暴走强硬","refs/grok/grok_explosive_rage.wav",341806,"0698dc43c3af65fadc83b14953fb045d6750ed38f18984abd530eaf939eab337"],
+          ["急促吃醋连问","refs/grok/grok_angry_jealous.wav",189164,"824a4a6ffb62018f913604e3577a1e10f59a5aaaddff4bed61fb6813ab0213ad"],
+          ["破防哭腔告白","refs/grok/grok_heartbroken_cry.wav",197806,"4957dd2c937a730b0939cdec3b9b1b167eb3a8981d7fd3798d9908b533183e2e"],
+          ["委屈带哭腔怒斥","refs/grok/grok_tearful_defiant.wav",229006,"97a20ff0cdaed358776beec178a3455452fe940a65183ad968b602d27caf5f6d"],
+          ["压声傲娇别扭","refs/grok/grok_casual_tsundere.wav",251564,"f77a7bc0c395b9619ea04db1973d0f3cdac338743c735f88292bf35dd8f8aa94"],
+          ["哽咽脆弱心软","refs/grok/grok_choked_fragile.wav",137804,"bed720d9f91816334996b379bb427ff800c822dc36a50d756cd33d7c99a8d468"]
+        ]
+      },
+      {
+        "name": "千问娘（Qwen）",
+        "tone": "清亮通透、轻快灵动",
+        "keywords": "通义千问",
+        "items": [
+          ["近麦年轻得意","refs/qwen/qwen_smug_conversational.wav",207406,"6dcd92d51dc9f497c2b9ef71de16248cf8f82e61c8726b9af53fe6c3a85e7d78"],
+          ["傲娇俏皮嘴硬","refs/qwen/qwen_playful_rival.wav",245324,"50760145617368df8e1ccb1f23683b39fd500c43a40015901ed6c97203c2c7ba"],
+          ["大度轻挑得意","refs/qwen/qwen_playful_smug.wav",202606,"c124c338897336a16f995d3c29223026b094e81a7bc4b911353a6b97667f2d7f"],
+          ["害羞好奇可爱","refs/qwen/qwen_casual_cute.wav",257806,"719ec39fc3edc41801ba9439ae294c2f09b932f48c781ad8fce6d925f8b37959"],
+          ["逞强炸毛","refs/qwen/qwen_tsundere_snap.wav",353806,"b37176e2135e397b66c29b13beea050941ed544645c5043a3ee051a66f5d9a0c"],
+          ["温柔占有表白","refs/qwen/qwen_tender_possessive.wav",320204,"17baa77686015b87c8f2d1c0f0e1042f57e2748a842670f12a8e008204dc4a88"],
+          ["冷淡受伤克制","refs/qwen/qwen_cold_hurt.wav",284204,"cb4096ab40bdb0082d2fb748a074c79741bd5348e480db7fc718f351f5165f46"],
+          ["高傲凛然尊严","refs/qwen/qwen_fierce_pride.wav",233806,"0d221b81c689f0cd1ae6d637b8ffeaa8777a14e9a9eb653b2c40570be8e22869"],
+          ["坚定执着自持","refs/qwen/qwen_resolute_pride.wav",361006,"00fd5e9772d6cc193b458b96266ac4f3e46a8b2841cd5b60841b5d528e1d5156"],
+          ["放下架子平静","refs/qwen/qwen_calm_deep.wav",381164,"00c8482ee4888c2440b08822efca9ab20f7d605d77c0d9b5addd42e413c5b635"],
+          ["脆弱轻叹释怀","refs/qwen/qwen_fragile_trailing.wav",152204,"b2188d0dadd3a567cbb815de9227e75dfdba61d66e80568db67c68e48ba2d7df"]
+        ]
+      }
+    ]
+  },
+  {
+    "repo": "Hajimi0721owo/HachiMic",
+    "revision": "a94a86daede3f6c75086a75ed7f744fb7e78aa3a",
+    "terms": "出售音色或提供付费配音服务需另获书面许可",
+    "license": "presets/LICENSE.md",
+    "voices": [
+      {
+        "name": "哈基米",
+        "tone": "自然松弛、平稳讲解",
+        "keywords": "HachiMic Kimi",
+        "items": [
+          ["基米原声","presets/基米-miao.wav",192044,"18a702323eeaa94480efdf67c53ba2e4ee90afe6f30a14a64b2e31280b200aaf",49,"e5b9c38b7bfb7ef277656dc6c9c843fc0d36e53b4453adbb4a11f438b22a02b3"],
+          ["晚安收尾","examples/references/晚安收尾.wav",284204,"81da66479082ab091108a616f959a61f6f0bab93fb789c7d04db877795133e3a",79,"505bd5f4ccc5d843b7b5f77c45b8699460ffd308f8a60adc0a5edaaeaac70d3f"],
+          ["平稳讲解","examples/references/平稳讲解.wav",422444,"3a32edb59aeacc4ca0c5a8cbdc4628e1cf1478dc3ac7d555f6c4f4f9d97af630",129,"7988eae5dbbe1a8c7b283fc885f21e28f1d135f7488bc18ff8a235e97b579208"],
+          ["反转吐槽","examples/references/反转吐槽.wav",314924,"d1b80d8e5698551a6b73919ea20f43c7cd8bddf1896f9d1ad2b9bb6020c31f04",94,"b45c263155e8d6522638477b3a077b8ae93524499c62194f3ea2b5938a211e19"]
+        ]
+      }
+    ]
+  }
+]

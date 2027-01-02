@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import unittest
+import wave
 import zipfile
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -65,6 +66,71 @@ class Sources(unittest.TestCase):
                 self.assertEqual(json.loads(z.read('voice.json'))['name'], label)
                 self.assertEqual(z.read('reference.wav'), contents[1])
         self.assertNotIn('setup.py', self.requested)
+
+    def test_offline_directory_pins_pairs_and_reuses_tickets(self):
+        with patch.object(sources, '_get', side_effect=AssertionError('network')):
+            projects = sources.read({'catalog': True})['projects']
+            self.assertEqual(projects, sources.read({'catalog': True})['projects'])
+        self.assertGreaterEqual(len(projects), 2)
+        for p in projects:
+            self.assertRegex(p['revision'], r'^[a-f0-9]{40}$')
+            self.assertTrue(p['terms'] and p['license'])
+            self.assertGreater(len(p['items']), 0)
+            catalog = sources._LISTS[p['ticket']]
+            self.assertTrue(catalog.pinned)
+            self.assertEqual(len(catalog.refs), len(catalog.seen))
+            for path, meta in catalog.files.items():
+                self.assertRegex(meta['sha256'], r'^[a-f0-9]{64}$')
+                self.assertNotIn('..', path.split('/'))
+                self.assertLess(meta['size'], sources._LIMIT)
+            for item in p['items']:
+                self.assertFalse({'words', 'data', 'path'} & item.keys())
+        p = next(p for p in projects if not sources._LISTS[p['ticket']].recipe)
+        size = p['items'][0]['bytes']
+        with patch.object(sources, '_get', return_value=bytes(size)):
+            self.assertEqual(sources.read({'ticket': p['ticket'], 'check': 0})['state'], 'failed')
+
+    def test_query_is_explicit_bounded_and_never_follows_result_urls(self):
+        for term in ['https://localhost', 'hello@example.com', 'x?token', 'sk-test', 'A'*26,
+                     'github_pat_test', 'a\nb', ' ', 't'*49, 7, []]:
+            self.assertEqual(sources.read({'search': term})['state'], 'invalid')
+        result = {'items': [{'full_name': x} for x in ('aa/aa', 'aa/aa', '../abc', 'bad/b?c', 'b/c', 'd/e')],
+                  'incomplete_results': True}
+        with patch.object(sources, '_get', return_value=json.dumps(result).encode()) as get:
+            self.assertEqual(sources.read({'search': '明月'}), dict(state='results', repos=['aa/aa','b/c'], partial=True))
+            self.assertEqual(get.call_count, 1)
+            self.assertEqual(unquote(get.call_args.args[0]), 'https://api.github.com/search/repositories?q=明月 TTS&per_page=5')
+
+    def test_different_stems_and_weights_never_offer_installation(self):
+        self.files = {'a.wav': b'sample', 'prompt.txt': b'candidate', 'model.pth': b'weights'}
+        for reason, path in [('unpaired','prompt.txt'), ('audio','a.wav'), ('weights','model.pth')]:
+            r = sources.read(self.url)
+            self.assertEqual((r['state'],r['reason']), ('empty',reason))
+            self.assertNotIn('ticket', r)
+            del self.files[path]
+        self.assertFalse(self.requested)
+
+    def test_check_one_pair_before_downloading_model(self):
+        def recording(seconds):
+            raw = io.BytesIO()
+            with wave.open(raw,'wb') as clip:
+                clip.setparams((1,2,24000,0,'NONE','not compressed'))
+                clip.writeframes(b'\x10\x20' * 24000 * seconds)
+            return raw.getvalue()
+        self.files = {'voice.wav': recording(5), 'voice.txt': '样本'.encode(),
+                      'long.wav': recording(11), 'long.txt': b'long'}
+        ticket = sources.read(self.url)['ticket']
+        self.assertFalse(self.requested)
+        info = sources.read({'ticket':ticket,'check':0})
+        self.assertEqual((info['state'], info['seconds'], info['words']), ('checked',5,'样本'))
+        self.assertEqual(self.requested, ['voice.wav','voice.txt'])
+        chunk = sources.read(dict(ticket=ticket,id=0,sample=False,offset=0))
+        self.assertEqual(chunk['size'],info['bytes'])
+        self.assertEqual(sources.read({'ticket':ticket,'check':1})['state'],'wave')
+        self.assertEqual(sources.read({'ticket':ticket,'check':False})['state'],'failed')
+        self.assertEqual(sources.read(dict(ticket=ticket,id=1,sample=None,offset=0))['state'],'invalid')
+        sources._LISTS[ticket].created -= 2000
+        self.assertEqual(sources.read({'ticket':ticket,'check':1})['state'],'expired')
 
     def test_reject_unknown_sources_and_unbounded_requests(self):
         path = '/api/mobile/voice-source'
