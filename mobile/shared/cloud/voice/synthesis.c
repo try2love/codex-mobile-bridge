@@ -42,9 +42,31 @@ const SherpaOnnxOfflineTts *cmb_reader_create(int kind, const char *model,
     return SherpaOnnxCreateOfflineTts(&config);
 }
 
+// Estimate upper harmonics from waveform differences. Cap individual
+// 20 ms frames so isolated sibilants cannot set the tone of a whole phrase.
+static float brightness(const float *x, int n, int rate) {
+    const int width = rate / 50;
+    if (width < 2 || n < width) return 0;
+    double weight = 0, total = 0;
+    for (int end = width; end <= n; end += width) {
+        float power = 0, detail = 0;
+        for (int i = end - width + 1; i < end; ++i) {
+            float delta = x[i] - x[i-1];
+            power += x[i] * x[i];
+            detail += delta * delta;
+        }
+        if (power > 0) {
+            total += power * fminf(.4f, sqrtf(detail / power) * (rate / 24000.f));
+            weight += power;
+        }
+    }
+    return weight > 0 ? (float)(total / weight) : 0;
+}
+
 // Keep one gain for the whole take, including both sides of a language
-// change. Only add presence when the signal has little high-frequency energy.
-static int reference_pcm(const float *audio, int n, int16_t *samples) {
+// change. Limit first-difference emphasis on bright signals.
+static int reference_pcm(const float *audio, int n, int16_t *samples,
+        int rate, float target) {
     double power = 0, detail = 0;
     float previous = 0;
     for (int i = 0; i < n; ++i) {
@@ -58,10 +80,24 @@ static int reference_pcm(const float *audio, int n, int16_t *samples) {
     double lift = fmin(.5, fmax(0, 3 * (.49 - sqrt(detail / power))));
     double adjusted = power + lift * ((1 + lift) * detail + (double)previous * previous);
     float gain = (float)fmin(2.4, fmax(.64, .14 * sqrt(n / adjusted)));
+    // A broad boost around 2.7 kHz restores definition without lifting
+    // the entire treble range. Back off when the result is already bright.
+    float tone = target > .16f ? brightness(audio, n, rate) : 0;
+    float ceiling = fminf(.8f, 8 * (target - .16f));
+    float mix = fmaxf(0, fminf(ceiling, .4f + 4 * (target - tone)));
+    float w = 6.2831853f * 2700 / rate, a = sinf(w) / (2 * .9f);
+    float b = a / (1 + a), c = 2 * cosf(w) / (1 + a), d = (a - 1) / (1 + a);
+    float older = 0, y1 = 0, y2 = 0;
+    // Approximate the change in level from the band gain before limiting.
+    gain /= sqrtf(1 + mix * (2 + mix) * tone * tone);
     previous = 0;
     for (int i = 0; i < n; ++i) {
         float x = audio[i];
-        float value = gain * (x + (float)lift * (x - previous));
+        float band = b * (x - older) + c * y1 + d * y2;
+        float value = gain * (x + (float)lift * (x - previous) + mix * band);
+        older = previous;
+        y2 = y1;
+        y1 = band;
         previous = x;
         if (!isfinite(value)) return 0;
         // A soft knee leaves headroom for consonant peaks before PCM conversion.
@@ -105,7 +141,8 @@ int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
         *sample_rate = audio->sample_rate;
         n = audio->n;
         if (length > 0) {
-            n = reference_pcm(audio->samples, n, samples);
+            n = reference_pcm(audio->samples, n, samples, *sample_rate,
+                    brightness(reference, length, rate));
         } else {
             for (int i = 0; i < n; i++) {
                 float value = audio->samples[i];
