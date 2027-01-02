@@ -463,6 +463,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     item.dataset.tab = key;
     tabs.append(item);
   }
+  if (current?.startsWith('pack:user:')) reader.prepare?.(current);
   void refresh();
 
   function stock(container) {

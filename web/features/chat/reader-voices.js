@@ -87,11 +87,11 @@ window.BridgeReaderVoices = (() => {
     if (!voice) return;
     if (voice.startsWith('system:')) return {voice};
     const choose = library => ({
-      voice:installed(library,voice) ? voice : '',
+      voice,
       english:library.speakers?.length ? 'pack:kokoro:0' : '',
       missing:!installed(library,voice)
     });
-    return data ? choose(data) : library().then(choose).catch(()=>({missing:true}));
+    return data ? choose(data) : library().then(choose).catch(()=>({voice,missing:true}));
   }
   function restore() {
     if (!available() || cold()) return;

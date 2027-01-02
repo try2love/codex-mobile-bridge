@@ -34,7 +34,23 @@ const ReadAloudText = (() => {
     return output;
   }
 
-  // Small units make pause, skips and rate changes predictable even for engines without seeking.
+  // Prefer a nearby pause. Otherwise start a long opening at a word boundary,
+  // keeping numbers, units and English identifiers in one piece.
+  function opening(chars, chinese, end) {
+    const goal = chinese ? 12 : 32;
+    if (end <= goal * 1.5) return end;
+    const head = chars.slice(0, end).join('');
+    const segments = globalThis.Intl?.Segmenter ?
+      new Intl.Segmenter(chinese ? 'zh' : 'en', {granularity:'word'}).segment(head) : [];
+    for (const {index} of segments) {
+      if (index < goal || !/\p{L}/u.test(head[index])) continue;
+      if (index > goal * 1.5) break;
+      if (/[\d０-９\-\/.]\s*$/u.test(head.slice(0, index))) continue;
+      return Array.from(head.slice(0, index)).length;
+    }
+    return end;
+  }
+
   function split(text, pack = false) {
     const parts = [];
     for (const line of paragraphs(text)) {
@@ -55,6 +71,13 @@ const ReadAloudText = (() => {
             while (pos >= start && (!/[\s.,，;；:：、]/.test(chars[pos]) ||
               /[\d０-９]/.test(chars[pos-1]) && /[\d０-９]/.test(chars[pos+1]))) pos--;
             if (pos > start + limit / 3) end = pos + 1;
+          }
+          if (pack && !parts.length && !start) end = opening(chars, chinese, end);
+          // Prefer the whole number to a hard cut in its decimal part.
+          if (pack && end < chars.length && /\d/.test(chars[end]) && /[\d.]/.test(chars[end-1])) {
+            let pos = end;
+            while (pos > start && /[\d.,]/.test(chars[pos-1])) pos--;
+            if (pos > start && chars.slice(start,pos).some(c => /\p{L}/u.test(c))) end = pos;
           }
           const value = chars.slice(start, end).join('').trim();
           start = end;
@@ -191,6 +214,15 @@ const BridgeReadAloud = (() => {
     };
   }
 
+  // Only queue contiguous phrases for this speaker. Work ahead by one
+  // player and one PCM phrase at most, regardless of the length of the reply.
+  function ahead(parts, start, part) {
+    if (!part.voice?.startsWith('pack:') || parts[start]?.voice !== part.voice) return ['', ''];
+    const second = parts[start+1];
+    return [parts[start].text, part.voice.startsWith('pack:user:') && second?.voice === part.voice ?
+      second.text : ''];
+  }
+
   function preview(voice, english, speed, finish, text) {
     const parts = ReadAloudText.forVoice(text || '你好，现在是早上 8 点。 Hello, what would you like to talk about today?', voice, english);
     let cancel, stopped = false;
@@ -198,8 +230,7 @@ const BridgeReadAloud = (() => {
       if (stopped) return;
       if (status !== 'end' || !parts.length) return finish(status);
       const part = parts.shift();
-      try { cancel = speak(part, value => queueMicrotask(() => advance(value)), null, 0, speed,
-        part.voice && part.voice === parts[0]?.voice ? parts[0].text : ''); }
+      try { cancel = speak(part, value => queueMicrotask(() => advance(value)), null, 0, speed, ...ahead(parts,0,part)); }
       catch { finish('error'); }
     }
     advance('end');
@@ -237,7 +268,7 @@ const BridgeReadAloud = (() => {
       return spans[span];
     }
     const segmenter = globalThis.Intl?.Segmenter && new Intl.Segmenter('zh', {granularity:'word'});
-    return parts.map(({text:phrase}) => {
+    return parts.map(({text:phrase,voice}) => {
       const plain = phrase.replace(/\s/g, '');
       const start = text.indexOf(plain, from);
       if (!plain || start < 0) return [];
@@ -256,7 +287,19 @@ const BridgeReadAloud = (() => {
       }
       for (const match of phrase.matchAll(/[a-zA-Z]+(?:['’][a-zA-Z]+)*|[\d０-９]+(?:[.:：．,][\d０-９]+)*[%％]?|\p{Script=Han}+|\S/gu)) {
         if (segmenter && /^\p{Script=Han}/u.test(match[0])) {
-          for (const word of segmenter.segment(match[0])) add(word.segment, match.index + word.index);
+          // Waveform clocks are not forced alignment. Use short groups instead
+          // of flashing a different character on every player tick.
+          const target = voice?.startsWith('pack:') ? 4 : 1;
+          let group = '', index = match.index;
+          for (const word of segmenter.segment(match[0])) {
+            group += word.segment;
+            if (group.length >= target) {
+              add(group, index);
+              index += group.length;
+              group = '';
+            }
+          }
+          if (group) add(group, index);
         } else if (!segmenter && /^\p{Script=Han}/u.test(match[0])) {
           for (const group of match[0].matchAll(/.{1,3}/gu)) add(group[0], match.index + group.index);
         } else add(match[0], match.index);
@@ -387,6 +430,10 @@ const BridgeReadAloud = (() => {
         strip.classList.add('reading-standalone');
         composer.before(strip);
       } else composer.prepend(strip);
+      this.retry = document.createElement('div');
+      this.retry.className = 'reading-retry';
+      this.retry.hidden = true;
+      strip.append(this.retry);
       this.paint();
       this.watch = new MutationObserver(() => { if (!this.current()) this.stop(); });
       for (let node = this.root; node; node = node.parentElement) {
@@ -409,7 +456,6 @@ const BridgeReadAloud = (() => {
       try {
         const [text,selection] = await Promise.all([read(),window.BridgeReaderVoices?.selected(this.root)]);
         if (!this.current()) return this.stop();
-        if (selection?.missing) alert('所选音色不可用，已改用系统朗读');
         const offlineRate = window.BridgeOfflineReading?.preferences?.rate;
         if (rates.includes(offlineRate)) rate = offlineRate;
         this.text = text;
@@ -419,6 +465,7 @@ const BridgeReadAloud = (() => {
           return this.stop();
         }
         this.mount();
+        if (selection?.missing) return this.rejected(this.parts[0], false, '该音色暂不可用，请在朗读音色中检查基础包');
         this.play();
       } catch {
         if (this.current() && !auto) alert('无法读取这条回复');
@@ -497,8 +544,31 @@ const BridgeReadAloud = (() => {
       }
       if (!part.measured) { part.measured = true; this.measured++; }
     }
+    rejected(part, fallback, message = '这段暂时无法朗读') {
+      this.played += this.elapsed();
+      this.cancel();
+      this.paused = true;
+      this.paint();
+      this.progress();
+      const notice = this.retry;
+      notice.replaceChildren();
+      const label = document.createElement('span');
+      label.setAttribute('role', 'status');
+      label.textContent = t(message);
+      notice.append(label);
+      if (!fallback && part.voice?.startsWith('pack:')) {
+        control(notice, '这段用系统音色', () => {
+          this.paused = false;
+          this.paint();
+          this.play(true);
+        }, t('这段用系统音色'));
+      }
+      control(notice, '重试', () => this.pause(), t('重试'));
+      notice.hidden = false;
+    }
     play(localFallback = false) {
       this.cancel();
+      this.retry.hidden = true;
       if (!this.current() || this.index >= this.parts.length) return this.stop();
       const part = this.parts[this.index];
       this.media = this.offset * part.seconds;
@@ -510,13 +580,14 @@ const BridgeReadAloud = (() => {
       const clock = (position, duration) => {
         if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
+        const advanced = this.waiting || this.media !== position;
         this.waiting = false;
         this.duration(part, duration);
         this.media = position;
         this.offset = position / duration;
         if (!this.paused) {
           this.started ??= performance.now();
-          this.watchdog();
+          if (advanced) this.watchdog();
         }
         this.progress();
       };
@@ -549,12 +620,9 @@ const BridgeReadAloud = (() => {
         if (generation !== this.generation || this.dragging) return;
         if (!this.current()) return this.stop();
         if (result !== 'end') {
-          if (result === 'noVoice' && !localFallback && !this.started && part.voice?.startsWith('pack:')) {
-            // A pack can reject just one script. Keep the original words, clock and voice selection.
-            return this.play(true);
-          }
-          if (result === 'noVoice') alert(localFallback ? '该音色暂不可用，请在朗读音色中检查基础包' : '本机暂时没有可用的系统朗读声音');
-          else if (result !== 'interrupted') alert('播放失败，点按扬声器重试');
+          if (result === 'interrupted') return this.stop();
+          if (part.voice?.startsWith('pack:')) return this.rejected(part, localFallback);
+          alert(result === 'noVoice' ? '本机暂时没有可用的系统朗读声音' : '播放失败，点按扬声器重试');
           return this.stop();
         }
         const elapsed = this.elapsed();
@@ -572,12 +640,9 @@ const BridgeReadAloud = (() => {
       };
       this.watchdog();
       try {
-        const next = this.parts[this.index+1];
         const spoken = localFallback ? {...part,voice:''} : part;
-        const following = spoken.voice && spoken.voice === next?.voice ? next.text : '';
-        const after = this.parts[this.index+2];
         this.cancelSpeech = speak(spoken, result => queueMicrotask(() => finish(result)), clock, this.offset,
-          rate, following, following && spoken.voice.startsWith('pack:user:') && spoken.voice === after?.voice ? after.text : '');
+          rate, ...ahead(this.parts, this.index+1, spoken));
         this.waiting = this.cancelSpeech?.waiting;
         if (this.waiting) this.progress();
         if (this.cancelSpeech?.control) {
@@ -632,30 +697,23 @@ const BridgeReadAloud = (() => {
     if (!root || active?.root === root) active?.stop();
   }
 
-  // Only the current, settled reply. Never fetch a body, scan history, start
-  // playback or wake a reader for someone using the system voice.
-  function prepareOpening(root, snapshot) {
-    const device = deviceReader();
-    if (!device?.prime || active || !snapshot?.opening?.text) return;
-    const voice = window.BridgeReaderVoices?.resolve?.(root);
-    if (!voice?.startsWith('pack:user:')) return;
-    const opening = snapshot.opening;
-    clearTimeout(opening.timer);
-    opening.timer = setTimeout(() => {
-      if (histories.get(root)?.opening !== opening || active || !visible(root) ||
-          window.BridgeReaderVoices?.isOpen() || window.BridgeReaderVoices?.resolve(root) !== voice) return;
-      const message = root.querySelector('.message.assistant[data-key="' + CSS.escape(String(snapshot.id)) + '"]');
-      const box = message?.getBoundingClientRect();
-      if (!box || box.bottom <= 0 || box.top >= innerHeight) return;
-      const first = ReadAloudText.split(opening.text, true)[0];
-      if (first && device === deviceReader()) device.prime(voice, first.text);
-    }, 450);
+  // Prepare a selected model on intent only. No transcript crosses the bridge
+  // and opening an ordinary history never synthesizes an unrequested reply.
+  function prepare(voice) {
+    if (document.hidden || window.BridgeChatForeground === false || !voice?.startsWith('pack:user:')) return;
+    try { deviceReader()?.prime?.(voice); } catch {}
   }
 
-  // Returning to a retained timeline need not deliver a fresh page.
+  document.addEventListener('pointerdown', event => {
+    if (active || !event.isPrimary || event.button !== 0) return;
+    const root = event.target.closest?.('.message-speak')?.closest('.timeline');
+    if (root && visible(root)) prepare(window.BridgeReaderVoices?.resolve?.(root));
+  }, {passive:true});
+
   function reopen(container) {
     const root = container?.closest?.('.timeline') || container;
-    prepareOpening(root, histories.get(root));
+    if (automatic && !active && visible(root) && histories.get(root)?.running)
+      prepare(window.BridgeReaderVoices?.resolve?.(root));
   }
 
   function fresh(container, rows, scope, state, read) {
@@ -673,16 +731,9 @@ const BridgeReadAloud = (() => {
     // playback baseline or announce a new answer on the next connection.
     const next = {scope, user, id, turn, running, observed:!window.OfflineChatReader?.enabled && state?.connected !== false};
     histories.set(root, next);
-    if (id && !running && latest.text && deviceReader()?.prime &&
-        (!latest.turnStatus || ['completed','success'].includes(latest.turnStatus))) {
-      const text = latest.text.slice(0,512);
-      if (id === prior?.id && prior.opening?.text === text) next.opening = prior.opening;
-      else {
-        next.opening = {text};
-        prepareOpening(root, next);
-      }
-    }
-    if (!next.observed || !automatic || !prior?.observed || window.BridgeReaderVoices?.isOpen()) return;
+    if (!next.observed || !automatic || window.BridgeReaderVoices?.isOpen()) return;
+    if (running && !active && (!prior?.running || turn !== prior?.turn)) reopen(root);
+    if (!prior?.observed) return;
     const newUser = user && user !== prior.user;
     if (active?.root === root && active.auto && newUser) active.stop();
     if (!id || running || active || latest.turnStatus && !['completed','success'].includes(latest.turnStatus)) return;
@@ -725,7 +776,7 @@ const BridgeReadAloud = (() => {
   document.addEventListener('visibilitychange', suspend);
   for (const name of ['bridge-chat-foreground', 'bridge-page-read-state']) window.addEventListener(name, suspend);
   for (const name of ['pagehide', 'offline']) window.addEventListener(name, () => reset());
-  return {reply, fresh, reopen, reset, preview, rates, get speed() { return rate; },
+  return {reply, fresh, reopen, prepare, reset, preview, rates, get speed() { return rate; },
     saveRate(value) { if (rates.includes(value)) { rate = value; set('rate', rate); } },
     read: (node, row, read) => play(node.closest('.timeline'), key(row), read, false)};
 })();

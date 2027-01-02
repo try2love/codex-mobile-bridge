@@ -852,6 +852,8 @@ const en={
 "使用 ZCode 原生输入建议。模型、思考强度和提示词由 ZCode 决定，自定义设置仍会保留。":"ZCode controls the model, reasoning effort and prompt for native suggestions. Your custom settings are preserved.",
 "自动朗读新回复":"Read new replies aloud",
 "朗读音色":"Reading voice",
+"这段暂时无法朗读":"Couldn’t read this passage",
+"这段用系统音色":"System voice for this part",
 "{count} 种语气":"{count} styles",
 "{count} 个匹配":"{count} matches",
 "录音和文字不同名，请到来源核对配文":"Check the source. The recording and transcript have different names.",

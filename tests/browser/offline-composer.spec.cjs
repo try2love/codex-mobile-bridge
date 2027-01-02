@@ -53,7 +53,7 @@ test('浏览器重开后同一 IndexedDB 草稿保留，两页同时恢复只投
   expect(after.draft.text).toBe('B'); expect(after.outbox).toHaveLength(0);
 });
 
-test('冷启动离线会话只在本机准备自选音色的首句，不播放历史',async({page,context})=>{
+test('冷启动离线会话不提前合成历史，点播时只预热本机音色',async({page,context})=>{
   const commands=[],network=[],voice='pack:user:'+'a'.repeat(32);
   await context.route('**/api/**',r=>{network.push(r.request().url());return r.abort();});
   await context.route(url=>url.searchParams.has('offline-voice'),async route=>{
@@ -83,10 +83,12 @@ test('冷启动离线会话只在本机准备自选音色的首句，不播放�
   await page.goto('/?case=session-menu&offline-voice=1');
   await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
   await expect(page.locator('.message.assistant')).toContainText('接下来还有第二句');
-  await expect.poll(()=>commands).toEqual([[archiveId,{op:'prime',id:expect.any(String),voice,text:'这是第一句。'}]]);
+  expect(commands).toEqual([]);
   await page.locator('#back').click();
   await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
   await page.locator('.message.assistant .message-speak').click();
+  await expect.poll(()=>commands.find(([,c])=>c.op==='prime')).toEqual(
+    [archiveId,{op:'prime',id:expect.any(String),voice,text:''}]);
   await expect.poll(()=>commands.find(([,c])=>c.op==='play')).toEqual(
     [archiveId,expect.objectContaining({voice,text:'这是第一句。'})]);
   expect(network).toEqual([]);

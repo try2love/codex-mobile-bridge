@@ -1623,7 +1623,17 @@ test('offline reading never sends punctuation alone and keeps numbers and closin
   expect(parts.at(-1)).toContain('最后一句。');
 });
 
-test('reading retries only a rejected offline phrase locally and then returns to the selected voice',async({page})=>{
+test('short openings keep new words and mixed numbers intact for a local reader',async({page})=>{
+  await openAgent(page,'codex',{completed:true});
+  const original=['这条特别长的语音将会在朗读开始时自然地停顿一下。','这段计算结果包括 1,234.56 元以及额外的百分之五手续费。','请在晚上六点整打开 GitHub-Mobile-Bridge 应用并查找对应功能。'];
+  const groups=await page.evaluate(texts=>texts.map(text=>ReadAloudText.forVoice(text,'pack:user:'+'5'.repeat(32)).map(p=>p.text)),original);
+  expect(groups[0][0].length).toBeLessThan(19);
+  expect(groups[1].some(s=>s.includes('1,234.56 元'))).toBe(true);
+  expect(groups[2].some(s=>s.includes('GitHub-Mobile-Bridge'))).toBe(true);
+  expect(groups.map(group=>group.join('').replace(/\s/g,''))).toEqual(original.map(s=>s.replace(/\s/g,'')));
+});
+
+test('reading keeps a rejected phrase until explicit local fallback and then returns to the selected voice',async({page})=>{
   await openAgent(page,'deepseek',{completed:true});
   const voice='pack:user:'+'a'.repeat(32);
   await page.evaluate(voice=>{
@@ -1639,8 +1649,15 @@ test('reading retries only a rejected offline phrase locally and then returns to
     f.view.renderMessages(f.messages);
   },voice);
   await page.locator('[data-agent-fixture] .message-speak').last().click();
+  const strip=page.locator('.reading-strip');
+  await expect(strip).toContainText('这段暂时无法朗读');
+  expect(await page.evaluate(()=>attempts.length)).toBe(2);
+  await strip.getByRole('button',{name:'重试',exact:true}).click();
+  await expect.poll(()=>page.evaluate(()=>attempts.length)).toBe(3);
+  await strip.getByRole('button',{name:'这段用系统音色'}).click();
   await expect.poll(()=>page.evaluate(()=>attempts)).toEqual([
     ['开始。',voice,'こんにちは。','继续。'],['こんにちは。',voice,'继续。',''],
+    ['こんにちは。',voice,'继续。',''],
     ['こんにちは。','','',''],['继续。',voice,'','']
   ]);
   await expect(page.locator('.reading-strip')).toHaveCount(0);
@@ -1774,7 +1791,7 @@ test('native player keeps the phrase and clock across speed, seek and pause',asy
   await expect(strip).toHaveCount(0);
 });
 
-test('only the visible completed reply primes one selected offline opening without playing',async({page})=>{
+test('only reading intent primes the model and never synthesizes an idle history',async({page})=>{
   await openAgent(page,'claude',{completed:true});
   await page.evaluate(()=>{
     const {view,messages}=agentFixture;
@@ -1789,26 +1806,26 @@ test('only the visible completed reply primes one selected offline opening witho
     view.observeReplies(rows);
     view.observeReplies(rows);
   });
-  await expect.poll(()=>page.evaluate(()=>openings)).toEqual([['pack:user:'+'a'.repeat(32),'这是一段测试。']]);
+  await page.waitForTimeout(550);
+  expect(await page.evaluate(()=>openings)).toEqual([]);
   await page.evaluate(()=>{
     const {view,messages}=agentFixture;
-    BridgeReadAloud.reset();
-    view.observeReplies(messages);
-    BridgeReadAloud.reset();
+    const auto=document.getElementById('auto-read-replies');
+    auto.checked=true;
+    auto.dispatchEvent(new Event('change'));
     view.state.status='active';
+    view.state.connected=true;
+    view.observeReplies(messages);
     view.observeReplies(messages);
   });
-  await page.waitForTimeout(550);
-  expect(await page.evaluate(()=>openings.length)).toBe(1);
+  await expect.poll(()=>page.evaluate(()=>openings)).toEqual([['pack:user:'+'a'.repeat(32)]]);
   await page.evaluate(()=>{
     const {view,messages}=agentFixture;
-    view.state.status='idle';
+    BridgeReadAloud.reset();
     view.state.connected=false;
     view.observeReplies(messages);
-    view.observeReplies(messages);
   });
-  await expect.poll(()=>page.evaluate(()=>openings.length)).toBe(2);
-  expect(await page.evaluate(()=>openings.at(-1)[1])).toBe('实际结果保留正文颜色。');
+  expect(await page.evaluate(()=>openings.length)).toBe(1);
 });
 
 test('automatic reading ignores history, repeated snapshots and reconnects',async({page})=>{

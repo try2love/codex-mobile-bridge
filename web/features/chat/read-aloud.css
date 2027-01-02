@@ -56,6 +56,10 @@
 .reading-strip .plain:active { background: var(--line); }
 .reading-strip .reading-auto { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .reading-strip .reading-auto[aria-pressed=true] { color: var(--accent); background: color-mix(in srgb,var(--accent) 12%,transparent); }
+.reading-strip .reading-retry[hidden] { display: none; }
+.reading-retry { flex-wrap: wrap; }
+.reading-strip .reading-retry span { margin-right: auto; max-width: none; }
+.reading-strip .reading-retry button { color: var(--accent); font-size: 13px; }
 .reading-strip .reading-stop { color: var(--muted); font-size: 24px; font-weight: 400; }
 .reading-strip .bridge-ui-icon { height: 21px; width: 21px; stroke-width: 2.3; }
 @container (max-width: 346px) {
