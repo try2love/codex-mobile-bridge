@@ -71,7 +71,6 @@ impl Voice {
 }
 
 struct Reader {
-    prepared: VecDeque<Arc<Prepared>>,
     handle: *mut c_void,
     key: PathBuf,
     reference: Option<(Lexicon, Voice)>,
@@ -81,14 +80,28 @@ struct Reader {
 // All use and destruction are serialized by CACHE. No pointers escape a call.
 unsafe impl Send for Reader {}
 impl Drop for Reader {
-    fn drop(&mut self) { unsafe { cmb_reader_destroy(self.handle) }; }
+    fn drop(&mut self) {
+        if let Ok(mut ready) = READY.lock() { ready.clear(); }
+        unsafe { cmb_reader_destroy(self.handle) };
+    }
 }
 
 static CACHE: Mutex<Option<Reader>> = Mutex::new(None);
+// Never hold READY while taking CACHE. Playback can take an immutable
+// phrase while the single model is busy generating a later one.
+static READY: Mutex<VecDeque<Arc<Prepared>>> = Mutex::new(VecDeque::new());
 static EPOCH: AtomicUsize = AtomicUsize::new(0);
 const TTL: Duration = Duration::from_secs(40);
 // At most 4 MiB of PCM per warm reader. Retain neither text nor audio on disk.
 const SAMPLE_BUDGET: usize = 4 * 1024 * 1024 / size_of::<i16>();
+
+fn prepared(digest: &[u8; 32]) -> Option<Arc<Prepared>> {
+    let mut ready = READY.lock().ok()?;
+    let index = ready.iter().position(|p| &p.digest == digest)?;
+    let hit = ready.remove(index)?;
+    ready.push_front(hit.clone());
+    Some(hit)
+}
 
 pub(super) fn release() {
     EPOCH.fetch_add(1, Ordering::SeqCst);
@@ -177,7 +190,7 @@ impl Reader {
             };
             drop(temporary);
             ensure!(!handle.is_null());
-            let mut reader = Self { handle, key, reference: None, prepared: VecDeque::new(), last_use: Instant::now() };
+            let mut reader = Self { handle, key, reference: None, last_use: Instant::now() };
             if let Some(task) = dictionary {
                 reader.reference = Some(task.join().map_err(|_| anyhow::anyhow!("dictionary"))??);
             }
@@ -186,10 +199,8 @@ impl Reader {
     }
 
     fn phrase(&mut self, digest: [u8; 32], speaker: i32, text: &str) -> Result<Arc<Prepared>> {
-        if let Some(index) = self.prepared.iter().position(|entry| entry.digest == digest) {
+        if let Some(hit) = prepared(&digest) {
             self.last_use = Instant::now();
-            let hit = self.prepared.remove(index).unwrap();
-            self.prepared.push_front(hit.clone());
             return Ok(hit);
         }
         let mut samples = vec![0i16; 24000*36];
@@ -210,20 +221,22 @@ impl Reader {
             super::spoken::finish_clause(&mut samples, rate as usize, text);
         }
         samples.shrink_to_fit();
-        let mut used = self.prepared.iter().map(|p| p.samples.len()).sum::<usize>() + samples.len();
+        let mut ready = READY.lock().map_err(|_| anyhow::anyhow!("engine"))?;
+        let mut used = ready.iter().map(|p| p.samples.len()).sum::<usize>() + samples.len();
         while used > SAMPLE_BUDGET {
-            let Some(old) = self.prepared.pop_back() else { break };
+            let Some(old) = ready.pop_back() else { break };
             used -= old.samples.len();
         }
         let audio = Arc::new(Prepared { digest, rate: rate as u32, samples: Zeroizing::new(samples) });
-        self.prepared.push_front(audio.clone());
+        ready.push_front(audio.clone());
         Ok(audio)
     }
 }
 
-fn phrase_id(id: &str, text: &str) -> Result<[u8;32]> {
+fn phrase_id(root: &Path, id: &str, text: &str) -> Result<[u8;32]> {
     ensure!(text.chars().count() <= 140 && text.chars().any(char::is_alphanumeric) && !text.chars().any(char::is_control));
-    Ok(Sha256::new().chain_update(id).chain_update([0]).chain_update(text).finalize().into())
+    Ok(Sha256::new().chain_update(root.as_os_str().as_encoded_bytes()).chain_update([0])
+        .chain_update(id).chain_update([0]).chain_update(text).finalize().into())
 }
 
 fn resolve(root: &Path, id: &str) -> Result<(PathBuf, String, i32, Option<Profile>)> {
@@ -246,8 +259,13 @@ fn resolve(root: &Path, id: &str) -> Result<(PathBuf, String, i32, Option<Profil
 // Prepare one phrase per call. Do not load or switch models
 // in the background. Only matching text and speaker can consume this audio.
 pub(super) fn prepare(root: &Path, id: &str, text: &str) -> Result<()> {
-    let digest=phrase_id(id,text)?;
-    let mut cache=CACHE.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
+    let epoch = EPOCH.load(Ordering::SeqCst);
+    let digest = phrase_id(root, id, text)?;
+    if prepared(&digest).is_some() { return Ok(()); }
+    // The previous player may still be finishing this phrase. Recheck
+    // the queue under the model lock, unless playback has already moved on.
+    let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
+    ensure!(epoch == EPOCH.load(Ordering::SeqCst));
     let reader=cache.as_mut().ok_or_else(||anyhow::anyhow!("idle"))?;
     let (key,_,sid,_)=resolve(root,id)?;
     ensure!(reader.key==key);
@@ -265,7 +283,7 @@ fn load(cache: &mut Option<Reader>, root: &Path, id: &str) -> Result<i32> {
     {
         *voice = Voice::open(words, &p.verify(&key)?, &p.words)?;
         reader.key = key;
-        reader.prepared.clear();
+        READY.lock().map_err(|_| anyhow::anyhow!("engine"))?.clear();
         reader.last_use = Instant::now();
         return Ok(sid);
     }
@@ -286,7 +304,7 @@ fn load(cache: &mut Option<Reader>, root: &Path, id: &str) -> Result<i32> {
 pub(super) fn prime(root: &Path, id: &str, text: &str) -> Result<()> {
     let key = id.strip_prefix("pack:user:").filter(|key| valid_id(key))
         .ok_or_else(|| anyhow::anyhow!("voice"))?;
-    let digest = (!text.is_empty()).then(|| phrase_id(id, text)).transpose()?;
+    let digest = (!text.is_empty()).then(|| phrase_id(root, id, text)).transpose()?;
     let mut cache = CACHE.try_lock().map_err(|_| anyhow::anyhow!("busy"))?;
     ensure!(cache.as_ref().is_none_or(|reader| reader.key == root.join(key)));
     let sid = load(&mut cache, root, id)?;
@@ -296,13 +314,48 @@ pub(super) fn prime(root: &Path, id: &str, text: &str) -> Result<()> {
 
 pub(super) fn render(root: &Path, id: &str, text: &str, speed: f32, pitch: f32) -> Result<Vec<u8>> {
     ensure!((0.75..=2.0).contains(&speed) && (0.7..=1.4).contains(&pitch));
-    let digest=phrase_id(id,text)?;
+    let digest=phrase_id(root,id,text)?;
     let epoch = EPOCH.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-    let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
-    ensure!(epoch == EPOCH.load(Ordering::SeqCst));
-    let sid = load(&mut cache, root, id)?;
-    let phrase = cache.as_mut().unwrap().phrase(digest, sid, text)?;
-    drop(cache);
+    let phrase = if let Some(hit) = prepared(&digest) {
+        if let Ok(mut cache) = CACHE.try_lock() && let Some(reader) = cache.as_mut() {
+            reader.last_use = Instant::now();
+        }
+        hit
+    } else {
+        let mut cache = CACHE.lock().map_err(|_| anyhow::anyhow!("engine"))?;
+        ensure!(epoch == EPOCH.load(Ordering::SeqCst));
+        let sid = load(&mut cache, root, id)?;
+        cache.as_mut().unwrap().phrase(digest, sid, text)?
+    };
     ensure!(epoch == EPOCH.load(Ordering::SeqCst));
     super::tempo::wave(&phrase.samples, phrase.rate, speed, pitch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_can_read_its_own_pcm_while_the_model_is_busy() -> Result<()> {
+        let _guard = super::super::tests::TRANSFER_TEST.lock().unwrap();
+        let root = Path::new("reader");
+        let id = "pack:user:00000000000000000000000000000000";
+        let digest = phrase_id(root, id, "下一句")?;
+        for (dir, voice, text) in [(Path::new("other"),id,"下一句"), (root,"pack:chaowen","下一句"),
+                (root,id,"上一句")] {
+            assert_ne!(digest, phrase_id(dir,voice,text)?);
+        }
+        let busy = CACHE.lock().unwrap();
+        READY.lock().unwrap().push_front(Arc::new(Prepared {
+            digest, rate: 24000, samples: Zeroizing::new(vec![700; 2400]),
+        }));
+        let (send, receive) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || send.send(render(root, id, "下一句", 1., 1.)));
+        let wave = receive.recv_timeout(Duration::from_secs(2));
+        drop(busy);
+        task.join().unwrap().unwrap();
+        READY.lock().unwrap().clear();
+        assert_eq!(wave??.len(), 44 + 4800);
+        Ok(())
+    }
 }

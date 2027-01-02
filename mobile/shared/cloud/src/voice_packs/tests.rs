@@ -40,7 +40,7 @@ fn library_is_not_a_generic_file_api() {
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(),0);
 }
 
-static TRANSFER_TEST: Mutex<()> = Mutex::new(());
+pub(super) static TRANSFER_TEST: Mutex<()> = Mutex::new(());
 
 #[test]
 fn pairs_only_explicit_matching_documents_without_returning_their_contents() -> Result<()> {
