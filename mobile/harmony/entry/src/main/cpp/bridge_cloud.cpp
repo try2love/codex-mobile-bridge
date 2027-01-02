@@ -4,6 +4,7 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 
@@ -144,7 +145,7 @@ static napi_value Initialize(napi_env env, napi_value exports) {
         {"diagnostics", nullptr, Diagnostics, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"diagnosticsEnable", nullptr, DiagnosticsEnable, nullptr, nullptr, nullptr, napi_default, nullptr}
     };
-    napi_define_properties(env, exports, 5, methods); return exports;
+    napi_define_properties(env, exports, std::size(methods), methods); return exports;
 }
 static napi_module module = {1, 0, nullptr, Initialize, "bridge_cloud", nullptr, {0}};
 extern "C" __attribute__((constructor)) void RegisterBridgeCloud() { napi_module_register(&module); }
