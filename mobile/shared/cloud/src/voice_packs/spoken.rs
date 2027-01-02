@@ -7,6 +7,10 @@ pub(super) fn is_han(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{9fff}')
 }
 
+pub(super) fn mixed(text: &str) -> bool {
+    text.bytes().any(|b| b.is_ascii_alphabetic()) && text.chars().any(is_han)
+}
+
 // ZipVoice accepts phonemes directly. Index the verified text once instead
 // of building a second dictionary with one allocation per phoneme at startup.
 #[derive(Default)]
@@ -14,6 +18,28 @@ pub(super) struct Lexicon {
     data: String,
     offsets: HashMap<Box<str>, usize>,
     longest: usize,
+}
+
+// A model can insert a long near-silent gap at a language boundary.
+// Shorten only the middle, keeping both word edges and any final release.
+fn shorten_gaps(samples: &mut Vec<i16>, rate: usize, pause_ms: usize) {
+    let keep = rate * pause_ms / 1000;
+    let mut start = 0;
+    let (mut read, mut write) = (0, 0);
+    for i in 0..samples.len() {
+        if samples[i].unsigned_abs() < 96 { continue; }
+        if start > 0 && i - start > keep + rate * 80 / 1000 {
+            let end = start + keep / 2;
+            samples.copy_within(read..end, write);
+            write += end - read;
+            read = i - keep / 2;
+        }
+        start = i + 1;
+    }
+    if read > 0 {
+        samples.copy_within(read.., write);
+        samples.truncate(write + samples.len() - read);
+    }
 }
 
 // Reference voices can finish on a non-zero sample with no release at all.
@@ -24,6 +50,11 @@ pub(super) fn finish_clause(samples: &mut Vec<i16>, rate: usize, text: &str) {
         samples.drain(..onset.saturating_sub(rate / 30));
     }
     let end = text.trim_end_matches(['”', '’', '"', '\'', '」', '』', '）', ')', '】', ']']);
+    if mixed(text) {
+        let marks = ['，', '、', '；', '：', ',', ';', ':', '。', '！', '？', '.', '!', '?', '…'];
+        let clause = end.trim_end_matches(marks);
+        shorten_gaps(samples, rate, if clause.contains(marks) { 260 } else { 160 });
+    }
     let pause_ms = match end.chars().next_back() {
         Some('。' | '！' | '？' | '.' | '!' | '?' | '…') => 150,
         Some('，' | '、' | '；' | '：' | ',' | ';' | ':') => 85,
@@ -319,6 +350,26 @@ mod tests {
         assert_eq!(long.iter().map(Vec::len).sum::<usize>(), 72);
         assert!(long.iter().all(|part| part.len() <= 12));
     }
+    #[test]
+    fn only_shorten_long_quiet_intervals_within_mixed_speech() {
+        let mut audio = vec![0i16; 24000];
+        for i in [0, 9600, 10000, 19600] { audio[i] = 500; }
+        audio[1] = -77;
+        audio[9599] = 70;
+        audio[9999] = -86;
+        audio[19601] = 35;
+        let mut short = audio.clone();
+        finish_clause(&mut short, 16000, "打开 Settings 后继续");
+        let kept = [&audio[..1281], &audio[8320..11281], &audio[18320..]].concat();
+        assert_eq!(short, kept);
+        let mut marked = audio.clone();
+        finish_clause(&mut marked, 16000, "打开 Settings，继续");
+        assert_eq!(marked.len(), short.len() + 3200);
+        let mut plain = audio.clone();
+        finish_clause(&mut plain, 16000, "没有切换语言");
+        assert_eq!(plain, audio);
+    }
+
     #[test]
     fn punctuation_releases_once_and_word_splits_do_not_add_silence() {
         let mut samples = vec![4000; 2400];

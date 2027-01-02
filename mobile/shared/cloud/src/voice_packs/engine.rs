@@ -38,8 +38,8 @@ impl Voice {
     fn open(words: &Lexicon, bytes: &[u8], caption: &str) -> Result<Self> {
         let phones = words.phones(caption, usize::MAX)?.pop().unwrap_or_default();
         ensure!(!phones.is_empty());
-        let clip = profile::wave(bytes)?;
-        let prefix = prompt::aligned(&clip.samples, clip.rate as usize, &phones);
+        let mut clip = profile::wave(bytes)?;
+        let prefix = prompt::prepare(&mut clip.samples, clip.rate as usize, &phones);
         Ok(Self { clip, phones, prefix })
     }
 
