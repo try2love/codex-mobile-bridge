@@ -84,7 +84,7 @@ test('冷启动离线会话不提前合成历史，点播时只预热本机音�
   await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
   await expect(page.locator('.message.assistant')).toContainText('接下来还有第二句');
   expect(commands).toEqual([]);
-  await page.locator('#back').click();
+  if(await page.locator('#back').isVisible())await page.locator('#back').click();
   await page.locator('#sessions .session').filter({hasText:'本机朗读'}).click();
   await page.locator('.message.assistant .message-speak').click();
   await expect.poll(()=>commands.find(([,c])=>c.op==='prime')).toEqual(
