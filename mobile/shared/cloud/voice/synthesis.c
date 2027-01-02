@@ -42,6 +42,36 @@ const SherpaOnnxOfflineTts *cmb_reader_create(int kind, const char *model,
     return SherpaOnnxCreateOfflineTts(&config);
 }
 
+// Keep one gain for the whole take, including both sides of a language
+// change. Only add presence when the signal has little high-frequency energy.
+static int reference_pcm(const float *audio, int n, int16_t *samples) {
+    double power = 0, detail = 0;
+    float previous = 0;
+    for (int i = 0; i < n; ++i) {
+        float x = audio[i], delta = x - previous;
+        power += (double)x * x;
+        detail += (double)delta * delta;
+        previous = x;
+    }
+    if (!isfinite(power) || power <= 0) return 0;
+    // At 24 kHz, cap the first-difference boost and leave bright voices alone.
+    double lift = fmin(.5, fmax(0, 3 * (.49 - sqrt(detail / power))));
+    double adjusted = power + lift * ((1 + lift) * detail + (double)previous * previous);
+    float gain = (float)fmin(2.4, fmax(.64, .14 * sqrt(n / adjusted)));
+    previous = 0;
+    for (int i = 0; i < n; ++i) {
+        float x = audio[i];
+        float value = gain * (x + (float)lift * (x - previous));
+        previous = x;
+        if (!isfinite(value)) return 0;
+        // A soft knee leaves headroom for consonant peaks before PCM conversion.
+        float excess = fabsf(value) - .77f;
+        if (excess > 0) value = copysignf(.77f + excess / (1 + excess / .19f), value);
+        samples[i] = (int16_t)(value * 32767);
+    }
+    return n;
+}
+
 int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
         int speaker, const float *reference, int length, int rate,
         const char *const *phones, const int32_t *counts,
@@ -75,12 +105,16 @@ int cmb_reader_phrase(const SherpaOnnxOfflineTts *reader, const char *text,
             audio->sample_rate >= 16000 && audio->sample_rate <= 48000) {
         *sample_rate = audio->sample_rate;
         n = audio->n;
-        for (int i = 0; i < n; i++) {
-            float value = audio->samples[i];
-            if (!isfinite(value)) { n = 0; break; }
-            if (value > 1) value = 1;
-            if (value < -1) value = -1;
-            samples[i] = (int16_t)(value * 32767);
+        if (length > 0) {
+            n = reference_pcm(audio->samples, n, samples);
+        } else {
+            for (int i = 0; i < n; i++) {
+                float value = audio->samples[i];
+                if (!isfinite(value)) { n = 0; break; }
+                if (value > 1) value = 1;
+                if (value < -1) value = -1;
+                samples[i] = (int16_t)(value * 32767);
+            }
         }
     }
     SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);

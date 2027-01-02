@@ -348,6 +348,11 @@ fn publisher_models_and_custom_voices() -> Result<()> {
             let request=serde_json::from_value(json!({"op":"pronounce","voice":voice,"text":"你好，很高兴认识你。","speed":speed,"pitch":1}))?;
             let wav=audio(request,root)?;
             let rate=u32::from_le_bytes(wav[24..28].try_into()?);
+            if speed == 1.0 && voice.ends_with(q["user"].as_str().unwrap()) {
+                let peak = wav[44..].chunks_exact(2)
+                    .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().unwrap();
+                assert!(peak > 0 && peak <= (0.96 * i16::MAX as f32) as u16);
+            }
             let length=(wav.len()-44) as f32 / 2.0 / rate as f32;
             eprintln!("time {} {speed}x {:?} -> {length:.2}s",voice.split(':').nth(1).unwrap(),now.elapsed());
             assert!(length > 0.25 && length < 10.0);
