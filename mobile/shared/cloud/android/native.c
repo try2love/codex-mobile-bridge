@@ -42,19 +42,27 @@ static char *text_bytes(JNIEnv *env,jbyteArray bytes){
     return s;
 }
 extern char *cmb_voice_call(const char*, const char*);
+extern uint8_t *cmb_voice_render(const char*, const char*, size_t*);
+extern void cmb_voice_free(uint8_t*, size_t);
 JNIEXPORT jbyteArray JNICALL Java_io_github_try2love_codexbridge_VoiceModel_invoke
-(JNIEnv *env, jclass cls, jbyteArray request, jbyteArray directory) {
+(JNIEnv *env, jclass cls, jbyteArray request, jbyteArray directory, jboolean audio) {
     (void)cls;
     if (!request || !directory) return NULL;
     char *cmd = text_bytes(env, request), *dir = text_bytes(env, directory);
-    char *result = (cmd && dir) ? cmb_voice_call(cmd, dir) : NULL;
+    size_t size = 0;
+    char *result = NULL;
+    if (cmd && dir) {
+        if (audio) result = (char*)cmb_voice_render(cmd, dir, &size);
+        else result = cmb_voice_call(cmd, dir);
+    }
     if (cmd) { memset(cmd, 0, strlen(cmd)); free(cmd); }
     free(dir);
     if (!result) return NULL;
-    size_t size = strlen(result);
+    if (!audio) size = strlen(result);
     jbyteArray output = (*env)->NewByteArray(env, (jsize)size);
     if (output) (*env)->SetByteArrayRegion(env, output, 0, (jsize)size, (const jbyte*)result);
-    cmb_cloud_free(result);
+    if (audio) cmb_voice_free((uint8_t*)result, size);
+    else cmb_cloud_free(result);
     return output;
 }
 JNIEXPORT jbyteArray JNICALL Java_io_github_try2love_codexbridge_CloudNative_dispatch

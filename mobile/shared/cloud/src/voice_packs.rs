@@ -188,14 +188,12 @@ fn execute(command: Request, directory: &Path) -> Result<Value> {
             })
         }
         Request::Standby {} => {
-            release();
+            #[cfg(cmb_tts)]
+            engine::standby();
             Ok(json!({"state":"idle"}))
         }
-        #[cfg(cmb_tts)]
-        Request::Pronounce {voice,text,speed,pitch} => {
-            let wav = engine::render(&root,&voice,&text,speed,pitch)?;
-            Ok(json!({"state":"available","wav":wav}))
-        }
+        // Only the binary player interface can request audio.
+        Request::Pronounce { .. } => anyhow::bail!("unavailable"),
         #[cfg(cmb_tts)]
         Request::Prime {voice,text} => {
             engine::prime(&root, &voice, &text)?;
@@ -207,19 +205,28 @@ fn execute(command: Request, directory: &Path) -> Result<Value> {
             Ok(json!({"state":"prepared"}))
         }
         #[cfg(not(cmb_tts))]
-        Request::Pronounce { .. } | Request::Prepare { .. } | Request::Prime { .. } => anyhow::bail!("unavailable"),
+        Request::Prepare { .. } | Request::Prime { .. } => anyhow::bail!("unavailable"),
     }
+}
+
+fn worker<T: Send>(run: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new().stack_size(8*1024*1024)
+            .spawn_scoped(scope, run)?.join().map_err(|_|anyhow::anyhow!("worker"))?
+    })
+}
+
+#[cfg(cmb_tts)]
+pub(super) fn audio(command: Request, directory: &Path) -> Result<Vec<u8>> {
+    let Request::Pronounce {voice,text,speed,pitch} = command else { anyhow::bail!("audio") };
+    worker(|| engine::render(&directory.join("readers"), &voice, &text, speed, pitch))
 }
 
 pub(super) fn call(command: Request, directory: &Path) -> Value {
     if !cfg!(cmb_tts) { return json!({"state":"unavailable"}); }
     if matches!(command,Request::Library {}) { return library(&directory.join("readers")); }
     if matches!(command,Request::Progress {}) { return download::progress(); }
-    let result = std::thread::scope(|scope| -> Result<Value> {
-        std::thread::Builder::new().stack_size(8*1024*1024)
-            .spawn_scoped(scope, || execute(command, directory))?.join()
-            .map_err(|_|anyhow::anyhow!("worker"))?
-    });
+    let result = worker(|| execute(command, directory));
     result.unwrap_or_else(|e| {
         let state = e.to_string();
         match state.as_str() {

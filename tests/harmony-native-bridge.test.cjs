@@ -179,6 +179,40 @@ test('Harmony single and legacy credentials do not need a second local identity 
  assert.deepEqual(f.requests.map(row=>row.headers.Cookie),[legacy,legacy]);
 });
 
+test('Harmony reads a pack from the requested sample and reports consumed frames instead of the write cursor',async()=>{
+ const {context,bridge,base,scripts}=fixture();
+ const commands=[];
+ let write,tick,released=false;
+ const raw=new ArrayBuffer(44+24000*2);
+ new DataView(raw).setUint32(24,24000,true);
+ new Int16Array(raw,44)[12000]=111;
+ const output={on(name,fn){write=fn;},off(){},start:async()=>{},release:async()=>{released=true;},
+   getAudioTimestampInfoSync:()=>({framePos:240})};
+ Object.assign(context,{clearTimeout,setTimeout,clearInterval:()=>{},setInterval(fn){tick=fn;return 1;},
+   audio:{AudioSamplingRate:{},AudioChannel:{},AudioSampleFormat:{},AudioEncodingType:{},StreamUsage:{},
+     AudioDataCallbackResult:{VALID:1,INVALID:0},createAudioRenderer:async()=>output},
+   cloud:{renderVoice:async()=>raw,runVoice:async msg=>{commands.push(JSON.parse(msg).text);return '{}';}}});
+ load('VoiceLibrary',context);
+ bridge.reader.context={filesDir:'/private'};
+ const send=args=>bridge.prompt(base+'/','codexbridge-read-aloud:fixture-secret',JSON.stringify({id:'14',...args}));
+ const play={op:'play',text:'这是第一句。',next:'这是第二句。',after:'这是第三句。',lang:'zh-CN',
+   rate:1.5,clock:true,offset:0.5,voice:'pack:user:'+'b'.repeat(32)};
+ assert.equal(send({...play,offset:2}),null);
+ assert.equal(send(play),'queued');
+ await new Promise(resolve=>setImmediate(resolve));
+ const out=new Int16Array(1200);
+ assert.equal(write(out.buffer),1);
+ assert.equal(out[0],111);
+ tick();
+ assert.match(scripts.at(-1),/"14","time",765,1500\)/);
+ assert.deepEqual(commands,[play.next,play.after]);
+ assert.equal(send({op:'cancel'}),'queued');
+ const count=scripts.length;
+ tick();
+ assert.equal(scripts.length,count);
+ assert.equal(released,true);
+});
+
 test('Harmony only reads a foreground phrase with an installed offline voice',async()=>{
  const {context,bridge,guard,base,scripts}=fixture();
  const calls=[];

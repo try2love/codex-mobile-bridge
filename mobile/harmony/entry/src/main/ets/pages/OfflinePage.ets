@@ -115,10 +115,10 @@ export struct OfflinePage {
             }
             const valid = (): boolean => generation === this.generation && this.foreground &&
               session === this.readingSession && OfflineShell.contains(this.controller.getUrl());
-            const ok = valid() && this.bridge?.reader.command(JSON.stringify(command),valid,(key: string, status: string, duration: number) => {
+            const ok = valid() && this.bridge?.reader.command(JSON.stringify(command),valid,(key: string, status: string, position: number, duration: number) => {
               if (valid()) {
                 this.controller.runJavaScript('window.BridgeOfflineReading?.receive(' + JSON.stringify(key) + ',' +
-                  JSON.stringify(status) + ',0,' + String(duration) + ')').catch(() => {});
+                  JSON.stringify(status) + ',' + String(position) + ',' + String(duration) + ')').catch(() => {});
               }
             });
             return { 'status': ok ? 'queued' : 'error' } as ArchiveObject;

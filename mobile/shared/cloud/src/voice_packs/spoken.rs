@@ -105,7 +105,19 @@ impl Lexicon {
                 part.push(CString::new(punct)?);
                 pause = part.len();
             } else if word_spaces && c == ' ' && pause != part.len() {
-                part.push(CString::new(" ")?);
+                // Keep one utterance, with a short pause at a language change.
+                // Never change the timing of the reference or split acronyms.
+                let left = &input[..input.len()-rest.len()];
+                let right = &rest[1..];
+                let han = |c: char| matches!(c, '㐀'..='鿿');
+                let latin = |c: char| c.is_ascii_alphabetic();
+                if limit != usize::MAX && (left.ends_with(han) && right.starts_with(latin)
+                    || left.ends_with(latin) && right.starts_with(han)) {
+                    part.push(CString::new(",")?);
+                    pause = part.len();
+                } else {
+                    part.push(CString::new(" ")?);
+                }
             } else if c.is_alphanumeric() && let Some((bytes, phones)) = self.lookup(rest) {
                 consumed = bytes;
                 let before = part.len();
@@ -273,6 +285,17 @@ mod tests {
         let tokens: Vec<Vec<_>> = parts.iter().map(|part| part.iter().map(|p| p.to_str().unwrap()).collect()).collect();
         assert_eq!(tokens, [vec!["h0","ang2","zh0","ang3",","], vec!["a","ɪ","æ","m"," ","æ","n"], vec!["æ","t","ə","m","."]]);
     }
+    #[test]
+    fn separate_languages_without_changing_a_recording_or_splitting_an_acronym() {
+        let mut words = Lexicon::default();
+        words.add("读 d0 u2\n完 w0 an2", " ");
+        words.add("a || a\nb || b", " || ");
+        let tokens = |limit| words.phones("读 AB 完", limit).unwrap().into_iter().flatten()
+            .map(|s|s.into_string().unwrap()).collect::<Vec<_>>();
+        assert_eq!(tokens(72), ["d0","u2",",","a"," ","b",",","w0","an2"]);
+        assert_eq!(tokens(usize::MAX), ["d0","u2"," ","a"," ","b"," ","w0","an2"]);
+    }
+
     #[test]
     fn punctuation_runs_never_form_a_sentence_or_displace_digits() {
         let mut words = Lexicon::default();

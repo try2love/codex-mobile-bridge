@@ -1,5 +1,6 @@
 import { UIAbility, Want, AbilityConstant } from '@kit.AbilityKit';
 import { NotificationRoute } from '../services/NotificationRoute';
+import { PackPlayer } from '../services/VoiceLibrary';
 import { window } from '@kit.ArkUI';
 import { pushService } from '@kit.PushKit';
 
@@ -13,7 +14,13 @@ export default class EntryAbility extends UIAbility {
     NotificationRoute.receive(want); this.context.eventHub.emit('bridge-notification');
   }
   onForeground(): void { this.context.eventHub.emit('bridge-foreground', true); }
-  onBackground(): void { this.context.eventHub.emit('bridge-foreground', false); }
+  onBackground(): void {
+    this.context.eventHub.emit('bridge-foreground', false);
+    PackPlayer.trim(this.context);
+  }
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    if (level >= AbilityConstant.MemoryLevel.MEMORY_LEVEL_LOW) { PackPlayer.trim(this.context); }
+  }
   onWindowStageCreate(windowStage: window.WindowStage): void {
     windowStage.loadContent('pages/Index');
   }

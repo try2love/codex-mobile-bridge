@@ -914,7 +914,12 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
         self.pendingOfflineReader = nil
         pendingOfflineReader()
     }
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        replyReader.trim()
+    }
     @objc private func offlineBackground() {
+        replyReader.trim()
         cancelOfflineAuthorization()
         if readerAuthenticated, let id = readerAccount?.id { closeOfflineReader(id) }
     }
@@ -2920,7 +2925,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                 // Token is a UUID, id is decimal and status comes from the native delegate.
                 webView.evaluateJavaScript("window.BridgeDeviceReading?.receive('\(token)','\(id)','\(status)',\(position),\(duration))")
             }
-            completionHandler(accepted ? "queued" : nil)
+            completionHandler(accepted)
             return
         }
         if prompt == "codexbridge-download:" + clipboardToken {
@@ -4454,7 +4459,7 @@ final class BridgeController: UIViewController, WKNavigationDelegate, WKUIDelega
                             reader.callAsyncJavaScript("window.BridgeOfflineReading?.receive(key,state,position,duration)",
                                 arguments: ["key":key,"state":state,"position":position,"duration":duration], in: nil, in: .page) { _ in }
                         }
-                        result = ["status":ok ? "queued" : "error"]
+                        result = ["status":ok ?? "error"]
                     }
                 }
                 if action == "reconnect" {

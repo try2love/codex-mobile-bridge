@@ -50,10 +50,6 @@ interface LibraryStatus {
   system?: SystemVoice[];
 }
 
-interface Phrase {
-  wav?: string;
-}
-
 // Transfer only the randomly named inbox file to native code. A page can
 // request the picker, but cannot supply a path or retrieve the selected bytes.
 export class VoiceLibrary {
@@ -282,40 +278,51 @@ export class VoiceLibrary {
 }
 
 export class PackPlayer {
+  private static used: boolean = false;
+
+  static trim(context: common.UIAbilityContext): void {
+    if (!PackPlayer.used) { return; }
+    PackPlayer.used = false;
+    cloud.runVoice('{"op":"standby"}', context.filesDir + '/voice-v1').catch(() => {});
+  }
+
   static prime(context: common.UIAbilityContext, voice: string, text: string): void {
+    PackPlayer.used = true;
     const task: PrepareTask = { op: 'prime', voice: voice, text: text };
     cloud.runVoice(JSON.stringify(task), context.filesDir + '/voice-v1').catch(() => {});
   }
 
   private renderer: audio.AudioRenderer | undefined = undefined;
-  private prepareVoice: string = '';
+  private clock: number = -1;
 
-  prepare(context: common.UIAbilityContext, text: string): boolean {
-    if (!this.renderer || !this.prepareVoice || typeof text !== 'string' || !text || text.length > 280) { return false; }
-    const task: PrepareTask = { op: 'prepare', voice: this.prepareVoice, text: text };
-    this.prepareVoice = '';
-    cloud.runVoice(JSON.stringify(task), context.filesDir + '/voice-v1').catch(() => {});
-    return true;
+  private async prepare(context: common.UIAbilityContext, voice: string, ahead: string[], output: audio.AudioRenderer): Promise<void> {
+    for (const text of ahead) {
+      if (this.renderer !== output || typeof text !== 'string' || !text || text.length > 280) { break; }
+      const task: PrepareTask = { op: 'prepare', voice: voice, text: text };
+      await cloud.runVoice(JSON.stringify(task), context.filesDir + '/voice-v1');
+    }
   }
 
   stop(): void {
+    clearInterval(this.clock);
     const output = this.renderer;
     this.renderer = undefined;
-    this.prepareVoice = '';
     if (!output) { return; }
     try { output.off('writeData'); } catch {}
     output.release().catch(() => {});
   }
 
   async speak(context: common.UIAbilityContext, voice: string, text: string, speed: number,
-    current: () => boolean, emit: (kind: string, data: string) => void): Promise<void> {
+    current: () => boolean, finish: (kind: string) => void, ahead: string[], fraction: number,
+    onTime?: (position: number, duration: number) => void): Promise<void> {
+    PackPlayer.used = true;
     const command: RenderTask = { op: 'pronounce', voice: voice, text: text, speed: speed, pitch: 1 };
-    const response = JSON.parse(await cloud.runVoice(JSON.stringify(command), context.filesDir + '/voice-v1')) as Phrase;
+    const buffer = await cloud.renderVoice(JSON.stringify(command), context.filesDir + '/voice-v1');
     if (!current()) { return; }
-    if (!response.wav) { emit('error', 'unavailable'); return; }
-    const wav = new util.Base64Helper().decodeSync(response.wav);
+    const wav = new Uint8Array(buffer);
+    if (wav.byteLength <= 44) { finish('noVoice'); return; }
     const hz = new DataView(wav.buffer).getUint32(wav.byteOffset + 24, true);
-    if (wav.length <= 44 || (hz !== 22050 && hz !== 24000)) { emit('error', 'unavailable'); return; }
+    if (hz !== 22050 && hz !== 24000) { finish('noVoice'); return; }
     const output = await audio.createAudioRenderer({
       streamInfo: {
         samplingRate: hz === 22050 ? audio.AudioSamplingRate.SAMPLE_RATE_22050 : audio.AudioSamplingRate.SAMPLE_RATE_24000,
@@ -327,7 +334,9 @@ export class PackPlayer {
     });
     if (!current()) { await output.release(); return; }
     this.renderer = output;
-    let offset = 44;
+    const samples = Math.floor((wav.length - 44) / 2);
+    const start = Math.min(samples - 1, Math.floor(samples * fraction));
+    let offset = 44 + start * 2;
     output.on('writeData', (buffer: ArrayBuffer): audio.AudioDataCallbackResult => {
       if (this.renderer !== output || offset >= wav.length) { return audio.AudioDataCallbackResult.INVALID; }
       const slice = wav.subarray(offset, Math.min(offset + buffer.byteLength, wav.length));
@@ -338,12 +347,26 @@ export class PackPlayer {
       if (offset >= wav.length) {
         setTimeout(() => {
           if (this.renderer !== output) { return; }
-          output.drain().then(() => { emit('end', ''); }).catch(() => { emit('error','interrupted'); });
+          output.drain().then(() => finish('end')).catch(() => finish('error'));
         }, 0);
       }
       return audio.AudioDataCallbackResult.VALID;
     });
     await output.start();
-    if (current()) { this.prepareVoice = voice; emit('ready', String(Math.round((wav.length - 44) * 500 / hz))); }
+    if (this.renderer !== output || !current()) { return; }
+    if (onTime) {
+      // The buffer is already rate-adjusted. Report the original media clock.
+      const ms = speed * 1000 / hz;
+      const tick = (): void => {
+        if (this.renderer !== output) { return; }
+        if (!current()) { this.stop(); return; }
+        let played = (offset - 44) / 2 - start;
+        try { played = Math.min(played, output.getAudioTimestampInfoSync().framePos); } catch {}
+        onTime(Math.round((start + Math.max(0, played)) * ms), Math.round(samples * ms));
+      };
+      tick();
+      this.clock = setInterval(tick, 200);
+    }
+    this.prepare(context, voice, ahead, output).catch(() => {});
   }
 }

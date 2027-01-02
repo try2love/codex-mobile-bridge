@@ -2,6 +2,7 @@ package io.github.try2love.codexbridge;
 
 import android.content.Context;
 import android.media.AudioAttributes;
+import android.media.MediaDataSource;
 import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.os.Bundle;
@@ -16,7 +17,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Locale;
 import java.util.Set;
@@ -37,6 +37,19 @@ final class SystemReader {
     private float rate;
     private String pack, following, after;
     private static final java.util.concurrent.Executor RENDER = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static volatile boolean usedPack;
+
+    static void trim(Context owner) {
+        if (!usedPack) return;
+        usedPack = false;
+        Context app = owner.getApplicationContext();
+        RENDER.execute(() -> {
+            if (usedPack) return;
+            try { VoiceModel.call(app, new JSONObject().put("op","standby")); }
+            catch (Exception | LinkageError ignored) {}
+        });
+    }
+
     private double offset;
     private boolean timed, prepared, paused;
     private final Runnable tick = this::report;
@@ -58,6 +71,7 @@ final class SystemReader {
             if ("prime".equals(op)) {
                 String voice = args.getString("voice"), phrase = args.getString("text");
                 if (current != null || !voice.startsWith("pack:user:") || phrase.length() > 280) return null;
+                usedPack = true;
                 long ticket = ++sequence;
                 RENDER.execute(() -> {
                     if (ticket == sequence) prepare("prime", voice, phrase);
@@ -235,7 +249,7 @@ final class SystemReader {
         if ("end".equals(status)) {
             FileInputStream input = sample;
             sample = null;
-            preparePlayer(input, false);
+            preparePlayer(input, null, false);
             return;
         }
         releasePlayer();
@@ -264,33 +278,24 @@ final class SystemReader {
     }
 
     private void render(String voice, String phrase, boolean ahead) {
+        usedPack = true;
         long ticket = ++sequence;
         String id = current;
         String extra = ahead && voice.startsWith("pack:user:") ? after : "";
         RENDER.execute(() -> {
             if (ticket != sequence) return;
-            File file = null;
             try {
-                JSONObject result = VoiceModel.call(context, new JSONObject().put("op","pronounce")
-                    .put("voice",voice).put("text",phrase).put("speed",1).put("pitch",1));
+                byte[] audio = VoiceModel.render(context, voice, phrase);
                 if (ticket != sequence) return;
-                file = File.createTempFile("reading-", ".wav", context.getCacheDir());
-                try (FileOutputStream out = new FileOutputStream(file)) {
-                    out.write(android.util.Base64.decode(result.getString("wav"),android.util.Base64.DEFAULT));
-                }
-                FileInputStream input = new FileInputStream(file);
+                if (audio == null || audio.length <= 44) throw new IOException();
                 main.post(() -> {
-                    if (ticket != sequence || !id.equals(current)) {
-                        try { input.close(); } catch (IOException ignored) {}
-                        return;
-                    }
-                    preparePlayer(input, ahead);
+                    if (ticket == sequence && id.equals(current)) preparePlayer(null, audio, ahead);
                 });
                 // The next player can start on the main thread while the worker fills one more phrase.
                 if (ticket == sequence && !extra.isEmpty() && extra.length() <= 280) prepare("prepare", voice, extra);
             } catch (Exception | LinkageError failure) {
                 if (!ahead) main.post(() -> { if (ticket == sequence) complete(id,"noVoice"); });
-            } finally { if (file != null) file.delete(); }
+            }
         });
     }
 
@@ -300,7 +305,21 @@ final class SystemReader {
         catch (Exception | LinkageError ignored) {}
     }
 
-    private void preparePlayer(FileInputStream input, boolean ahead) {
+    private static final class AudioSource extends MediaDataSource {
+        private final byte[] bytes;
+        AudioSource(byte[] bytes) { this.bytes = bytes; }
+        @Override public long getSize() { return bytes.length; }
+        @Override public int readAt(long position, byte[] out, int offset, int size) {
+            if (size == 0) return 0;
+            if (position < 0 || position >= bytes.length) return -1;
+            int count = Math.min(bytes.length - (int)position, size);
+            System.arraycopy(bytes, (int)position, out, offset, count);
+            return count;
+        }
+        @Override public void close() {}
+    }
+
+    private void preparePlayer(FileInputStream input, byte[] wave, boolean ahead) {
         try (FileInputStream audioFile = input) {
             MediaPlayer audio = new MediaPlayer();
             if (ahead) {
@@ -309,7 +328,8 @@ final class SystemReader {
             } else player = audio;
             audio.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            audio.setDataSource(audioFile.getFD());
+            if (wave != null) audio.setDataSource(new AudioSource(wave));
+            else audio.setDataSource(audioFile.getFD());
             audio.setOnErrorListener((p, what, extra) -> {
                 if (p == queued) dropQueued();
                 else if (p == player) complete(current, "error");

@@ -305,8 +305,8 @@ fn publisher_models_and_custom_voices() -> Result<()> {
         let official=user(root,&fs::read(fixtures.join("official.pt"))?,"Test","")?;
         assert_eq!(official["base"],"kokoro");
         let id=format!("pack:user:{}",official["user"].as_str().unwrap());
-        let audio=run(root,json!({"op":"pronounce","voice":id,"text":"你好，欢迎你。","speed":1,"pitch":1}))?;
-        assert!(audio["wav"].as_str().unwrap().len()>12000);
+        let request=serde_json::from_value(json!({"op":"pronounce","voice":id,"text":"你好，欢迎你。","speed":1,"pitch":1}))?;
+        assert!(audio(request,root)?.len()>9000);
         let mut mismatch=fs::read(fixtures.join("official.pt"))?;
         let n=mismatch.len();
         mismatch[n-98+32]^=1;
@@ -345,8 +345,8 @@ fn publisher_models_and_custom_voices() -> Result<()> {
                 assert!(r.get("wav").is_none());
             }
             let now=Instant::now();
-            let r=run(root,json!({"op":"pronounce","voice":voice,"text":"你好，很高兴认识你。","speed":speed,"pitch":1}))?;
-            let wav=STANDARD.decode(r["wav"].as_str().unwrap())?;
+            let request=serde_json::from_value(json!({"op":"pronounce","voice":voice,"text":"你好，很高兴认识你。","speed":speed,"pitch":1}))?;
+            let wav=audio(request,root)?;
             let rate=u32::from_le_bytes(wav[24..28].try_into()?);
             let length=(wav.len()-44) as f32 / 2.0 / rate as f32;
             eprintln!("time {} {speed}x {:?} -> {length:.2}s",voice.split(':').nth(1).unwrap(),now.elapsed());

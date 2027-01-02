@@ -26,6 +26,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
   if(voiceLibrary!=null)voiceLibrary.cancel(null);
   voiceLibrary=null;voiceTap=0;
  }
+ @Override public void onTrimMemory(int level){
+  super.onTrimMemory(level);
+  if(level>=TRIM_MEMORY_RUNNING_LOW)SystemReader.trim(this);
+ }
  private void stopReading(){
   if(reader!=null){reader.close();reader=null;}
  }

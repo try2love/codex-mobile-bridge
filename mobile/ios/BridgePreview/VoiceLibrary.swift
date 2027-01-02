@@ -300,6 +300,10 @@ final class VoiceDownload {
 private func voiceCall(_ input: UnsafePointer<CChar>, _ directory: UnsafePointer<CChar>) -> UnsafeMutablePointer<CChar>?
 @_silgen_name("cmb_cloud_free")
 private func voiceFree(_ output: UnsafeMutablePointer<CChar>)
+@_silgen_name("cmb_voice_render")
+private func renderAudio(_ input: UnsafePointer<CChar>, _ directory: UnsafePointer<CChar>, _ size: UnsafeMutablePointer<Int>) -> UnsafeMutableRawPointer?
+@_silgen_name("cmb_voice_free")
+private func releaseAudio(_ bytes: UnsafeMutableRawPointer, _ size: Int)
 
 enum OfflineVoice {
     static func home(create: Bool) throws -> URL {
@@ -372,10 +376,11 @@ extension OfflineVoice {
     static func render(voice: String, text: String, speed: Float, pitch: Float) -> Data? {
         do {
             let request: [String: Any] = ["op": "pronounce", "voice": voice, "text": text, "speed": speed, "pitch": pitch]
-            let result = try invoke(request, home(create: false))
-            guard let args = try JSONSerialization.jsonObject(with: result) as? [String: Any],
-                  let wav = args["wav"] as? String else { return nil }
-            return Data(base64Encoded: wav)
+            var size = 0
+            let data = try JSONSerialization.data(withJSONObject: request)
+            guard let input = String(data: data, encoding: .utf8),
+                  let bytes = renderAudio(input, try home(create: false).path, &size) else { return nil }
+            return Data(bytesNoCopy: bytes, count: size, deallocator: .custom { releaseAudio($0, $1) })
         } catch { return nil }
     }
 }

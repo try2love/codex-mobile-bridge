@@ -10,6 +10,9 @@ interface ReadRequest {
   rate: number;
   voice?: string;
   next?: string;
+  after?: string;
+  clock?: boolean;
+  offset?: number;
 }
 
 export class SystemReader {
@@ -31,7 +34,7 @@ export class SystemReader {
     }
   }
 
-  command(raw: string, valid: () => boolean, emit: (id: string, status: string, duration: number) => void): boolean {
+  command(raw: string, valid: () => boolean, emit: (id: string, status: string, position: number, duration: number) => void): boolean {
     if (raw.length > 4096) { return false; }
     let request: ReadRequest;
     try { request = JSON.parse(raw) as ReadRequest; } catch { return false; }
@@ -49,6 +52,8 @@ export class SystemReader {
     if (request.op !== 'play' || typeof request.text !== 'string' || !request.text || request.text.length > 512 ||
         typeof request.lang !== 'string' || request.lang.length > 12 ||
         !Number.isFinite(request.rate) || request.rate < 0.75 || request.rate > 2) { return false; }
+    const offset = request.offset ?? 0;
+    if (!Number.isFinite(offset) || offset < 0 || offset > 1) { return false; }
     clearTimeout(this.idle);
     if (this.playing || this.language !== request.lang + ':' + (request.voice ?? '')) { this.close(); }
     this.playing = request.id;
@@ -58,18 +63,17 @@ export class SystemReader {
       this.playing = '';
       this.pack?.stop();
       this.idle = setTimeout(() => this.close(), 15000);
-      emit(request.id, status, 0);
+      emit(request.id, status, 0, 0);
     };
     const context = this.context;
     if (context && typeof request.voice === 'string' && request.voice.startsWith('pack:')) {
       if (!this.pack) { this.pack = new PackPlayer(); }
-      this.pack.speak(context,request.voice,request.text,request.rate,current,(kind: string, data: string) => {
-        if (!current()) { return; }
-        if (kind === 'ready') {
-          emit(request.id, 'ready', Number(data));
-          if (request.next) { this.pack?.prepare(context,request.next); }
-        } else { finish(data === 'unavailable' ? 'noVoice' : kind); }
-      }).catch(() => finish('error'));
+      const report = (position: number, duration: number): void => {
+        if (current()) { emit(request.id, 'time', position, duration); }
+      };
+      this.pack.speak(context, request.voice, request.text, request.rate, current, finish,
+        [request.next ?? '', request.after ?? ''], offset, request.clock ? report : undefined)
+        .catch(() => finish('error'));
     } else {
       this.play(request, current, finish).catch(() => finish('error'));
     }

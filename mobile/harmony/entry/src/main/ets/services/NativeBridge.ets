@@ -56,10 +56,10 @@ export class NativeBridge {
         GatewayUrl.apiPath(url, this.guard.base) === '/' && GatewayUrl.apiPath(this.controller.getUrl(), this.guard.base) === '/';
       if (!valid()) { return null; }
       if (action === 'codexbridge-voice') { return this.voice?.(value, valid) ? 'queued' : null; }
-      return this.reader.command(value, valid, (id: string, status: string, duration: number) => {
+      return this.reader.command(value, valid, (id: string, status: string, position: number, duration: number) => {
         if (valid()) {
           this.controller.runJavaScript('window.BridgeDeviceReading?.receive(' + JSON.stringify(this.token) + ',' +
-            JSON.stringify(id) + ',' + JSON.stringify(status) + ',0,' + String(duration) + ')').catch(() => {});
+            JSON.stringify(id) + ',' + JSON.stringify(status) + ',' + String(position) + ',' + String(duration) + ')').catch(() => {});
         }
       }) ? 'queued' : null;
     }

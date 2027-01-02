@@ -9,6 +9,8 @@
 
 extern "C" char *cmb_cloud_call_sealed(const char *, const char *, const uint8_t *, size_t);
 extern "C" char *cmb_voice_call(const char *, const char *);
+extern "C" uint8_t *cmb_voice_render(const char *, const char *, size_t *);
+extern "C" void cmb_voice_free(uint8_t *, size_t);
 extern "C" void cmb_cloud_free(char *);
 extern "C" void cmb_cloud_network_changed();
 extern "C" char *cmb_cloud_diagnostics();
@@ -44,13 +46,20 @@ struct Call {
     napi_async_work work = nullptr;
     napi_deferred deferred = nullptr;
     bool voice = false;
+    bool render = false;
+    uint8_t *audio = nullptr;
+    size_t length = 0;
     std::string input, path, output;
 };
 static void Execute(napi_env, void *data) {
     auto *call = static_cast<Call *>(data);
     if (call->voice) {
-        char *result = cmb_voice_call(call->input.c_str(), call->path.c_str());
-        if (result) { call->output = result; cmb_cloud_free(result); }
+        if (call->render) {
+            call->audio = cmb_voice_render(call->input.c_str(), call->path.c_str(), &call->length);
+        } else {
+            char *result = cmb_voice_call(call->input.c_str(), call->path.c_str());
+            if (result) { call->output = result; cmb_cloud_free(result); }
+        }
         std::fill(call->input.begin(), call->input.end(), '\0');
         call->input.clear();
         return;
@@ -67,13 +76,19 @@ static void Execute(napi_env, void *data) {
 static void Complete(napi_env env, napi_status status, void *data) {
     auto *call = static_cast<Call *>(data);
     napi_value value;
-    if (status == napi_ok && !call->output.empty()) {
+    void *bytes = nullptr;
+    if (status == napi_ok && call->audio &&
+        napi_create_arraybuffer(env, call->length, &bytes, &value) == napi_ok) {
+        memcpy(bytes, call->audio, call->length);
+        napi_resolve_deferred(env, call->deferred, value);
+    } else if (status == napi_ok && !call->output.empty()) {
         napi_create_string_utf8(env, call->output.data(), call->output.size(), &value);
         napi_resolve_deferred(env, call->deferred, value);
     } else {
-        napi_value message; napi_create_string_utf8(env, "Cloud login storage unavailable", NAPI_AUTO_LENGTH, &message);
+        napi_value message; napi_create_string_utf8(env, call->voice ? "Voice unavailable" : "Cloud login storage unavailable", NAPI_AUTO_LENGTH, &message);
         napi_create_error(env, nullptr, message, &value); napi_reject_deferred(env, call->deferred, value);
     }
+    if (call->audio) cmb_voice_free(call->audio, call->length);
     napi_delete_async_work(env, call->work); delete call;
 }
 static bool String(napi_env env, napi_value input, std::string &value, size_t limit) {
@@ -84,11 +99,12 @@ static bool String(napi_env env, napi_value input, std::string &value, size_t li
     if (napi_get_value_string_utf8(env, input, value.data(), value.size(), &copied) != napi_ok) { return false; }
     value.resize(copied); return value.find('\0') == std::string::npos;
 }
-static napi_value Begin(napi_env env, napi_callback_info info, bool voice) {
+static napi_value Begin(napi_env env, napi_callback_info info, bool voice, bool render = false) {
     size_t argc = 2; napi_value args[2];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     auto *call = new Call();
     call->voice = voice;
+    call->render = render;
     if (argc != 2 || !String(env, args[0], call->input, voice ? 2561024 : MAX_INPUT) || !String(env, args[1], call->path, 4096) || call->path.empty() || call->path.front() != '/') {
         delete call; napi_throw_type_error(env, nullptr, "Invalid native cloud command"); return nullptr;
     }
@@ -103,6 +119,7 @@ static napi_value Begin(napi_env env, napi_callback_info info, bool voice) {
 }
 static napi_value Run(napi_env env, napi_callback_info info) { return Begin(env, info, false); }
 static napi_value RunVoice(napi_env env, napi_callback_info info) { return Begin(env, info, true); }
+static napi_value RenderVoice(napi_env env, napi_callback_info info) { return Begin(env, info, true, true); }
 static napi_value NetworkChanged(napi_env env, napi_callback_info) {
     cmb_cloud_network_changed(); napi_value value; napi_get_undefined(env, &value); return value;
 }
@@ -121,6 +138,7 @@ static napi_value DiagnosticsEnable(napi_env env, napi_callback_info info) {
 static napi_value Initialize(napi_env env, napi_value exports) {
     napi_property_descriptor methods[] = {
         {"runVoice", nullptr, RunVoice, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"renderVoice", nullptr, RenderVoice, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"run", nullptr, Run, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"networkChanged", nullptr, NetworkChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"diagnostics", nullptr, Diagnostics, nullptr, nullptr, nullptr, napi_default, nullptr},
