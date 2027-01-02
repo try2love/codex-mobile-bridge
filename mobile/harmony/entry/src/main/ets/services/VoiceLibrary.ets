@@ -2,7 +2,7 @@ import { common, bundleManager, wantAgent } from '@kit.AbilityKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { audio } from '@kit.AudioKit';
 import { textToSpeech } from '@kit.CoreSpeechKit';
-import { fileIo, picker } from '@kit.CoreFileKit';
+import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import cloud from 'libbridge_cloud.so';
 
@@ -16,6 +16,7 @@ export interface LibraryRequest {
 }
 
 interface LibraryTask {
+  pair?: string[];
   background?: string;
   op: string;
   token?: string;
@@ -212,10 +213,11 @@ export class VoiceLibrary {
         files = await dialog.save(options);
       } else {
         const options = new picker.DocumentSelectOptions();
-        options.maxSelectNumber = 1;
+        options.maxSelectNumber = 2;
         files = await dialog.select(options);
       }
-      if (!files || files.length !== 1 || request.id !== this.pending) { return '{"state":"cancelled"}'; }
+      if (!files || !files.length || request.id !== this.pending) { return '{"state":"cancelled"}'; }
+      if (files.length > (exporting ? 1 : 2)) { return '{"state":"pair"}'; }
       // Pickers can resolve just before the ability regains the foreground.
       if (!active()) {
         const ready = await new Promise<boolean>((resolve) => {
@@ -223,29 +225,37 @@ export class VoiceLibrary {
         });
         if (!ready || !active()) { return '{"state":"cancelled"}'; }
       }
-      const source = await fileIo.open(exporting ? path : files[0], fileIo.OpenMode.READ_ONLY);
-      try {
-        const stat = await fileIo.stat(source.fd);
-        if (!stat.isFile() || !Number.isSafeInteger(stat.size) || stat.size <= 0 || stat.size > 180 * 1024 * 1024) {
-          return '{"state":"error"}';
-        }
-        const target = await fileIo.open(exporting ? files[0] : path,
-          fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      const limit = (files.length === 2 ? 4 : 180) * 1024 * 1024;
+      for (let index = 0; index < files.length; index++) {
+        const local = index === 0 ? path : path + '-pair';
+        const source = await fileIo.open(exporting ? local : files[index], fileIo.OpenMode.READ_ONLY);
         try {
-          const bytes = new ArrayBuffer(65536);
-          let left = stat.size;
-          while (left > 0) {
-            const count = await fileIo.read(source.fd, bytes, { length: Math.min(bytes.byteLength, left) });
-            if (!count || await fileIo.write(target.fd, bytes, { length: count }) !== count) { return '{"state":"error"}'; }
-            left -= count;
+          const stat = await fileIo.stat(source.fd);
+          if (!stat.isFile() || !Number.isSafeInteger(stat.size) || stat.size <= 0 || stat.size > limit) {
+            return '{"state":"error"}';
           }
-        } finally { await fileIo.close(target); }
-      } finally { await fileIo.close(source); }
+          const target = await fileIo.open(exporting ? files[index] : local,
+            fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+          try {
+            const bytes = new ArrayBuffer(65536);
+            let left = stat.size;
+            while (left > 0) {
+              const count = await fileIo.read(source.fd, bytes, { length: Math.min(bytes.byteLength, left) });
+              if (!count || await fileIo.write(target.fd, bytes, { length: count }) !== count) { return '{"state":"error"}'; }
+              left -= count;
+            }
+          } finally { await fileIo.close(target); }
+        } finally { await fileIo.close(source); }
+      }
       if (exporting) { return '{"state":"exported"}'; }
       if (!active()) { return '{"state":"cancelled"}'; }
       const inspect: LibraryTask = { op: 'inspect', token: session };
+      if (files.length === 2) { inspect.pair = files.map((uri: string) => new fileUri.FileUri(uri).name); }
       return await cloud.runVoice(JSON.stringify(inspect), root);
-    } finally { try { await fileIo.unlink(path); } catch {} }
+    } finally {
+      try { await fileIo.unlink(path); } catch {}
+      if (!exporting) { try { await fileIo.unlink(path + '-pair'); } catch {} }
+    }
   }
 
   private async download(context: common.UIAbilityContext, task: LibraryTask, active: () => boolean): Promise<string> {

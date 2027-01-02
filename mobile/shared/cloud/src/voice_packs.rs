@@ -1,5 +1,5 @@
-//! Shared, device-local voice library. Native file pickers put one file in
-//! inbox-<random token>. Neither paths nor download URLs come from web content.
+//! Shared, device-local voice library. Native pickers stage a file or a
+//! recording/transcript pair under a random token. No page-supplied paths.
 mod catalog;
 mod collection;
 mod download;
@@ -49,7 +49,7 @@ pub(super) enum Request {
     Progress {},
     Acquire { base: String, token: Option<String> },
     Begin { base: String, token: String, background: Option<String> },
-    Inspect { token: String },
+    Inspect { token: String, pair: Option<[String; 2]> },
     Step { token: String, payload: String },
     Discard { token: String },
     Import { token: String, name: String, transcript: String },
@@ -129,7 +129,7 @@ fn execute(command: Request, directory: &Path) -> Result<Value> {
             download::cancel(&token);
             transfer::discard(&token)
         }
-        Request::Inspect { token } => transfer::inspect(directory, token.clone(), &input(&token)?),
+        Request::Inspect { token, pair } => transfer::inspect(directory, token.clone(), &input(&token)?, pair),
         Request::Import { token, name, transcript } => {
             let file = input(&token)?;
             if let Some(base) = transfer::identify(catalog::size(&file).unwrap_or_default()) {
@@ -223,7 +223,7 @@ pub(super) fn call(command: Request, directory: &Path) -> Value {
     result.unwrap_or_else(|e| {
         let state = e.to_string();
         match state.as_str() {
-            "wave"|"words"|"full"|"name"|"busy"|"duplicate"|"model"|"mismatch"|"expired"|
+            "wave"|"words"|"pair"|"full"|"name"|"busy"|"duplicate"|"model"|"mismatch"|"expired"|
             "auth"|"catalog"|"missing"|"limited"|"interrupted"|"cancelled" => json!({"state":state}),
             _ => json!({"state":"error"}),
         }

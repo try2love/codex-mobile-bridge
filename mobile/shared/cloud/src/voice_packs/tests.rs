@@ -43,6 +43,33 @@ fn library_is_not_a_generic_file_api() {
 static TRANSFER_TEST: Mutex<()> = Mutex::new(());
 
 #[test]
+fn pairs_only_explicit_matching_documents_without_returning_their_contents() -> Result<()> {
+    let dir = Temp::new();
+    let token = "abcdabcdef0123456789abcdef012345";
+    let first = dir.0.join(format!("inbox-{token}"));
+    let other = dir.0.join(format!("inbox-{token}-pair"));
+    let pcm: Vec<i16> = (0..48000).map(|i| if i%2 == 0 {16384} else {-16384}).collect();
+    let wav = tempo::wave(&pcm,16000,1.,1.)?;
+    let command = |pair: Value| run(&dir.0,json!({"op":"inspect","token":token,"pair":pair}));
+    fs::write(&first,"\u{feff}hello\r\nfriend")?;
+    fs::write(&other,&wav)?;
+    for pair in [json!(["a.txt","b.wav"]), json!(["../a.txt","../a.wav"]),
+                 json!(["a.wav","a.wav"]), json!(["a.md","a.wav"]), json!(["a.txt"])] {
+        assert!(command(pair).is_err());
+    }
+    assert!(profiles(&dir.0.join("readers")).is_empty());
+    let result = command(json!(["夏日.TXT","夏日.wav"]))?;
+    let id = result["user"].as_str().unwrap();
+    assert!(!result.to_string().contains("friend"));
+    let p = Profile::read(&dir.0.join("readers").join(id))?;
+    assert_eq!((p.name.as_str(),p.words.as_str()),("夏日","hello friend"));
+    fs::write(&first,&wav)?;
+    fs::write(&other,"hello friend")?;
+    assert_eq!(command(json!(["夏日.WAV","夏日.txt"]))?["user"],id);
+    Ok(())
+}
+
+#[test]
 fn details_reuse_only_the_chosen_file_and_never_return_user_data() -> Result<()> {
     let _guard = TRANSFER_TEST.lock().unwrap();
     let dir = Temp::new();

@@ -142,7 +142,7 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
                     guard allowed, self.current() else { self.finish(id, #"{"state":"cancelled"}"#); return }
                     if op == "import" {
                         let pick = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
-                        pick.allowsMultipleSelection = false
+                        pick.allowsMultipleSelection = true
                         pick.delegate = self
                         self.picker = pick
                         if !self.present(pick) { self.finish(id, #"{"state":"error"}"#) }
@@ -158,12 +158,12 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
         return true
     }
 
-    private func execute(_ id: String, _ url: URL?, _ reply: [String:String]? = nil) {
+    private func execute(_ id: String, _ urls: [URL]?, _ reply: [String:String]? = nil) {
         guard let job = pending, job.id == id else { return }
         let download = job.command["background"] != nil && reply == nil ? VoiceDownload() : nil
         Task { [weak self] in
             let value = await Task.detached(priority: .utility) {
-                OfflineVoice.library(reply ?? job.command, file: url)
+                OfflineVoice.library(reply ?? job.command, files: urls ?? [])
             }.value
             download?.end(success: value.contains(#""state":"available""#))
             guard let self, self.pending?.id == id, self.pending?.command["token"] == job.command["token"] else {
@@ -199,18 +199,18 @@ final class VoiceLibrary: NSObject, UIDocumentPickerDelegate {
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        picked(controller, urls.count == 1 ? urls.first : nil)
+        picked(controller, urls)
     }
 
-    private func picked(_ controller: UIDocumentPickerViewController, _ url: URL?) {
+    private func picked(_ controller: UIDocumentPickerViewController, _ urls: [URL]?) {
         guard controller === picker, let id = pending?.id else { return }
         let done = { [weak self] in
             guard let self, self.pending?.id == id else { return }
             self.picker = nil
             if self.exporting != nil {
                 self.cleanExport()
-                self.finish(id, url == nil ? #"{"state":"cancelled"}"# : #"{"state":"exported"}"#)
-            } else if let url, self.current() { self.execute(id, url) }
+                self.finish(id, urls?.count == 1 ? #"{"state":"exported"}"# : #"{"state":"cancelled"}"#)
+            } else if let urls, !urls.isEmpty, self.current() { self.execute(id, urls) }
             else { self.finish(id, #"{"state":"cancelled"}"#) }
         }
         afterDismissal(controller, id, done)
@@ -325,25 +325,27 @@ enum OfflineVoice {
 }
 
 extension OfflineVoice {
-    static func library(_ request: [String: String], file: URL? = nil, system: Bool = false) -> String {
+    static func library(_ request: [String: String], files: [URL] = [], system: Bool = false) -> String {
         let error = #"{"state":"error"}"#
-        var command = request
+        guard files.count <= 2 else { return #"{"state":"pair"}"# }
+        var command: [String: Any] = request
         do {
-            let directory = try home(create: file != nil || command["op"] == "begin")
-            var temporary: URL?
-            defer { if let temporary { try? FileManager.default.removeItem(at: temporary) } }
-            if let file {
+            let directory = try home(create: !files.isEmpty || request["op"] == "begin")
+            var temporary: [URL] = []
+            defer { for file in temporary { try? FileManager.default.removeItem(at: file) } }
+            if files.count == 2 { command["pair"] = files.map(\.lastPathComponent) }
+            for (index, file) in files.enumerated() {
                 let scoped = file.startAccessingSecurityScopedResource()
                 defer { if scoped { file.stopAccessingSecurityScopedResource() } }
-                let token = command["token"] ?? UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
-                let destination = directory.appendingPathComponent("inbox-" + token)
-                let max = 180 * 1024 * 1024
+                guard let token = request["token"] else { return error }
+                let destination = directory.appendingPathComponent("inbox-" + token + (index == 1 ? "-pair" : ""))
+                let max = (files.count == 2 ? 4 : 180) * 1024 * 1024
                 let input = try FileHandle(forReadingFrom: file)
                 defer { try? input.close() }
                 let attrs = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
                 guard attrs.isRegularFile == true, let bytes = attrs.fileSize, bytes > 0, bytes <= max,
                       FileManager.default.createFile(atPath: destination.path, contents: nil) else { return error }
-                temporary = destination
+                temporary.append(destination)
                 let output = try FileHandle(forWritingTo: destination)
                 defer { try? output.close() }
                 var left = bytes
@@ -353,7 +355,6 @@ extension OfflineVoice {
                     try output.write(contentsOf: buffer)
                 }
                 guard left == 0 else { return error }
-                command["token"] = token
             }
             let result = try invoke(command, directory)
             guard var object = try JSONSerialization.jsonObject(with: result) as? [String: Any],

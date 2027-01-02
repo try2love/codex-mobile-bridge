@@ -106,7 +106,36 @@ pub(super) fn begin(root: &Path, token: String, base: String, native: bool) -> R
     job.keep(response)
 }
 
-pub(super) fn inspect(root: &Path, token: String, file: &Path) -> Result<Value> {
+// Both files must be explicitly selected. Display names are only compared;
+// never resolve a sibling path or expose a user's transcript to the document.
+fn pair(root: &Path, token: String, first: &Path, names: [String; 2]) -> Result<Value> {
+    let other = root.join(format!("inbox-{token}-pair"));
+    let files = [first, other.as_path()];
+    let parts = names.each_ref().map(|name| name.rsplit_once('.').unwrap_or_default());
+    let audio = usize::from(parts[0].1.eq_ignore_ascii_case("txt"));
+    let (name, ext) = parts[audio];
+    let (stem, txt) = parts[1-audio];
+    ensure!(ext.eq_ignore_ascii_case("wav") && txt.eq_ignore_ascii_case("txt") && stem == name
+        && profile::text(name,48) && !name.contains(['/', '\\'])
+        && catalog::size(files[audio]).is_some_and(|n| n <= profile::MAX)
+        && catalog::size(files[1-audio]).is_some_and(|n| n <= 4096), "pair");
+    let words = fs::read_to_string(files[1-audio]).map_err(|_| anyhow::anyhow!("words"))?;
+    let transcript = words.trim_start_matches('\u{feff}').split_whitespace().collect::<Vec<_>>().join(" ");
+    ensure!(profile::text(&transcript,180), "words");
+    let mut tag = [0;4];
+    std::io::Read::read_exact(&mut File::open(files[audio])?, &mut tag)?;
+    ensure!(&tag == b"RIFF", "wave");
+    if audio == 1 {
+        fs::remove_file(first)?;
+        fs::rename(other,first)?;
+    }
+    execute(Request::Import {token, name:name.into(), transcript}, root)
+}
+
+pub(super) fn inspect(root: &Path, token: String, file: &Path, names: Option<[String; 2]>) -> Result<Value> {
+    if let Some(names) = names {
+        return pair(root,token,file,names);
+    }
     let size = catalog::size(file).unwrap_or_default();
     if let Some(base) = identify(size) {
         return execute(Request::Acquire {base,token:Some(token)}, root);
