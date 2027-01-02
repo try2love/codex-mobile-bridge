@@ -39,7 +39,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     if (op) el.dataset.voiceGesture = op;
     return el;
   }
-  const bytes = n => n > 1048576 ? (n/1048576).toFixed(1)+' MB' : Math.ceil(n/1024)+' KB';
+  const bytes = n => n >= 1e6 ? (n/1e6).toFixed(1)+' MB' : Math.ceil(n/1000)+' KB';
   const dialog = node('dialog','picker reader-library');
   dialog.setAttribute('aria-label',t('朗读音色'));
   const header = node('div','picker-head');
@@ -61,7 +61,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   speed.setAttribute('aria-label',t('朗读倍速'));
   for (const rate of reader.rates) speed.add(new Option(rate+'×',String(rate)));
   speed.value = String(reader.speed);
-  let data,voice = current,tab = 'local',job,stopAudio,catalog,group='',url='',busy=false,request;
+  let data,voice = current,tab = 'local',job,stopAudio,url='',busy=false,request;
   let sampleEpoch = 0;
   const alive = () => dialog.open && (!root || root.isConnected) && window.BridgeChatSyncCache?.owner === owner;
   const notice = label => { info.textContent = t(label); };
@@ -74,6 +74,13 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     request = null;
     list.querySelectorAll('.playing').forEach(item=>item.classList.remove('playing'));
   }
+  const discovery = readerDiscovery({node,button,list,footer,alive,bytes,preview:sample,halt,stock,
+    install(source,selection) {
+      url = selection.url;
+      run('acquire',{base:'reference',source},null,selection.name);
+    },
+    audition(id) { show('local'); audition(id); }
+  });
   const close = () => dialog.close();
   const done = button('完成',()=>{
     if (busy || !alive() || !data || !installed(data,voice)) return;
@@ -115,6 +122,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   const events = new AbortController();
   dialog.addEventListener('close',()=>{
     halt();
+    discovery.cancel();
     if (job && job !== ReaderDownload.get(owner)) job.cancel();
     events.abort();
     dialog.remove();
@@ -125,7 +133,9 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   function lock(value) {
     busy = value;
     done.disabled = busy || !data || !installed(data,voice) || !scope.value;
-    controls.hidden = !data || !transfer.hidden;
+    controls.hidden = !data || !transfer.hidden || tab !== 'local';
+    inherit.hidden = controls.hidden || !Object.hasOwn(choices,route?.[scope.value] || scope.value);
+    done.hidden = tab !== 'local';
     inherit.disabled = busy;
     tabs.inert = busy;
     list.inert = busy;
@@ -153,14 +163,13 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
       notice(status === 'end' ? '' : id.startsWith('pack:') ? '试听失败，请检查音色和基础包' : '本机暂时没有可用的系统朗读声音');
     },sampleText.value.trim());
   }
-  function row(title,detail,...actions) {
+  function row(container,title,detail,...actions) {
     const entry = node('div','voice-row');
     const name = node('div','voice-name');
     name.append(node('strong','',title));
     if (detail) name.append(node('small','',detail));
     entry.append(name,...actions);
-    list.append(entry);
-    return entry;
+    container.append(entry);
   }
   function choice(id,title,detail) {
     const choose = button('',()=>audition(id));
@@ -197,7 +206,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     for (const item of data.users) {
       const text = item.base === 'zipvoice' ? t('参考音色') : t('自定义音色');
       if (base(item.base)?.ready) choice('pack:user:'+item.id,item.name,text);
-      else if (online && base(item.base)) row(item.name,t('需下载')+' '+baseLabel(item.base)+' · '+bytes(base(item.base).bytes),
+      else if (online && base(item.base)) row(list,item.name,t('需下载')+' '+baseLabel(item.base)+' · '+bytes(base(item.base).bytes),
         installButton(item.base,'pack:user:'+item.id));
     }
     if (base('chaowen')?.ready) choice('pack:chaowen',baseLabel('chaowen'),t('英文使用其他本机音色'));
@@ -222,12 +231,15 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
         }));
       return;
     }
+    list.append(node('h3','',t(wave ? '添加录音' : '添加音色')));
     const name = node('input');
     name.placeholder = t('音色名称');
     name.maxLength = 48;
     const transcript = node('textarea');
     transcript.maxLength = 180;
-    transcript.placeholder = t('录音中说的原文');
+    transcript.placeholder = t('这段录音说了什么？');
+    name.setAttribute('aria-label',name.placeholder);
+    transcript.setAttribute('aria-label',transcript.placeholder);
     list.append(name);
     if (wave) list.append(transcript);
     const accept = button('导入',()=>{
@@ -251,11 +263,12 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   transfer.hidden = true;
   footer.prepend(transfer);
   function hideTransfer() {
+    discovery.resume();
     cancel.textContent = t('取消');
     transfer.hidden = true;
     action.onclick = null;
     delete action.dataset.voiceGesture;
-    controls.hidden = !data;
+    controls.hidden = !data || tab !== 'local';
   }
   function downloading(name, again) {
     cancel.textContent = t('收起');
@@ -308,7 +321,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
       if (!reload) action.dataset.voiceGesture = 'acquire';
       action.onclick = () => {
         hideTransfer();
-        if (reload) void readProject();
+        if (reload) { show('discover'); discovery.reload(url); }
         else again();
       };
       lock(false);
@@ -320,6 +333,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     if (!alive() || busy || !canManage) return;
     halt();
     hideTransfer();
+    discovery.cancel(op === 'acquire');
     lock(true);
     if (op === 'acquire') {
       const item = ReaderDownload.start(owner,{args,target,name,url},library);
@@ -335,6 +349,7 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   function follow(item,restored) {
     job = item;
     const {args,target,name,url:link} = item.selection;
+    discovery.cancel(true);
     url = link;
     lock(true);
     const panel = downloading(name || baseLabel(args.base),
@@ -362,7 +377,8 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
       }
       const errors = {cancelled:'',exported:'音色已导出',wave:'请选择 2 到 10 秒的清晰 WAV 录音',
         words:'请检查录音原文',name:'请检查音色名称',busy:'已有下载任务，请稍后重试',full:'音色库已满',
-        duplicate:'已有同名音色，请换个名称',expired:'本机传输已中断，请重试',mismatch:'音色包与当前引擎不兼容'};
+        duplicate:'已有同名音色，请换个名称',expired:'本机传输已中断，请重试',mismatch:'音色包与当前引擎不兼容',
+        pair:'请同时选择同名的录音和文字文件，或只选一段录音'};
       if (download && state !== 'cancelled') {
         const reload = args.source && ['catalog','missing'].includes(state);
         const reason = {catalog:'请重新读取链接',auth:'请重新登录网关后下载',limited:'下载站暂时限制访问，请稍后重试',
@@ -376,10 +392,19 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     };
   }
   function mine() {
-    list.append(button('从文件导入',()=>run('import',{}),'import'),
+    const add = node('div','voice-add');
+    const choose = button('选择文件',()=>run('import',{}),'import');
+    choose.className = 'primary';
+    add.append(BridgeUIIcons.create('files'),node('strong','',t('添加自己的声音')),
+      node('p','muted',t('选一段 2 到 10 秒的清晰录音，或已有的音色文件')),choose);
+    const guide = node('details','voice-help');
+    guide.append(node('summary','',t('没有音色文件？')),
+      node('p','muted',t('用自己的模型导出一段 WAV 录音，可同时选择同名 TXT 配文。没有配文也可以手动填写。')),
       node('p','muted',t('支持音色 ZIP、WAV 和 Kokoro 音色向量（PT、BIN、SafeTensors）。')));
+    list.append(add,guide);
+    if (data.users.length) list.append(node('h3','',t('添加的音色')));
     for (const user of data.users) {
-      row(user.name,baseLabel(user.base)+' · '+bytes(user.bytes),
+      row(list,user.name,baseLabel(user.base)+' · '+bytes(user.bytes),
         button('导出',()=>run('export',{item:user.id}),'export'),
         button('删除',()=>run('erase',{item:user.id}),'erase'));
     }
@@ -387,20 +412,21 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
     if (ready.length) list.append(node('h3','',t('共享基础包')));
     for (const item of ready) {
       const count = data.users.filter(user=>user.base === item.id).length;
-      row(baseLabel(item.id),bytes(item.storage)+(count ? ' · '+t('{count} 个音色使用').replace('{count}',count) : ''),
+      row(list,baseLabel(item.id),bytes(item.storage)+(count ? ' · '+t('{count} 个音色使用').replace('{count}',count) : ''),
         button('删除',()=>run('erase',{item:item.id}),'erase'));
     }
   }
   function show(next) {
     halt();
     hideTransfer();
+    discovery.cancel();
     tab = next;
     info.textContent = '';
     for (const button of tabs.children) button.setAttribute('aria-pressed',String(button.dataset.tab === tab));
     list.replaceChildren();
     if (tab === 'local') local();
     else if (tab === 'mine') mine();
-    else discover();
+    else discovery.show(data);
     list.scrollTop = 0;
     check();
   }
@@ -439,86 +465,28 @@ function openReaderLibrary({root,apply,library,route,current,choices,owner,onlin
   }
   void refresh();
 
-  async function readProject() {
-    halt();
-    hideTransfer();
-    lock(true);
-    notice('正在读取音色…');
-    const query = request = new AbortController();
-    const timer = setTimeout(()=>query.abort(),45000);
-    try {
-      const result = await readerSource({url},query.signal,alive);
-      if (!alive()) return;
-      if (result.state !== 'listed') {
-        const errors = {empty:'未找到带文字的参考录音',missing:'找不到公开仓库',invalid:'请输入公开的 GitHub 仓库链接',
-          limited:'下载站暂时限制访问，请稍后重试'};
-        notice(errors[result.state] || '无法读取链接，请稍后重试');
-        return;
-      }
-      catalog = result;
-      if (!catalog.items.some(item=>item.group === group)) group = catalog.items[0].group;
-      show('discover');
-    } catch { notice('无法读取链接，请稍后重试'); }
-    finally { clearTimeout(timer); lock(false); }
-  }
-
-  function discover() {
-    const form = node('form','voice-source');
-    const field = node('input');
-    field.type = 'url';
-    field.placeholder = t('粘贴 GitHub 仓库链接');
-    field.setAttribute('aria-label',field.placeholder);
-    field.autocomplete = 'off';
-    field.maxLength = 320;
-    field.value = url;
-    const read = () => {
-      url = field.value.trim();
-      if (!url) return field.focus();
-      void readProject();
-    };
-    form.append(field,button('读取',read));
-    form.onsubmit = event => { event.preventDefault(); read(); };
-    list.append(form);
-    if (catalog) {
-      const groups = [...new Set(catalog.items.map(item=>item.group))];
-      if (groups.length > 1) {
-        const roles = node('select');
-        roles.setAttribute('aria-label',t('角色'));
-        for (const label of groups) roles.add(new Option(label || t('其他录音'),label));
-        roles.value = group;
-        roles.onchange = () => { group = roles.value; show(tab); };
-        list.append(roles);
-      }
-      const shared = base('zipvoice');
-      if (!shared) return;
-      list.append(node('p','muted',t('根据参考录音在本机合成，声音可能与原声不同。')));
-      if (!shared.ready) list.append(node('p','muted',t('首次下载包含共享基础包')+' · '+bytes(shared.bytes)));
-      for (const item of catalog.items.filter(item=>item.group === group).sort((a,b)=>Number(b.primary)-Number(a.primary))) {
-        const source = {ticket:catalog.ticket,id:item.id,sample:false};
-        row(item.name,bytes(item.bytes),button('听原声',()=>sample(source,item)),
-          button('下载',()=>run('acquire',{base:'reference',source},null,[item.group,item.name].filter(Boolean).join(' · ')),'acquire'));
-      }
-      list.append(button('返回音色推荐',()=>{catalog=null;show(tab);}));
-      return;
-    }
+  function stock(container) {
+    if (data.bases.some(item=>!item.ready && item.id!=='zipvoice'))
+      container.append(node('h3','',t('其他选择')));
     for (const item of data.bases) {
       if (item.ready || item.id === 'zipvoice') continue;
       const label = item.id === 'kokoro' ? '多音色 · 中英文' : '轻量 · 中文';
-      row(baseLabel(item.id),t(label)+' · '+bytes(item.bytes),installButton(item.id));
+      row(container,baseLabel(item.id),t(label)+' · '+bytes(item.bytes),installButton(item.id));
     }
-    if (data.bases.every(item=>item.ready || item.id==='zipvoice')) list.append(node('p','muted',t('推荐音色已全部安装')));
   }
 
   // Replay a single original reference on demand, before downloading a model.
-  async function sample(source,item) {
+  async function sample(source,item,play) {
+    if (play.classList.contains('playing')) { halt(); notice(''); return; }
     halt();
     hideTransfer();
+    play.classList.add('playing');
     const epoch = sampleEpoch, query = request = new AbortController();
     const valid = () => alive() && epoch === sampleEpoch && !query.signal.aborted;
     notice('正在加载原声…');
     try {
       const context = new AudioContext();
-      stopAudio = () => { void context.close(); };
+      stopAudio = () => { void context.close(); notice(''); };
       await context.resume();
       if (item.bytes > 4*1024*1024 || !Number.isSafeInteger(item.bytes)) throw Error();
       const buffer = new Uint8Array(item.bytes);

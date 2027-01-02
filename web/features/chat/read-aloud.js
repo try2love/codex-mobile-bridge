@@ -192,7 +192,7 @@ const BridgeReadAloud = (() => {
   }
 
   function preview(voice, english, speed, finish, text) {
-    const parts = ReadAloudText.forVoice(text || '你好，今天我们聊点什么？ Hello, what would you like to talk about today?', voice, english);
+    const parts = ReadAloudText.forVoice(text || '你好，现在是早上 8 点。 Hello, what would you like to talk about today?', voice, english);
     let cancel, stopped = false;
     function advance(status) {
       if (stopped) return;

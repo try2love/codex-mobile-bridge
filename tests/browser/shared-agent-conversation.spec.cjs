@@ -1222,6 +1222,64 @@ for(const provider of ['claude','deepseek','zcode','antigravity'])test(provider+
   await expect.poll(()=>page.evaluate(()=>readerEvents.spoken.map(item=>item.text))).toEqual(['已完成检查。']);
 });
 
+test('voice discovery stays local until requested, verifies the selected style and groups public results',async({page})=>{
+  await openAgent(page,'codex',{completed:true});
+  await page.evaluate(()=>{
+    const state=window.directoryFixture={requests:[],plays:[],installs:[]};
+    const data={state:'available',bases:[{id:'zipvoice',ready:false,bytes:150000000}],users:[],speakers:[]};
+    BridgeChatSyncCache.owner={gatewayId:'1'.repeat(32),identity:'2'.repeat(64)};
+    window.BridgeVoiceDevice={voiceFiles:true,start(op,args,receive){
+      if(op==='library')queueMicrotask(()=>receive('result',JSON.stringify(data)));
+      else if(op==='acquire')state.installs.push(args);
+      return {cancel(){}};
+    }};
+    const original=window.api;
+    const project={state:'listed',repo:'example/voices',revision:'9'.repeat(40),ticket:'t',
+      items:['轻快','从容优雅'].map((name,id)=>({id,name,group:'夏日',tone:'清晰',bytes:202000}))};
+    window.api=async(path,body,...args)=>{
+      if(path!=='/api/mobile/voice-source')return original(path,body,...args);
+      state.requests.push(body);
+      if(body.catalog)return {state:'directory',projects:[project]};
+      if(body.search)return {state:'results',repos:['a/first','b/mirror','c/prompt','d/net','e/model']};
+      if(body.url?.endsWith('/prompt'))return {state:'empty',reason:'unpaired',revision:'2'.repeat(40)};
+      if(body.url?.endsWith('/net'))return {state:'limited'};
+      if(body.url?.endsWith('/model'))return {state:'empty',reason:'weights',revision:'3'.repeat(40)};
+      if(body.url)return project;
+      if(body.check===0)await new Promise(resolve=>state.previous=resolve);
+      if(body.check!=null)return {state:'checked',seconds:3.4,bytes:202500,words:'原声'+body.check};
+      throw Error('unexpected request');
+    };
+    BridgeReaderVoices.open();
+  });
+  const sheet=page.locator('.reader-library');
+  await sheet.getByRole('button',{name:'发现'}).click();
+  const field=sheet.getByLabel('搜索音色、语气或粘贴链接');
+  await expect(sheet.locator('.voice-result')).toHaveCount(1);
+  await field.fill('夏日从容');
+  await field.press('Enter');
+  await expect(sheet.locator('.voice-result')).toContainText('从容优雅');
+  expect(await page.evaluate(()=>directoryFixture.requests)).toEqual([{catalog:true}]);
+  await field.fill('sk-test');
+  await expect(sheet.getByRole('button',{name:'搜索'})).toHaveCount(0);
+  await field.fill('新音色');
+  await sheet.getByRole('button',{name:'搜索'}).click();
+  await expect(sheet.locator('.voice-sources .voice-result')).toHaveCount(1);
+  await expect(sheet.locator('.voice-sources')).toContainText('核对配文');
+  await expect(sheet.locator('.voice-sources')).toContainText('限制访问');
+  await expect(sheet.locator('.voice-other')).toContainText('只有模型文件');
+  await sheet.locator('.voice-sources .voice-open').click();
+  await expect(sheet.getByRole('button',{name:'安装',exact:true})).toHaveCount(0);
+  await sheet.getByRole('button',{name:/从容优雅/}).first().click();
+  await expect(sheet.locator('.voice-install')).toContainText('150.2 MB');
+  await page.evaluate(()=>directoryFixture.previous());
+  await expect(sheet.locator('.voice-words')).toContainText('原声1');
+  await expect(sheet.locator('.voice-style [aria-pressed=true]')).toHaveCount(1);
+  expect(await page.evaluate(()=>directoryFixture.installs)).toEqual([]);
+  await sheet.getByRole('button',{name:'安装',exact:true}).click();
+  await expect(sheet.locator('.voice-transfer')).toContainText('夏日 · 从容优雅');
+  expect(await page.evaluate(()=>directoryFixture.installs.length)).toBe(1);
+});
+
 test('voice download waits for focus, retries only the missing part and reuses the installed reader',async({page})=>{
   await openAgent(page,'antigravity',{completed:true});
   await page.evaluate(()=>{
@@ -1246,8 +1304,10 @@ test('voice download waits for focus, retries only the missing part and reuses t
     }};
     const original=window.api;
     window.api=async(path,body,...args)=>{
+      if(path==='/api/mobile/voice-source'&&body.catalog)return {state:'directory',projects:[]};
+      if(path==='/api/mobile/voice-source'&&body.check===9)return {state:'checked',seconds:3,bytes:300,words:'Hi'};
       if(path==='/api/mobile/voice-source'&&body.url)
-        return {state:'listed',ticket:'t',items:[{id:9,group:'Demo',name:'Test',bytes:12}]};
+        return {state:'listed',repo:'test/voices',ticket:'t',items:[{id:9,group:'Demo',name:'Test',bytes:12}]};
       if(!path.startsWith('/api/mobile/voice-'))return original(path,body,...args);
       if(state.preparing)return {state:'preparing',downloaded:250,size:1000};
       state.attempts.push(body.offset);
@@ -1261,9 +1321,9 @@ test('voice download waits for focus, retries only the missing part and reuses t
   });
   const sheet=page.locator('.reader-library'), transfer=sheet.locator('.voice-transfer');
   await sheet.getByRole('button',{name:'发现'}).click();
-  await sheet.getByLabel('粘贴 GitHub 仓库链接').fill('https://github.com/test/voices');
+  await sheet.getByLabel('搜索音色、语气或粘贴链接').fill('https://github.com/test/voices');
   await sheet.getByRole('button',{name:'读取'}).click();
-  await sheet.getByRole('button',{name:'下载'}).click();
+  await sheet.getByRole('button',{name:'安装',exact:true}).click();
   await expect(transfer).toContainText('Demo · Test');
   await expect(transfer).toContainText('网关正在下载基础包');
   await expect(transfer).toContainText('25%');
@@ -1399,7 +1459,7 @@ test('voice library imports one ZIP selection and previews the same profile afte
   });
   const sheet=page.locator('.reader-library');
   await sheet.getByRole('button',{name:'管理',exact:true}).click();
-  await sheet.getByRole('button',{name:'从文件导入'}).click();
+  await sheet.getByRole('button',{name:'选择文件'}).click();
   await sheet.getByLabel('选择音色').selectOption('1');
   await sheet.getByRole('button',{name:'导入',exact:true}).click();
   const profile=sheet.locator('.voice-row').filter({hasText:'Alto'});
